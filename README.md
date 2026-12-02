@@ -1,5 +1,335 @@
 # Anything
 
-Blazingly fast desktop search for file names **and file contents** — text, PDF and Office documents — written in Rust.
+**Find any file the moment you start typing — by its name or by the text inside it.**
 
-Work in progress; full documentation follows.
+Anything is a desktop search tool for Linux and Windows, written in Rust. Like
+[Everything](https://www.voidtools.com/), it lists files as fast as you can
+type. Unlike Everything, it also looks *inside* your files: PDF, Word, Excel,
+PowerPoint, OpenDocument, RTF, e-books, web pages, plain text and source code.
+
+![Anything searching a Documents folder](docs/screenshot-dark.png)
+
+<details>
+<summary>Light theme</summary>
+
+![Anything in the light theme](docs/screenshot-light.png)
+
+</details>
+
+## Highlights
+
+- **Instant results.** Typical searches over 40,000 files take 1–5 ms, so the
+  list updates on every keystroke.
+- **Names and contents together.** One box searches file names, folder paths
+  and document text; each result shows where the words were found.
+- **Reads real documents.** PDF, DOCX, XLSX, PPTX, the older DOC, XLS and PPT,
+  OpenDocument, RTF, EPUB, HTML and a few hundred text and code formats.
+- **Fast indexing.** About 80 MB of text per second on a 4-core laptop-class
+  machine; a re-scan of an unchanged tree of 40,000 files takes 0.1 s.
+- **Always current.** The index follows changes on disk while the program
+  runs and catches up with a quick scan when it starts.
+- **Preview.** See the text of a document with every match highlighted and
+  step from match to match, without opening another program.
+- **Powerful when you need it.** Phrases, wildcards, regular expressions,
+  exclusions, and filters for type, extension, size and date.
+- **Private.** Everything stays on your computer. Anything never uses the
+  network.
+- **Small.** Two self-contained programs, no runtime to install, no services.
+
+## Install
+
+Downloads are attached to each
+[release](https://github.com/prash-p/anything/releases).
+
+### Windows
+
+Run `anything-<version>-windows-x64-setup.exe`. It installs for your user
+account only (no administrator rights needed) and adds Anything to the Start
+menu.
+
+Prefer not to install? Unpack `anything-<version>-windows-x64.zip` anywhere
+and start `anything.exe`.
+
+### Linux
+
+Debian, Ubuntu and relatives:
+
+```sh
+sudo apt install ./anything_*_amd64.deb
+```
+
+Any other distribution:
+
+```sh
+tar xzf anything-<version>-linux-x86_64.tar.gz
+cd anything-<version>-linux-x86_64
+./install.sh            # into ~/.local; use `sudo ./install.sh --system` for /usr/local
+```
+
+`./install.sh --uninstall` removes it again. The programs need nothing beyond
+the usual desktop libraries (X11 or Wayland, OpenGL or Vulkan).
+
+### From source
+
+With a current [Rust toolchain](https://rustup.rs) (1.96 or newer):
+
+```sh
+git clone https://github.com/prash-p/anything
+cd anything
+cargo build --release
+# target/release/anything      the desktop application
+# target/release/anything-cli  the command line tool
+```
+
+No system packages are required to build on Linux or Windows.
+
+## Using Anything
+
+Start Anything and pick the folders to index — your home folder is a good
+start. Searching works straight away: file names appear first, and content
+results fill in while the text of your documents is being read (the status
+bar shows the progress).
+
+Then just type.
+
+| You type | You get |
+| --- | --- |
+| `report 2023` | files with both words in their name, folder or text |
+| `"annual report"` | the exact phrase |
+| `budget \| forecast` | either word (`OR` works too) |
+| `report -draft` | "report" but not "draft" (`!draft` works too) |
+| `rep*t` `b?dget` | wildcards: `*` any characters, `?` one character |
+| `src/main` | a term with a path separator matches the full path |
+| `ext:pdf` `ext:doc;docx` | only these file extensions |
+| `type:spreadsheet` | a kind of file: `folder`, `document`, `pdf`, `spreadsheet`, `presentation`, `text`, `code`, `image`, `audio`, `video`, `archive`, `executable`, `ebook` |
+| `name:invoice` | in the file name only |
+| `path:projects` | anywhere in the full path (`in:` works too) |
+| `content:invoice` | in the text only (`text:` works too) |
+| `regex:^IMG_\d+` | a regular expression |
+| `folder:` `file:` | only folders, only files |
+| `size:>10mb` `size:1kb..5mb` | by size (also `empty`, `tiny`, `small`, `medium`, `large`, `huge`, `gigantic`) |
+| `modified:today` `dm:7d` | by date: `today`, `yesterday`, `thisweek`, `lastmonth`, `3d`, `2w`, `6m`, `1y` |
+| `modified:2024-03` `modified:2024-01..2024-06` | a day, month or year, or a range |
+
+Words match from their beginning while you type (`repo` finds `report`), and
+matching ignores upper and lower case and accents (`resume` finds `Résumé`).
+The buttons next to the search box change that:
+
+- **All / Names / Contents** — where to look.
+- **Aa** — match upper and lower case exactly.
+- **“ab”** — match whole words only.
+- **.\*** — treat the search as a regular expression.
+
+Click a column header to sort by name, folder, size or date; click again to
+reverse, and a third time to return to sorting by relevance.
+
+### Keyboard
+
+| Key | Action |
+| --- | --- |
+| just type | search, from anywhere in the window |
+| `↑` `↓` `PgUp` `PgDn` `Ctrl+Home` `Ctrl+End` | move through the results |
+| `Enter` | open the selected file (or the first result) |
+| `Ctrl+Enter` | show it in the file manager |
+| `Ctrl+Shift+C` | copy its full path |
+| `F3` / `Shift+F3` | next / previous match in the preview |
+| `Ctrl+P` | show or hide the preview |
+| `Ctrl+F` or `Ctrl+L` | back to the search box |
+| `Esc` | clear the search |
+| `F5` | check all folders for changes now |
+| `Ctrl+,` | settings |
+
+Right-click a result for the same actions.
+
+### Settings
+
+- **Indexed folders** — add or remove folders at any time.
+- **Index the text inside files** — switch off to index names only.
+- **Also try files of unknown type as plain text** — on by default; binary
+  files are recognised and skipped.
+- **Skip the contents of files larger than …** — larger files are still found
+  by name (256 MB by default).
+- **Include hidden files and folders** — off by default.
+- **Update the index as files change** — on by default.
+- **Skip files and folders matching** — one pattern per line. A plain name
+  such as `node_modules` or `*.tmp` matches anywhere; a pattern with a path
+  separator such as `build/output` matches that path.
+- **Theme** — light, dark, or follow the system.
+
+## What is indexed
+
+| Kind | Extensions |
+| --- | --- |
+| PDF | `pdf` |
+| Word | `docx` `docm` `dotx` `dotm` `doc` `dot` |
+| Excel | `xlsx` `xlsm` `xltx` `xltm` `xlsb` `xlam` `xls` `xlt` `xla` |
+| PowerPoint | `pptx` `pptm` `potx` `potm` `ppsx` `ppsm` `ppt` `pot` `pps` |
+| OpenDocument | `odt` `ods` `odp` `ott` `ots` `otp` `odg` `fodt` `fods` `fodp` |
+| Other documents | `rtf` `epub` |
+| Web pages | `html` `htm` `xhtml` `xht` `shtml` `mht` `mhtml` |
+| Text | `txt` `md` `rst` `log` `csv` `tsv` `json` `xml` `yaml` `toml` `ini` `tex` `srt` `eml` `ics` `svg` and about 60 more |
+| Source code | over 200 extensions: C, C++, C#, Java, Kotlin, Python, Rust, Go, JavaScript, TypeScript, PHP, Ruby, Swift, shell, SQL, … |
+| Anything else | found by name; read as text when it turns out to be text |
+
+Text files may be UTF-8, UTF-16 or a legacy encoding such as Windows-1252 or
+Shift-JIS; the encoding is detected. Up to 16 MB of text is indexed per file.
+
+Not read: scanned documents without a text layer (there is no OCR),
+password-protected documents, and the contents of archives. These files are
+still found by name, and the status bar tells you how many files had no
+readable text.
+
+## Command line
+
+`anything-cli` works with the same index as the window.
+
+```sh
+anything-cli index ~/Documents ~/Projects    # add folders and bring the index up to date
+anything-cli search quarterly report         # search names and contents
+anything-cli search -c '"net revenue"' ext:pdf   # contents only, an exact phrase, in PDFs
+anything-cli search -n -- '*.xlsx' -draft    # names only; `--` lets a term start with `-`
+anything-cli search budget --json            # machine-readable output
+anything-cli search budget -p | xargs -d '\n' ls -l   # paths only, for scripts
+anything-cli status                          # what is indexed
+anything-cli roots                           # list, add or remove indexed folders
+anything-cli watch                           # keep the index current until Ctrl-C
+anything-cli extract report.pdf              # print the text Anything reads from a file
+anything-cli syntax                          # the search syntax
+```
+
+`search` exits with status 1 when nothing was found, so it can be used in
+shell conditions. Useful options: `--limit`,
+`--sort name|path|size|modified|type`, `--reverse`, `--case-sensitive`,
+`--word`, `--regex`, `--max-lines`.
+
+Only one program at a time updates the index. If the window is open,
+`anything-cli search` simply reads the index the window maintains; a second
+window does the same and says so in its status bar.
+
+## Performance
+
+Measured on a 4-core cloud machine with the release build. The test set is
+40,000 files: Rust crate sources, the Python standard library and system
+documentation — 880 MB on disk, of which 29,400 files have text to index.
+
+| | |
+| --- | --- |
+| First index, names and contents | 7.3 s |
+| Check again with nothing changed | 0.13 s |
+| Index size | 285 MB (the text is stored compressed for previews) |
+| Memory while indexing | about 600 MB at the peak |
+| `tokio` (743 results) | 1.8 ms |
+| `tokio runtime builder` | 2.5 ms |
+| `"spawn blocking"` (phrase) | 1.3 ms |
+| `serde ext:rs` (1,435 results) | 1.5 ms |
+| `licen*` (6,163 results) | 5.5 ms |
+| `regex:fn\s+spawn_blocking` | 205 ms |
+| A complete `anything-cli search` run, including start-up | 20 ms |
+
+Regular expressions and case-sensitive searches over contents are checked
+against the stored text, which is why they take longer than word searches.
+
+## How it works
+
+Anything keeps two indexes side by side.
+
+- **Names.** Every file and folder lives in a compact in-memory table that is
+  searched with a parallel scan — fast enough for substring, wildcard and
+  regular-expression matching over millions of paths, with no restrictions on
+  what can be matched.
+- **Contents.** Document text goes into an inverted index built on
+  [tantivy](https://github.com/quickwit-oss/tantivy), with word positions for
+  phrase search and the text itself stored compressed, so snippets and
+  previews never have to open the original file.
+
+A query is split into the parts each index can answer, both run, and the
+results are merged: files whose name matches come first, then files that
+match only in their text, each group ordered by how well it matches.
+
+Indexing is incremental. A parallel directory walk compares each file's size
+and modification time with the table, and only new or changed files are read.
+Changes reported by the operating system are applied within a couple of
+seconds.
+The index is written in a crash-safe way: after a power cut or a kill, the
+next start continues where the last complete commit left off.
+
+Document parsers are run in a separate worker process with a time limit, so
+a damaged file can never take down or freeze the program; it is recorded as
+unreadable and skipped.
+
+More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Where things are kept
+
+| | Linux | Windows |
+| --- | --- | --- |
+| Settings | `~/.config/anything/config.json` | `%APPDATA%\Anything\config\config.json` |
+| Index and log | `~/.local/share/anything/` | `%LOCALAPPDATA%\Anything\data\` |
+
+The index can always be deleted; it is rebuilt on the next start. Both
+programs accept `--data-dir <folder>` to keep settings and index somewhere
+else — on a USB stick next to the portable program, for example. The
+environment variables `ANYTHING_CONFIG_DIR` and `ANYTHING_DATA_DIR` do the
+same separately.
+
+The window is drawn with the GPU (Vulkan, DirectX or Metal through wgpu) and
+falls back to OpenGL by itself. To force one, set `ANYTHING_RENDERER` to
+`wgpu` or `glow`.
+
+## Good to know
+
+- The index is only updated while Anything (or `anything-cli watch`) runs.
+  Each start checks all folders for changes; with nothing changed that
+  takes about a tenth of a second for 40,000 files.
+- On Linux the number of folders that can be watched is limited by
+  `fs.inotify.max_user_watches`. When the limit is reached the status bar
+  shows "partly live" and the remaining folders are covered by periodic
+  re-scans. To raise the limit:
+  `echo fs.inotify.max_user_watches=1048576 | sudo tee /etc/sysctl.d/90-anything.conf && sudo sysctl --system`
+- Network drives and removable disks can be indexed. While one is
+  disconnected its files stay in the index, and they are checked again when
+  it returns.
+- Symbolic links and junctions are listed but not followed, so nothing is
+  indexed twice.
+
+## Development
+
+```sh
+cargo test --workspace            # unit and integration tests
+cargo clippy --workspace --all-targets
+cargo fmt --all
+cargo build --profile fast        # optimised, but links in seconds; for trying things out
+```
+
+The workspace has three crates:
+
+| Crate | |
+| --- | --- |
+| `crates/anything-core` | the engine: scanning, text extraction, both indexes, the query language, search |
+| `crates/anything-cli` | `anything-cli` |
+| `crates/anything-gui` | `anything`, the window (egui) |
+
+The documents used by the tests are in `crates/anything-core/tests/fixtures`
+and can be regenerated with `scripts/make_fixtures.py`. The icon files under
+`assets/` are generated by `cargo run -p anything --example make_icons`.
+
+### Building the downloads
+
+```sh
+# Linux archive and Debian package
+cargo build --release -p anything -p anything-cli
+packaging/linux/package.sh
+cargo deb -p anything --no-build        # needs cargo-deb
+
+# Windows archive and installer (needs zip and NSIS; also works on Linux
+# with executables cross-compiled for x86_64-pc-windows-gnu)
+packaging/windows/package.sh target/release
+```
+
+Pushing a tag such as `v0.1.0` runs `.github/workflows/release.yml`, which
+builds all of these on GitHub's Linux and Windows machines and publishes them
+as a release. Every push to `main` runs the tests on both systems.
+
+## Licence
+
+[MIT](LICENSE)

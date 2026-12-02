@@ -7,6 +7,17 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+# tests/fixtures holds sample files (one of them is called main.rs), not a
+# test target, so the test targets are listed explicitly.
+autotests = false
+
+[[test]]
+name = "engine"
+path = "tests/engine.rs"
+
+[[test]]
+name = "extract_fixtures"
+path = "tests/extract_fixtures.rs"
 
 [dependencies]
 tantivy = { version = "0.27", default-features = false, features = ["mmap", "lz4-compression"] }

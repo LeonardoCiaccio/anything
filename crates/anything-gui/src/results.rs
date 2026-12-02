@@ -17,7 +17,7 @@ use eframe::egui::{
 };
 use egui_extras::{Column, TableBuilder};
 
-use crate::icons;
+use crate::icons::{self, Symbol};
 use crate::theme::Palette;
 use crate::workers::Stack;
 
@@ -321,11 +321,6 @@ impl ResultsView {
                     ("Modified", SortKey::Modified),
                 ] {
                     header.col(|ui| {
-                        let arrow = match (sort == key, reverse) {
-                            (false, _) => "",
-                            (true, false) => "  ⏶",
-                            (true, true) => "  ⏷",
-                        };
                         // The whole cell is the button.
                         let rect = ui.max_rect();
                         let response = ui
@@ -338,13 +333,21 @@ impl ResultsView {
                         } else {
                             palette.dim
                         };
-                        ui.painter().text(
+                        let text = ui.painter().text(
                             pos2(rect.left() + 4.0, rect.center().y),
                             egui::Align2::LEFT_CENTER,
-                            format!("{label}{arrow}"),
+                            label,
                             FontId::proportional(12.5),
                             color,
                         );
+                        if sort == key {
+                            let arrow = Rect::from_center_size(
+                                pos2(text.right() + 10.0, rect.center().y),
+                                egui::vec2(8.0, 8.0),
+                            );
+                            let symbol = if reverse { Symbol::Down } else { Symbol::Up };
+                            icons::paint_symbol(ui.painter(), arrow, symbol, color);
+                        }
                         if response.clicked() {
                             actions.push(RowAction::Sort(key));
                         }

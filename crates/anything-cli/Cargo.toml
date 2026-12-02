@@ -1,7 +1,13 @@
 [package]
 name = "anything-cli"
+description = "Command line interface to the Anything desktop search index"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
 [dependencies]
 anstream = "1.0.1"
 anstyle = "1.0.15"
@@ -14,3 +20,6 @@ serde_json = "1.0.154"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+[build-dependencies]
+winresource = "0.1"

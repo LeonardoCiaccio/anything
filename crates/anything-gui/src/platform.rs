@@ -1,7 +1,7 @@
 //! Desktop integration: opening files, revealing them in the file manager.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 /// Open a file or folder with the application registered for it.
 pub fn open_path(path: &str) -> Result<(), String> {
@@ -51,6 +51,7 @@ fn reveal_existing(path: &str) -> Result<(), String> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn reveal_existing(path: &str) -> Result<(), String> {
+    use std::process::Stdio;
     // The freedesktop file manager interface selects the file in Nautilus,
     // Dolphin, Nemo, Thunar, … Fall back to opening the folder.
     let uri = file_uri(path);

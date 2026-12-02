@@ -2,7 +2,9 @@
 //! no image assets are needed.
 
 use anything_core::filetypes::Category;
-use eframe::egui::{self, pos2, vec2, Color32, Painter, Pos2, Rect, Shape, Stroke};
+use eframe::egui::{
+    self, pos2, vec2, Color32, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui,
+};
 
 /// Signature colour of a file category.
 pub fn category_color(category: Category) -> Color32 {
@@ -93,91 +95,98 @@ fn paint_page(painter: &Painter, rect: Rect, color: Color32) {
     }
 }
 
-/// The application icon: a magnifier over a rounded blue tile, rendered
-/// procedurally (anti-aliased by supersampling).
-pub fn app_icon(size: u32) -> egui::IconData {
-    let n = size as usize;
-    let mut rgba = vec![0u8; n * n * 4];
-    const SAMPLES: usize = 4;
-    let s = size as f32;
-    for y in 0..n {
-        for x in 0..n {
-            let mut acc = [0f32; 4];
-            for sy in 0..SAMPLES {
-                for sx in 0..SAMPLES {
-                    let px = (x as f32 + (sx as f32 + 0.5) / SAMPLES as f32) / s;
-                    let py = (y as f32 + (sy as f32 + 0.5) / SAMPLES as f32) / s;
-                    let c = icon_sample(px, py);
-                    for (a, v) in acc.iter_mut().zip(c) {
-                        *a += v;
-                    }
-                }
-            }
-            let count = (SAMPLES * SAMPLES) as f32;
-            let i = (y * n + x) * 4;
-            let alpha = acc[3] / count;
-            for channel in 0..3 {
-                // Samples are premultiplied; store straight alpha.
-                let value = if alpha > 0.0 {
-                    acc[channel] / count / alpha
-                } else {
-                    0.0
-                };
-                rgba[i + channel] = (value.clamp(0.0, 1.0) * 255.0).round() as u8;
-            }
-            rgba[i + 3] = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+/// Interface symbols painted as shapes. Symbol characters are missing from
+/// many fonts (and from the bundled ones), so text cannot be relied on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Symbol {
+    /// Triangle pointing up.
+    Up,
+    /// Triangle pointing down.
+    Down,
+    /// A cross, for "clear" and "close".
+    Close,
+    /// A cog wheel, for settings.
+    Gear,
+}
+
+/// Paint `symbol` centred in `rect`, as large as the smaller side allows.
+pub fn paint_symbol(painter: &Painter, rect: Rect, symbol: Symbol, color: Color32) {
+    let c = rect.center();
+    let r = rect.width().min(rect.height()) / 2.0;
+    match symbol {
+        Symbol::Up | Symbol::Down => {
+            let dir = if symbol == Symbol::Up { -1.0 } else { 1.0 };
+            let (w, h) = (r * 0.95, r * 0.55);
+            painter.add(Shape::convex_polygon(
+                vec![
+                    pos2(c.x - w, c.y - dir * h),
+                    pos2(c.x + w, c.y - dir * h),
+                    pos2(c.x, c.y + dir * h),
+                ],
+                color,
+                Stroke::NONE,
+            ));
         }
-    }
-    egui::IconData {
-        rgba,
-        width: size,
-        height: size,
+        Symbol::Close => {
+            let d = r * 0.8;
+            let stroke = Stroke::new((r * 0.28).max(1.3), color);
+            painter.line_segment([c - vec2(d, d), c + vec2(d, d)], stroke);
+            painter.line_segment([c + vec2(-d, d), c + vec2(d, -d)], stroke);
+        }
+        Symbol::Gear => {
+            let stroke = Stroke::new((r * 0.3).max(1.4), color);
+            painter.circle_stroke(c, r * 0.5, stroke);
+            for tooth in 0..8 {
+                let angle = tooth as f32 * std::f32::consts::TAU / 8.0;
+                let dir = vec2(angle.cos(), angle.sin());
+                painter.line_segment([c + dir * (r * 0.62), c + dir * r], stroke);
+            }
+        }
     }
 }
 
-/// Colour (premultiplied RGBA, 0..1) of the icon at normalised position.
-fn icon_sample(x: f32, y: f32) -> [f32; 4] {
-    // Rounded square tile.
-    let half = 0.5 - 0.04;
-    let radius = 0.22;
-    let dx = (x - 0.5).abs() - (half - radius);
-    let dy = (y - 0.5).abs() - (half - radius);
-    let outside = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() + dx.max(dy).min(0.0) - radius;
-    if outside > 0.0 {
-        return [0.0; 4];
+/// A square button that shows a painted symbol. Without `frame` the
+/// background appears only while the pointer is over it.
+pub fn symbol_button(ui: &mut Ui, symbol: Symbol, side: f32, frame: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(side, side), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact(&response);
+        if frame || response.hovered() || response.has_focus() {
+            ui.painter().rect(
+                rect,
+                visuals.corner_radius,
+                visuals.weak_bg_fill,
+                visuals.bg_stroke,
+                StrokeKind::Inside,
+            );
+        }
+        let inner = Rect::from_center_size(rect.center(), vec2(side, side) * 0.5);
+        paint_symbol(ui.painter(), inner, symbol, visuals.fg_stroke.color);
     }
-    // Vertical gradient, blue to indigo.
-    let top = [0.20, 0.55, 0.98];
-    let bottom = [0.25, 0.30, 0.85];
-    let mut color = [0.0f32; 3];
-    for i in 0..3 {
-        color[i] = top[i] + (bottom[i] - top[i]) * y;
-    }
-    // Magnifier: ring plus handle, in white.
-    let (cx, cy, r) = (0.44, 0.44, 0.2);
-    let thickness = 0.055;
-    let distance = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
-    let on_ring = (distance - r).abs() <= thickness / 2.0;
-    // Handle: a capsule from the ring towards the lower right.
-    let dir = std::f32::consts::FRAC_1_SQRT_2;
-    let (ax, ay) = (cx + dir * (r + 0.02), cy + dir * (r + 0.02));
-    let (bx, by) = (cx + dir * (r + 0.27), cy + dir * (r + 0.27));
-    let t = (((x - ax) * (bx - ax) + (y - ay) * (by - ay))
-        / ((bx - ax).powi(2) + (by - ay).powi(2)))
-    .clamp(0.0, 1.0);
-    let hx = ax + (bx - ax) * t;
-    let hy = ay + (by - ay) * t;
-    let on_handle = ((x - hx).powi(2) + (y - hy).powi(2)).sqrt() <= 0.045;
-    // Faint lens tint.
-    if on_ring || on_handle {
-        return [1.0, 1.0, 1.0, 1.0];
-    }
-    if distance < r {
-        for c in &mut color {
-            *c += (1.0 - *c) * 0.22;
+    response
+}
+
+/// A small status light: filled, or hollow for a partial state.
+pub fn status_light(ui: &mut Ui, color: Color32, filled: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(9.0, 9.0), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        if filled {
+            ui.painter().circle_filled(rect.center(), 4.0, color);
+        } else {
+            ui.painter()
+                .circle_stroke(rect.center(), 3.3, Stroke::new(1.5, color));
         }
     }
-    [color[0], color[1], color[2], 1.0]
+    response
+}
+
+/// The application icon as window icon data.
+pub fn app_icon(size: u32) -> egui::IconData {
+    egui::IconData {
+        rgba: crate::icon_art::render(size),
+        width: size,
+        height: size,
+    }
 }
 
 #[cfg(test)]

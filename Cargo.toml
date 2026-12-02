@@ -5,7 +5,7 @@ members = ["crates/anything-core", "crates/anything-cli", "crates/anything-gui"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.96"
 license = "MIT"
 authors = ["prash-p"]
 repository = "https://github.com/prash-p/anything"

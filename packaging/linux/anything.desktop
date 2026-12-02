@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Anything
+GenericName=Desktop Search
+Comment=Find files by name and by content, instantly
+Exec=anything
+Icon=anything
+Terminal=false
+Categories=Utility;FileTools;System;
+Keywords=search;find;files;documents;pdf;content;
+StartupWMClass=anything
+StartupNotify=true

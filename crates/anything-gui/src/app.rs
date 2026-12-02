@@ -11,6 +11,7 @@ use anything_core::text::format_count;
 use eframe::egui::{self, Align, Align2, FontId, Key, Layout, Modifiers, RichText, TextEdit, Ui};
 use serde::{Deserialize, Serialize};
 
+use crate::icons::{self, Symbol};
 use crate::platform;
 use crate::preview::{PreviewAction, PreviewPane};
 use crate::results::{ResultSet, ResultsView, RowAction};
@@ -476,7 +477,11 @@ impl AnythingApp {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("⚙").on_hover_text("Settings (Ctrl+,)").clicked() {
+                let side = ui.spacing().interact_size.y;
+                if icons::symbol_button(ui, Symbol::Gear, side, true)
+                    .on_hover_text("Settings (Ctrl+,)")
+                    .clicked()
+                {
                     self.settings.open(&self.engine);
                 }
                 ui.toggle_value(&mut self.state.show_preview, "Preview")
@@ -507,8 +512,7 @@ impl AnythingApp {
                 }
                 ui.separator();
                 if !self.query.is_empty()
-                    && ui
-                        .add(egui::Button::new("✕").frame(false))
+                    && icons::symbol_button(ui, Symbol::Close, side - 4.0, false)
                         .on_hover_text("Clear (Esc)")
                         .clicked()
                 {
@@ -593,7 +597,7 @@ impl AnythingApp {
                 ));
                 ui.label(small(&text, palette.dim));
                 for warning in &results.warnings {
-                    ui.label(small(&format!("⚠ {warning}"), palette.warning));
+                    ui.label(small(warning, palette.warning));
                 }
             }
 
@@ -639,15 +643,17 @@ impl AnythingApp {
                 } else {
                     match status.watch {
                         WatchStatus::Active => {
-                            ui.label(small("● live", palette.good))
-                                .on_hover_text("The index follows changes on disk as they happen.");
+                            let hint = "The index follows changes on disk as they happen.";
+                            ui.label(small("live", palette.good)).on_hover_text(hint);
+                            icons::status_light(ui, palette.good, true).on_hover_text(hint);
                         }
                         WatchStatus::Limited => {
-                            ui.label(small("◐ partly live", palette.warning))
-                                .on_hover_text(
-                                "The system's limit on watched folders was reached. Changes in \
-                                 some folders are picked up by periodic rescans (or press F5).",
-                            );
+                            let hint = "The system's limit on watched folders was reached. \
+                                        Changes in some folders are picked up by periodic \
+                                        rescans (or press F5).";
+                            ui.label(small("partly live", palette.warning))
+                                .on_hover_text(hint);
+                            icons::status_light(ui, palette.warning, false).on_hover_text(hint);
                         }
                         WatchStatus::Off => {}
                     }
@@ -681,7 +687,7 @@ impl AnythingApp {
                 }
                 if !status.missing_roots.is_empty() {
                     ui.label(small(
-                        &format!("⚠ {} folder(s) unavailable", status.missing_roots.len()),
+                        &format!("{} folder(s) unavailable", status.missing_roots.len()),
                         palette.warning,
                     ))
                     .on_hover_text(status.missing_roots.join("\n"));

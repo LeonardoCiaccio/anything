@@ -15,7 +15,7 @@ use eframe::egui::{
     Ui,
 };
 
-use crate::icons;
+use crate::icons::{self, Symbol};
 use crate::results::{ResultSet, RowInfo};
 use crate::theme::Palette;
 use crate::workers::Latest;
@@ -282,15 +282,13 @@ impl PreviewPane {
                                 .size(12.5),
                         );
                     } else {
-                        if ui
-                            .small_button("⏶")
+                        if icons::symbol_button(ui, Symbol::Up, 22.0, true)
                             .on_hover_text("Previous match (Shift+F3)")
                             .clicked()
                         {
                             step = Some(false);
                         }
-                        if ui
-                            .small_button("⏷")
+                        if icons::symbol_button(ui, Symbol::Down, 22.0, true)
                             .on_hover_text("Next match (F3)")
                             .clicked()
                         {
@@ -339,7 +337,7 @@ impl PreviewPane {
                     .show(ui, |ui| {
                         if page > 0
                             && ui
-                                .link(RichText::new("▲ Earlier text").size(12.5))
+                                .link(RichText::new("« Earlier text").size(12.5))
                                 .clicked()
                         {
                             turn_page = Some(page - 1);
@@ -373,7 +371,7 @@ impl PreviewPane {
                             }
                         }
                         if page + 1 < loaded.pages.len() {
-                            if ui.link(RichText::new("▼ More text").size(12.5)).clicked() {
+                            if ui.link(RichText::new("More text »").size(12.5)).clicked() {
                                 turn_page = Some(page + 1);
                             }
                         } else if loaded.truncated {
@@ -401,8 +399,15 @@ fn describe(row: &RowInfo) -> &'static str {
         return "Folder";
     }
     match row.info.kind {
-        Some(kind) if kind != ContentKind::Text => kind.label(),
-        _ => row.info.category.label(),
+        Some(ContentKind::Pdf) => "PDF document",
+        Some(ContentKind::Docx | ContentKind::Doc) => "Word document",
+        Some(ContentKind::Xlsx | ContentKind::Xls) => "Excel workbook",
+        Some(ContentKind::Pptx | ContentKind::Ppt) => "PowerPoint presentation",
+        Some(ContentKind::Odf) => "OpenDocument file",
+        Some(ContentKind::Epub) => "E-book",
+        Some(ContentKind::Rtf) => "Rich text document",
+        Some(ContentKind::Html) => "Web page",
+        Some(ContentKind::Text) | None => row.info.category.label(),
     }
 }
 

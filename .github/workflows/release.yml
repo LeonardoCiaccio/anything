@@ -1,0 +1,102 @@
+name: Release
+
+# Pushing a tag such as v0.1.0 builds the downloads for Linux and Windows and
+# publishes them as a GitHub release. Running the workflow by hand builds the
+# same files and keeps them as workflow artifacts only.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  linux:
+    name: Build for Linux
+    # An older Ubuntu, so the programs also run on older distributions.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p anything -p anything-cli
+      - name: Archive
+        run: packaging/linux/package.sh dist
+      - name: Debian package
+        run: |
+          cargo install cargo-deb --locked
+          cargo deb -p anything --no-build --output dist/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: Build for Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p anything -p anything-cli
+      - name: Collect
+        shell: bash
+        run: |
+          mkdir bin
+          cp target/release/anything.exe target/release/anything-cli.exe bin/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-bin
+          path: bin/*
+          if-no-files-found: error
+
+  publish:
+    name: Package and publish
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-bin
+          path: windows-bin
+      - name: Windows archive and installer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nsis zip
+          packaging/windows/package.sh windows-bin dist
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: downloads
+          path: dist/*
+          if-no-files-found: error
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "Anything $version" --generate-notes
