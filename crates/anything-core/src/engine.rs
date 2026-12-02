@@ -1317,6 +1317,7 @@ impl Coordinator {
             self.last_commit = Instant::now();
             return;
         }
+        let committed_docs = self.marks.len();
         // Rule 2: only now are the documents safe.
         if !self.marks.is_empty() {
             let mut table = self.shared.table.write();
@@ -1332,6 +1333,12 @@ impl Coordinator {
             }
             self.table_dirty = true;
         }
+        log::debug!(
+            "committed {} documents ({} bytes of text) in {:?}",
+            committed_docs,
+            self.uncommitted_bytes,
+            started.elapsed()
+        );
         self.deletes_pending = false;
         self.uncommitted_bytes = 0;
         self.last_commit = Instant::now();

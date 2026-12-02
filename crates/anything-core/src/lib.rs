@@ -18,3 +18,4 @@ pub mod worker;
 pub mod walk;
 pub mod watch;
 pub mod engine;
+pub mod logging;

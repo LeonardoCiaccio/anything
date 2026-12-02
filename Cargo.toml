@@ -21,3 +21,12 @@ strip = true
 # dependencies even in dev builds so debug runs stay usable.
 [profile.dev.package."*"]
 opt-level = 2
+
+# `cargo build --profile fast`: optimised but quick to link, with symbols for
+# sampling profilers. Used while developing; releases use `--release`.
+[profile.fast]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+strip = false
+debug = 1

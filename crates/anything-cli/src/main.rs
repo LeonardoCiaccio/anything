@@ -1,1 +1,731 @@
-fn main() {}
+//! `anything-cli` — command line front end of the Anything desktop search.
+
+use std::io::{IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anstyle::{AnsiColor, Style};
+use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
+
+use anything_core::config::DataPaths;
+use anything_core::engine::{Engine, EngineOptions, Status};
+use anything_core::extract::{extract, ExtractOptions};
+use anything_core::filetypes::{content_kind_for_name, ContentKind};
+use anything_core::query::{SearchMode, SearchOptions};
+use anything_core::search::{highlight_name, SearchRequest, SortKey};
+use anything_core::table::EntryInfo;
+use anything_core::text::{format_count, format_size};
+use anything_core::textmatch::match_lines;
+
+#[derive(Parser)]
+#[command(
+    name = "anything-cli",
+    version,
+    about = "Find files by name and by content, instantly.",
+    after_help = "Run `anything-cli syntax` for the search syntax."
+)]
+struct Cli {
+    /// Keep configuration and index in DIR instead of the default location
+    #[arg(long, global = true, value_name = "DIR")]
+    data_dir: Option<PathBuf>,
+
+    /// Print diagnostic messages (repeat for more)
+    #[arg(short, long, global = true, action = ArgAction::Count)]
+    verbose: u8,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Add folders to the index (if given) and bring the index up to date
+    Index {
+        /// Folders to add
+        paths: Vec<String>,
+        /// Index file names only, not contents
+        #[arg(long)]
+        names_only: bool,
+    },
+    /// Search the index
+    Search(SearchArgs),
+    /// Show what is indexed
+    Status,
+    /// List the indexed folders, or add/remove one
+    Roots {
+        #[command(subcommand)]
+        action: Option<RootsAction>,
+    },
+    /// Keep the index up to date until interrupted (Ctrl-C)
+    Watch,
+    /// Print the text Anything extracts from a file
+    Extract {
+        file: PathBuf,
+        /// Maximum number of bytes of text to print
+        #[arg(long, default_value_t = 16 << 20)]
+        max_bytes: usize,
+    },
+    /// Describe the search syntax
+    Syntax,
+}
+
+#[derive(Subcommand)]
+enum RootsAction {
+    /// Add a folder
+    Add { path: String },
+    /// Remove a folder and everything indexed under it
+    Remove { path: String },
+}
+
+#[derive(Copy, Clone, ValueEnum)]
+enum SortArg {
+    Relevance,
+    Name,
+    Path,
+    Size,
+    Modified,
+    Type,
+}
+
+#[derive(Copy, Clone, PartialEq, ValueEnum)]
+enum ColorArg {
+    Auto,
+    Always,
+    Never,
+}
+
+#[derive(Args)]
+struct SearchArgs {
+    /// Search terms; several arguments are combined with AND
+    #[arg(required = true)]
+    query: Vec<String>,
+
+    /// Match file names and paths only
+    #[arg(short = 'n', long, conflicts_with = "contents")]
+    names: bool,
+
+    /// Match file contents only
+    #[arg(short = 'c', long)]
+    contents: bool,
+
+    /// Match upper/lower case exactly
+    #[arg(short = 's', long)]
+    case_sensitive: bool,
+
+    /// Match whole words only
+    #[arg(short = 'w', long)]
+    word: bool,
+
+    /// Treat the query as one regular expression
+    #[arg(short = 'e', long)]
+    regex: bool,
+
+    /// Maximum number of results (0 = no limit)
+    #[arg(short = 'l', long, default_value_t = 50, value_name = "N")]
+    limit: usize,
+
+    /// Result order
+    #[arg(long, value_enum, default_value_t = SortArg::Relevance)]
+    sort: SortArg,
+
+    /// Reverse the order
+    #[arg(short, long)]
+    reverse: bool,
+
+    /// Matching lines shown per file (0 = none)
+    #[arg(short = 'm', long, default_value_t = 3, value_name = "N")]
+    max_lines: usize,
+
+    /// Print only the paths
+    #[arg(short = 'p', long)]
+    paths_only: bool,
+
+    /// Print one JSON object per result
+    #[arg(long, conflicts_with = "paths_only")]
+    json: bool,
+
+    /// Colored output
+    #[arg(long, value_enum, default_value_t = ColorArg::Auto, value_name = "WHEN")]
+    color: ColorArg,
+}
+
+const SYNTAX: &str = "\
+SEARCH SYNTAX
+
+  report 2023            both terms, anywhere in the name, folder or text
+  \"annual report\"        exact phrase
+  budget | forecast      either term (also: budget OR forecast)
+  report -draft          exclude a term (also: !draft); on the command line
+                         write `--` first: anything-cli search -- report -draft
+  rep*t  b?dget          wildcards: * any characters, ? one character
+  src/main               a term with a path separator matches the full path
+
+FILTERS
+
+  ext:pdf  ext:doc;docx          file extension(s)
+  type:document                  kind: folder, document, pdf, spreadsheet,
+                                 presentation, text, code, image, audio,
+                                 video, archive, executable, ebook
+  name:invoice                   file name only
+  path:projects   in:projects    anywhere in the full path
+  content:invoice text:invoice   file contents only
+  regex:^IMG_\\d+                 regular expression
+  folder:  file:                 only folders / only files
+  size:>10mb  size:1kb..5mb      size (also: empty, tiny, small, medium,
+                                 large, huge, gigantic)
+  modified:today  dm:7d          modification date: today, yesterday,
+  modified:2024-03               thisweek, lastmonth, 3d, 2w, 6m, 1y,
+  modified:2024-01..2024-06      a date, or a range with ..  <  >
+
+Words match by prefix while you type: `repo` finds `report`. Use quotes or
+--word for exact words. Matching ignores case and accents unless
+--case-sensitive is given.
+";
+
+fn main() -> ExitCode {
+    // Must come first: the same executable serves as extraction worker.
+    anything_core::worker::run_if_worker();
+
+    let cli = Cli::parse();
+    let level = match cli.verbose {
+        0 => log::LevelFilter::Warn,
+        1 => log::LevelFilter::Info,
+        _ => log::LevelFilter::Debug,
+    };
+    anything_core::logging::init(level, None, true);
+
+    let paths = match &cli.data_dir {
+        Some(dir) => DataPaths::in_dir(dir),
+        None => DataPaths::default_locations(),
+    };
+    let result = match cli.command {
+        Command::Index { paths: roots, names_only } => cmd_index(paths, roots, names_only),
+        Command::Search(args) => cmd_search(paths, args),
+        Command::Status => cmd_status(paths),
+        Command::Roots { action } => cmd_roots(paths, action),
+        Command::Watch => cmd_watch(paths),
+        Command::Extract { file, max_bytes } => cmd_extract(&file, max_bytes),
+        Command::Syntax => {
+            print!("{SYNTAX}");
+            Ok(ExitCode::SUCCESS)
+        }
+    };
+    match result {
+        Ok(code) => code,
+        Err(message) => {
+            eprintln!("anything-cli: {message}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+type CmdResult = Result<ExitCode, String>;
+
+fn open(paths: DataPaths, read_only: bool, live: bool) -> Result<Engine, String> {
+    Engine::open(EngineOptions {
+        paths,
+        read_only,
+        worker_exe: std::env::current_exe().ok(),
+        live,
+    })
+    .map_err(|e| format!("cannot open the index: {e}"))
+}
+
+const OWNED_ELSEWHERE: &str = "the index is in use by another running instance of Anything, \
+                               which keeps it up to date; change folders there";
+
+// ---------------------------------------------------------------------------
+// index / watch
+// ---------------------------------------------------------------------------
+
+fn progress_line(status: &Status) -> String {
+    let mut parts = Vec::new();
+    if let Some(root) = &status.scanning {
+        parts.push(format!(
+            "scanning {root} ({} entries)",
+            format_count(status.scanned_entries)
+        ));
+    }
+    let total = status.content_pending + status.content_indexed + status.content_failed;
+    if status.content_pending > 0 {
+        let done = total - status.content_pending;
+        let mut text = format!(
+            "reading contents {}/{}",
+            format_count(done as u64),
+            format_count(total as u64)
+        );
+        if let Some(file) = &status.current_file {
+            text.push_str(&format!(" · {file}"));
+        }
+        parts.push(text);
+    }
+    if parts.is_empty() {
+        parts.push(format!("{} entries", format_count(status.entries as u64)));
+    }
+    parts.join(" · ")
+}
+
+/// Show progress until the engine is idle or `stop` is set.
+fn follow_progress(engine: &Engine, stop: &AtomicBool) {
+    let tty = std::io::stderr().is_terminal();
+    let mut last_line = String::new();
+    let mut last_print = Instant::now();
+    loop {
+        let idle = engine.wait_idle(Some(Duration::from_millis(150)));
+        if idle || stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let mut line = progress_line(&engine.status());
+        if tty {
+            let width = 100;
+            if line.chars().count() > width {
+                line = line.chars().take(width - 1).collect::<String>() + "…";
+            }
+            if line != last_line {
+                eprint!("\r\x1b[2K{line}");
+                let _ = std::io::stderr().flush();
+                last_line = line;
+            }
+        } else if last_print.elapsed() >= Duration::from_secs(5) {
+            eprintln!("{line}");
+            last_print = Instant::now();
+        }
+    }
+    if tty && !last_line.is_empty() {
+        eprint!("\r\x1b[2K");
+        let _ = std::io::stderr().flush();
+    }
+}
+
+fn print_summary(status: &Status) {
+    println!(
+        "{} files and folders indexed; contents of {} files searchable",
+        format_count(status.entries as u64),
+        format_count(status.content_indexed as u64),
+    );
+    if status.content_failed > 0 {
+        println!(
+            "{} files have no extractable text (scanned images, encrypted or damaged documents, binary data)",
+            format_count(status.content_failed as u64)
+        );
+    }
+    for root in &status.missing_roots {
+        println!("warning: folder not available, keeping its previous index: {root}");
+    }
+}
+
+fn install_interrupt_flag() -> Arc<AtomicBool> {
+    let flag = Arc::new(AtomicBool::new(false));
+    let handler_flag = flag.clone();
+    let _ = ctrlc::set_handler(move || {
+        if handler_flag.swap(true, Ordering::SeqCst) {
+            // Second Ctrl-C: give up waiting.
+            std::process::exit(130);
+        }
+    });
+    flag
+}
+
+fn cmd_index(paths: DataPaths, roots: Vec<String>, names_only: bool) -> CmdResult {
+    let engine = open(paths, false, false)?;
+    if engine.is_read_only() {
+        return Err(OWNED_ELSEWHERE.into());
+    }
+    if names_only {
+        let mut config = engine.config();
+        config.index_contents = false;
+        engine.set_config(config).map_err(|e| e.to_string())?;
+    }
+    for root in &roots {
+        let added = engine
+            .add_root(root)
+            .map_err(|e| format!("cannot add {root}: {e}"))?;
+        eprintln!("indexing {added}");
+    }
+    if engine.config().roots.is_empty() {
+        return Err(
+            "nothing to index: give at least one folder, e.g. `anything-cli index ~/Documents`"
+                .into(),
+        );
+    }
+    let started = Instant::now();
+    let interrupted = install_interrupt_flag();
+    follow_progress(&engine, &interrupted);
+    let was_interrupted = interrupted.load(Ordering::Relaxed);
+    engine.shutdown();
+    let status = engine.status();
+    if was_interrupted {
+        println!("interrupted; progress so far is saved");
+    }
+    print_summary(&status);
+    println!("done in {:.1} s", started.elapsed().as_secs_f64());
+    Ok(if was_interrupted {
+        ExitCode::from(130)
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+fn cmd_watch(paths: DataPaths) -> CmdResult {
+    let engine = open(paths, false, true)?;
+    if engine.is_read_only() {
+        return Err(OWNED_ELSEWHERE.into());
+    }
+    if engine.config().roots.is_empty() {
+        return Err("no folders are indexed yet; run `anything-cli index <folder>` first".into());
+    }
+    let interrupted = install_interrupt_flag();
+    eprintln!(
+        "watching {} folder(s); press Ctrl-C to stop",
+        engine.config().roots.len()
+    );
+    while !interrupted.load(Ordering::Relaxed) {
+        follow_progress(&engine, &interrupted);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    engine.shutdown();
+    print_summary(&engine.status());
+    Ok(ExitCode::SUCCESS)
+}
+
+// ---------------------------------------------------------------------------
+// status / roots
+// ---------------------------------------------------------------------------
+
+fn cmd_status(paths: DataPaths) -> CmdResult {
+    let config_file = paths.config_file.clone();
+    let data_dir = paths.data_dir.clone();
+    let engine = open(paths, true, false)?;
+    let status = engine.status();
+    let config = engine.config();
+    println!("Configuration:  {}", config_file.display());
+    println!("Index:          {}", data_dir.display());
+    if config.roots.is_empty() {
+        println!("Folders:        (none — run `anything-cli index <folder>`)");
+    }
+    for (i, root) in config.roots.iter().enumerate() {
+        let label = if i == 0 { "Folders:" } else { "" };
+        println!("{label:<15} {root}");
+    }
+    println!(
+        "Entries:        {} files and folders",
+        format_count(status.entries as u64)
+    );
+    println!(
+        "Contents:       {} files indexed, {} waiting, {} without text",
+        format_count(status.content_indexed as u64),
+        format_count(status.content_pending as u64),
+        format_count(status.content_failed as u64),
+    );
+    println!("Index size:     {}", format_size(status.index_bytes));
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_roots(paths: DataPaths, action: Option<RootsAction>) -> CmdResult {
+    match action {
+        None => {
+            let engine = open(paths, true, false)?;
+            for root in engine.config().roots {
+                println!("{root}");
+            }
+        }
+        Some(action) => {
+            let engine = open(paths, false, false)?;
+            if engine.is_read_only() {
+                return Err(OWNED_ELSEWHERE.into());
+            }
+            let interrupted = install_interrupt_flag();
+            match action {
+                RootsAction::Add { path } => {
+                    let root = engine
+                        .add_root(&path)
+                        .map_err(|e| format!("cannot add {path}: {e}"))?;
+                    eprintln!("indexing {root}");
+                }
+                RootsAction::Remove { path } => {
+                    engine.remove_root(&path).map_err(|e| e.to_string())?;
+                }
+            }
+            follow_progress(&engine, &interrupted);
+            engine.shutdown();
+            print_summary(&engine.status());
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+// ---------------------------------------------------------------------------
+// search
+// ---------------------------------------------------------------------------
+
+struct Palette {
+    path: Style,
+    name: Style,
+    hit: Style,
+    line_number: Style,
+    dim: Style,
+}
+
+impl Palette {
+    fn new(enabled: bool) -> Palette {
+        if !enabled {
+            let plain = Style::new();
+            return Palette {
+                path: plain,
+                name: plain,
+                hit: plain,
+                line_number: plain,
+                dim: plain,
+            };
+        }
+        Palette {
+            path: AnsiColor::Magenta.on_default(),
+            name: AnsiColor::Magenta.on_default().bold(),
+            hit: AnsiColor::Red.on_default().bold(),
+            line_number: AnsiColor::Green.on_default(),
+            dim: Style::new().dimmed(),
+        }
+    }
+}
+
+/// Write `text` with the byte `ranges` in `accent` and the rest in `base`.
+fn write_marked(
+    out: &mut dyn Write,
+    text: &str,
+    ranges: &[(usize, usize)],
+    base: Style,
+    accent: Style,
+) -> std::io::Result<()> {
+    let mut pos = 0;
+    for &(start, end) in ranges {
+        if start > pos {
+            write!(out, "{base}{}{base:#}", &text[pos..start])?;
+        }
+        write!(out, "{accent}{}{accent:#}", &text[start..end])?;
+        pos = end;
+    }
+    if pos < text.len() {
+        write!(out, "{base}{}{base:#}", &text[pos..])?;
+    }
+    Ok(())
+}
+
+fn build_query(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            // An argument with spaces was quoted in the shell: treat it as a
+            // phrase unless it already uses search syntax.
+            if arg.contains(char::is_whitespace) && !arg.contains(['"', ':', '|']) {
+                format!("\"{arg}\"")
+            } else {
+                arg.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn modified_text(info: &EntryInfo) -> String {
+    let secs = info.mtime.div_euclid(1_000_000_000);
+    let nanos = info.mtime.rem_euclid(1_000_000_000) as u32;
+    chrono::DateTime::from_timestamp(secs, nanos)
+        .map(|utc| {
+            utc.with_timezone(&chrono::Local)
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+        })
+        .unwrap_or_default()
+}
+
+fn cmd_search(paths: DataPaths, args: SearchArgs) -> CmdResult {
+    let engine = open(paths, true, false)?;
+    if engine.config().roots.is_empty() && engine.status().entries == 0 {
+        return Err("nothing is indexed yet; run `anything-cli index <folder>` first".into());
+    }
+    let options = SearchOptions {
+        mode: if args.names {
+            SearchMode::Names
+        } else if args.contents {
+            SearchMode::Contents
+        } else {
+            SearchMode::All
+        },
+        match_case: args.case_sensitive,
+        whole_word: args.word,
+        regex: args.regex,
+    };
+    let text = if args.regex {
+        args.query.join(" ")
+    } else {
+        build_query(&args.query)
+    };
+    let request = SearchRequest {
+        text,
+        options,
+        sort: match args.sort {
+            SortArg::Relevance => SortKey::Relevance,
+            SortArg::Name => SortKey::Name,
+            SortArg::Path => SortKey::Path,
+            SortArg::Size => SortKey::Size,
+            SortArg::Modified => SortKey::Modified,
+            SortArg::Type => SortKey::Type,
+        },
+        reverse: args.reverse,
+    };
+    let cancel = AtomicBool::new(false);
+    let results = engine
+        .search(&request, &cancel)
+        .map_err(|e| format!("search failed: {e}"))?;
+    for warning in &results.warnings {
+        eprintln!("warning: {warning}");
+    }
+
+    let color = match args.color {
+        ColorArg::Always => true,
+        ColorArg::Never => false,
+        ColorArg::Auto => std::io::stdout().is_terminal(),
+    };
+    let palette = Palette::new(color);
+    let stdout = std::io::stdout();
+    let mut out = std::io::BufWriter::new(anstream::AutoStream::new(
+        stdout.lock(),
+        if color {
+            anstream::ColorChoice::Always
+        } else {
+            anstream::ColorChoice::Never
+        },
+    ));
+
+    let limit = if args.limit == 0 { usize::MAX } else { args.limit };
+    let shown = results.hits.len().min(limit);
+    let print = |out: &mut dyn Write| -> std::io::Result<()> {
+        for hit in results.hits.iter().take(limit) {
+            let Some(info) = engine.entry(hit.id) else {
+                continue;
+            };
+            let path = info.path();
+            let lines = if hit.content_match() && args.max_lines > 0 && !args.paths_only {
+                engine
+                    .preview(&results.plan, hit.id, 8 << 20, 2000)
+                    .map(|p| match_lines(&p.text, &p.highlights, args.max_lines, 240))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            if args.json {
+                let object = serde_json::json!({
+                    "path": path,
+                    "name": info.name,
+                    "folder": info.is_dir,
+                    "size": info.size,
+                    "modified": modified_text(&info),
+                    "score": hit.score,
+                    "name_match": hit.name_match(),
+                    "content_match": hit.content_match(),
+                    "lines": lines.iter().map(|l| serde_json::json!({
+                        "line": l.number,
+                        "text": l.text,
+                    })).collect::<Vec<_>>(),
+                });
+                writeln!(out, "{object}")?;
+                continue;
+            }
+            if args.paths_only {
+                writeln!(out, "{path}")?;
+                continue;
+            }
+            // Directory part plain, file name emphasised with matches marked.
+            let name_start = path.len() - info.name.len();
+            write!(out, "{}{}{:#}", palette.path, &path[..name_start], palette.path)?;
+            let marks = if hit.name_match() {
+                highlight_name(&info.name, &results.name_terms, options.match_case)
+            } else {
+                Vec::new()
+            };
+            write_marked(out, &info.name, &marks, palette.name, palette.hit)?;
+            writeln!(out)?;
+            for line in &lines {
+                write!(
+                    out,
+                    "  {}{}{:#}: ",
+                    palette.line_number, line.number, palette.line_number
+                )?;
+                write_marked(out, &line.text, &line.highlights, Style::new(), palette.hit)?;
+                writeln!(out)?;
+            }
+        }
+        if !args.json && !args.paths_only {
+            let mut summary = format!(
+                "{} result{} ({} by name, {} by content) in {:.1} ms",
+                format_count(results.hits.len() as u64),
+                if results.hits.len() == 1 { "" } else { "s" },
+                format_count(results.name_hits as u64),
+                format_count(results.content_hits as u64),
+                results.elapsed.as_secs_f64() * 1000.0,
+            );
+            if shown < results.hits.len() {
+                summary.push_str(&format!("; showing the first {shown} (use --limit)"));
+            }
+            writeln!(out, "{}{summary}{:#}", palette.dim, palette.dim)?;
+        }
+        out.flush()
+    };
+    // A closed pipe (`| head`) is not an error.
+    let _ = print(&mut out);
+    Ok(if results.hits.is_empty() {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+// ---------------------------------------------------------------------------
+// extract
+// ---------------------------------------------------------------------------
+
+fn cmd_extract(file: &Path, max_bytes: usize) -> CmdResult {
+    let name = file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("invalid file name")?;
+    let kind = content_kind_for_name(name).unwrap_or(ContentKind::Text);
+    let options = ExtractOptions {
+        max_text_bytes: max_bytes,
+    };
+    let text = extract(file, kind, &options).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(text.as_bytes());
+    if !text.ends_with('\n') {
+        let _ = out.write_all(b"\n");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_quoted_arguments_become_phrases() {
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(build_query(&args(&["quick", "fox"])), "quick fox");
+        assert_eq!(build_query(&args(&["quick brown", "fox"])), "\"quick brown\" fox");
+        assert_eq!(build_query(&args(&["a | b"])), "a | b");
+        assert_eq!(build_query(&args(&["ext:pdf report"])), "ext:pdf report");
+    }
+
+    #[test]
+    fn marked_output() {
+        let mut out = Vec::new();
+        write_marked(&mut out, "hello world", &[(6, 11)], Style::new(), Style::new()).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "hello world");
+    }
+
+    #[test]
+    fn cli_definition_is_consistent() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
+}

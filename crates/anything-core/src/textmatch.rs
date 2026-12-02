@@ -461,15 +461,15 @@ pub struct MatchLine {
     pub highlights: Vec<(usize, usize)>,
 }
 
-/// Group matches by line. Lines longer than `max_line_bytes` are cut around
-/// their first match. At most `max_lines` lines are returned.
+/// Group match ranges (sorted and disjoint, see [`merge_ranges`]) by line.
+/// Lines longer than `max_line_bytes` are cut around their first match. At
+/// most `max_lines` lines are returned.
 pub fn match_lines(
     text: &str,
-    matches: &[TextMatch],
+    ranges: &[(usize, usize)],
     max_lines: usize,
     max_line_bytes: usize,
 ) -> Vec<MatchLine> {
-    let ranges = merge_ranges(matches);
     let mut out: Vec<MatchLine> = Vec::new();
     let mut line_start = 0usize;
     let mut line_number = 1usize;
@@ -689,21 +689,21 @@ mod tests {
     fn lines() {
         let text = "first line\nsecond has fox\r\nthird\nfox again and fox\n";
         let m = TextMatcher::new(vec![phrase("fox", false)]);
-        let lines = match_lines(text, &m.find(text, 100), 10, 200);
+        let lines = match_lines(text, &merge_ranges(&m.find(text, 100)), 10, 200);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].number, 2);
         assert_eq!(lines[0].text, "second has fox");
         assert_eq!(lines[0].highlights, [(11, 14)]);
         assert_eq!(lines[1].number, 4);
         assert_eq!(lines[1].highlights, [(0, 3), (14, 17)]);
-        assert_eq!(match_lines(text, &m.find(text, 100), 1, 200).len(), 1);
+        assert_eq!(match_lines(text, &merge_ranges(&m.find(text, 100)), 1, 200).len(), 1);
     }
 
     #[test]
     fn long_lines_are_cut() {
         let text = format!("{} needle {}", "a".repeat(1000), "b".repeat(1000));
         let m = TextMatcher::new(vec![phrase("needle", false)]);
-        let lines = match_lines(&text, &m.find(&text, 10), 10, 100);
+        let lines = match_lines(&text, &merge_ranges(&m.find(&text, 10)), 10, 100);
         assert_eq!(lines.len(), 1);
         assert!(lines[0].text.len() <= 104);
         let (a, b) = lines[0].highlights[0];

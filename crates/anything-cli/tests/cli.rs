@@ -1,0 +1,293 @@
+//! End-to-end tests of the command line tool. These run the real binary, so
+//! document formats go through the extraction worker subprocess exactly as
+//! they do in production.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const BIN: &str = env!("CARGO_BIN_EXE_anything-cli");
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../anything-core/tests/fixtures")
+}
+
+struct Sandbox {
+    _tmp: tempfile::TempDir,
+    data: PathBuf,
+    docs: PathBuf,
+}
+
+impl Sandbox {
+    /// A scratch data directory plus a copy of the fixture documents.
+    fn new() -> Sandbox {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let data = root.join("data");
+        let docs = root.join("docs");
+        std::fs::create_dir_all(docs.join("nested/deeper")).unwrap();
+        for entry in std::fs::read_dir(fixtures()).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), docs.join(entry.file_name())).unwrap();
+        }
+        std::fs::write(
+            docs.join("nested/deeper/Meeting Notes 2024.txt"),
+            "Agenda\nDiscuss the walrus migration plan.\nAction items follow.\n",
+        )
+        .unwrap();
+        Sandbox {
+            _tmp: tmp,
+            data,
+            docs,
+        }
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(BIN)
+            .arg("--data-dir")
+            .arg(&self.data)
+            .args(args)
+            .output()
+            .expect("failed to run anything-cli")
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let output = self.run(args);
+        assert!(
+            output.status.success(),
+            "anything-cli {args:?} failed ({}):\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn index(&self) -> String {
+        self.ok(&["index", self.docs.to_str().unwrap()])
+    }
+
+    /// File names (without directory) found by a `--paths-only` search.
+    fn names(&self, args: &[&str]) -> Vec<String> {
+        let mut full = vec!["search", "--paths-only", "--limit", "0"];
+        full.extend_from_slice(args);
+        let output = self.run(&full);
+        let code = output.status.code();
+        assert!(
+            code == Some(0) || code == Some(1),
+            "search {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut names: Vec<String> = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| {
+                Path::new(line)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+#[test]
+fn indexes_and_finds_every_document_format() {
+    let sandbox = Sandbox::new();
+    let summary = sandbox.index();
+    assert!(summary.contains("files and folders indexed"), "{summary}");
+
+    // One distinctive word per format, found through the worker subprocess.
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "marmalade",
+            &["sample.doc", "sample.docx", "sample.odt", "sample.pdf"],
+        ),
+        ("platypus", &["sample.odp", "sample.ppt", "sample.pptx"]),
+        ("sprocketwidget", &["sample.ods", "sample.xls", "sample.xlsx"]),
+        ("rtftokenfoo", &["sample.rtf"]),
+        ("epubtokensecond", &["sample.epub"]),
+        ("htmlbodytoken", &["page.html"]),
+        ("latinonetoken", &["latin1.txt"]),
+        ("sixteenle", &["utf16le.txt"]),
+        ("sixteenbe", &["utf16be.txt"]),
+        ("bomtoken", &["utf8bom.txt"]),
+        ("東京都", &["sjis.txt"]),
+        ("csvtokenbob", &["data.csv"]),
+        ("jsontokenvalue", &["data.json"]),
+        ("rustsourcetoken", &["main.rs"]),
+        ("markdowntoken", &["notes.md"]),
+        ("walrus", &["Meeting Notes 2024.txt"]),
+    ];
+    for (query, expected) in cases {
+        assert_eq!(sandbox.names(&["--contents", query]), *expected, "query {query}");
+    }
+}
+
+#[test]
+fn search_options() {
+    let sandbox = Sandbox::new();
+    sandbox.index();
+
+    // Names only / contents only.
+    assert_eq!(sandbox.names(&["--names", "meeting"]), ["Meeting Notes 2024.txt"]);
+    assert!(sandbox.names(&["--names", "walrus"]).is_empty());
+    assert!(sandbox.names(&["--contents", "meeting"]).is_empty());
+
+    // Prefix matching and whole words.
+    assert_eq!(sandbox.names(&["-c", "marmal"]).len(), 4);
+    assert!(sandbox.names(&["-c", "-w", "marmal"]).is_empty());
+
+    // Case sensitivity.
+    assert_eq!(sandbox.names(&["-c", "-s", "Paddington"]).len(), 4);
+    assert!(sandbox.names(&["-c", "-s", "paddington"]).is_empty());
+
+    // Phrases: a shell-quoted argument is a phrase.
+    assert_eq!(sandbox.names(&["-c", "walrus migration"]), ["Meeting Notes 2024.txt"]);
+    assert_eq!(sandbox.names(&["-c", "migration", "walrus", "plan"]).len(), 1);
+    assert!(sandbox.names(&["-c", "migration walrus"]).is_empty());
+    assert!(sandbox.names(&["-c", "\"migration walrus\""]).is_empty());
+
+    // Filters, boolean operators, wildcards.
+    assert_eq!(sandbox.names(&["ext:pdf"]), ["sample.pdf"]);
+    assert_eq!(sandbox.names(&["marmalade", "ext:docx"]), ["sample.docx"]);
+    assert_eq!(
+        sandbox.names(&["-c", "--", "marmalade", "-ext:pdf", "-ext:doc"]),
+        ["sample.docx", "sample.odt"]
+    );
+    assert_eq!(
+        sandbox.names(&["-c", "marmalade", "!ext:pdf", "!ext:doc"]),
+        ["sample.docx", "sample.odt"]
+    );
+    assert_eq!(
+        sandbox.names(&["-c", "rtftokenfoo | epubtokenfirst"]),
+        ["sample.epub", "sample.rtf"]
+    );
+    assert_eq!(sandbox.names(&["-n", "utf16*.txt"]), ["utf16be.txt", "utf16le.txt"]);
+    assert_eq!(sandbox.names(&["type:folder"]), ["deeper", "nested"]);
+    assert_eq!(sandbox.names(&["path:nested", "file:"]), ["Meeting Notes 2024.txt"]);
+
+    // Regular expressions over contents.
+    assert_eq!(
+        sandbox.names(&["-c", "-e", r"csvtoken(alice|carol)"]),
+        ["data.csv"]
+    );
+
+    // Mixed: one term in the name, the other in the text.
+    assert_eq!(sandbox.names(&["notes", "walrus"]), ["Meeting Notes 2024.txt"]);
+}
+
+#[test]
+fn output_formats() {
+    let sandbox = Sandbox::new();
+    sandbox.index();
+
+    // Human readable output shows the matching line with its number.
+    let text = sandbox.ok(&["search", "--color", "never", "-c", "walrus"]);
+    assert!(text.contains("Meeting Notes 2024.txt"), "{text}");
+    assert!(text.contains("  2: Discuss the walrus migration plan."), "{text}");
+    assert!(text.contains("1 result (0 by name, 1 by content)"), "{text}");
+
+    // Colors can be forced.
+    let colored = sandbox.ok(&["search", "--color", "always", "-c", "walrus"]);
+    assert!(colored.contains("\x1b["), "{colored:?}");
+
+    // JSON lines.
+    let json = sandbox.ok(&["search", "--json", "-c", "walrus"]);
+    let value: serde_json::Value = serde_json::from_str(json.lines().next().unwrap()).unwrap();
+    assert_eq!(value["name"], "Meeting Notes 2024.txt");
+    assert_eq!(value["folder"], false);
+    assert_eq!(value["content_match"], true);
+    assert_eq!(value["name_match"], false);
+    assert_eq!(value["lines"][0]["line"], 2);
+    assert_eq!(value["size"], 63);
+    assert!(value["path"].as_str().unwrap().ends_with("Meeting Notes 2024.txt"));
+
+    // --limit and --sort.
+    let limited = sandbox.ok(&["search", "-p", "-l", "2", "--sort", "name", "sample"]);
+    let names: Vec<&str> = limited.lines().collect();
+    assert_eq!(names.len(), 2);
+    assert!(names[0].ends_with("sample.doc") && names[1].ends_with("sample.docx"), "{names:?}");
+    let reversed = sandbox.ok(&["search", "-p", "-l", "1", "--sort", "name", "-r", "sample"]);
+    assert!(reversed.trim_end().ends_with("sample.xlsx"), "{reversed}");
+
+    // No results: exit code 1.
+    let none = sandbox.run(&["search", "nosuchthinganywhere"]);
+    assert_eq!(none.status.code(), Some(1));
+}
+
+#[test]
+fn incremental_reindex_and_roots() {
+    let sandbox = Sandbox::new();
+    sandbox.index();
+
+    let status = sandbox.ok(&["status"]);
+    assert!(status.contains(sandbox.docs.to_str().unwrap()), "{status}");
+    assert!(status.contains("without text"), "{status}");
+    assert_eq!(sandbox.ok(&["roots"]).trim(), sandbox.docs.to_str().unwrap());
+
+    // Changes on disk are picked up by the next `index` run.
+    std::fs::remove_file(sandbox.docs.join("sample.pdf")).unwrap();
+    std::fs::write(sandbox.docs.join("fresh.txt"), "a brand new capybara file").unwrap();
+    std::fs::write(
+        sandbox.docs.join("nested/deeper/Meeting Notes 2024.txt"),
+        "Rewritten: the walrus was replaced by an ocelot. Longer than before.",
+    )
+    .unwrap();
+    sandbox.ok(&["index"]);
+    assert_eq!(sandbox.names(&["-c", "capybara"]), ["fresh.txt"]);
+    assert_eq!(sandbox.names(&["-c", "ocelot"]), ["Meeting Notes 2024.txt"]);
+    assert!(sandbox.names(&["-c", "migration"]).is_empty());
+    assert_eq!(
+        sandbox.names(&["-c", "marmalade"]),
+        ["sample.doc", "sample.docx", "sample.odt"]
+    );
+
+    // Removing the root empties the index.
+    sandbox.ok(&["roots", "remove", sandbox.docs.to_str().unwrap()]);
+    assert_eq!(sandbox.ok(&["roots"]).trim(), "");
+    let after = sandbox.run(&["search", "marmalade"]);
+    assert_ne!(after.status.code(), Some(0));
+}
+
+#[test]
+fn names_only_index_skips_contents() {
+    let sandbox = Sandbox::new();
+    sandbox.ok(&["index", "--names-only", sandbox.docs.to_str().unwrap()]);
+    assert_eq!(sandbox.names(&["sample.pdf"]), ["sample.pdf"]);
+    assert!(sandbox.names(&["marmalade"]).is_empty());
+}
+
+#[test]
+fn helpful_errors() {
+    let sandbox = Sandbox::new();
+    // Nothing indexed yet.
+    let search = sandbox.run(&["search", "anything"]);
+    assert_eq!(search.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&search.stderr).contains("index <folder>"));
+
+    let index = sandbox.run(&["index"]);
+    assert_eq!(index.status.code(), Some(2));
+
+    let missing = sandbox.run(&["index", "/definitely/not/a/real/folder"]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("cannot add"));
+}
+
+#[test]
+fn extract_and_syntax() {
+    let sandbox = Sandbox::new();
+    let pdf = sandbox.docs.join("sample.pdf");
+    let text = sandbox.ok(&["extract", pdf.to_str().unwrap()]);
+    assert!(text.contains("Quarterly Zebrafish Report"), "{text}");
+
+    let short = sandbox.ok(&["extract", "--max-bytes", "9", pdf.to_str().unwrap()]);
+    assert_eq!(short.trim(), "Quarterly");
+
+    let binary = sandbox.run(&["extract", sandbox.docs.join("binary.txt").to_str().unwrap()]);
+    assert_eq!(binary.status.code(), Some(2));
+
+    assert!(sandbox.ok(&["syntax"]).contains("ext:pdf"));
+}
