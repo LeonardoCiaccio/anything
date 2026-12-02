@@ -1,0 +1,6 @@
+[package]
+name = "anything-cli"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+anything-core = { path = "../anything-core" }

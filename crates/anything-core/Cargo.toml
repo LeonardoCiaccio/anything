@@ -1,0 +1,14 @@
+[package]
+name = "anything-core"
+description = "Indexing and search engine behind the Anything desktop search app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+tantivy = { version = "0.27", default-features = false, features = ["mmap", "lz4-compression"] }
+pdf_oxide = { version = "0.3.78", default-features = false, features = ["legacy-crypto"] }
+office_oxide = { version = "0.1.17", default-features = false }

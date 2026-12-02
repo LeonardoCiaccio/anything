@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = ["crates/anything-core", "crates/anything-cli", "crates/anything-gui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+authors = ["prash-p"]
+repository = "https://github.com/prash-p/anything"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+panic = "unwind"
+strip = true
+
+# Document parsers and the search engine dominate indexing time; optimise
+# dependencies even in dev builds so debug runs stay usable.
+[profile.dev.package."*"]
+opt-level = 2

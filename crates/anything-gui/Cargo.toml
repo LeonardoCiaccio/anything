@@ -1,0 +1,8 @@
+[package]
+name = "anything"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+anything-core = { path = "../anything-core" }
+eframe = { version = "0.38" }
+egui_extras = { version = "0.38" }
