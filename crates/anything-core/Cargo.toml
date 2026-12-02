@@ -12,3 +12,26 @@ repository.workspace = true
 tantivy = { version = "0.27", default-features = false, features = ["mmap", "lz4-compression"] }
 pdf_oxide = { version = "0.3.78", default-features = false, features = ["legacy-crypto"] }
 office_oxide = { version = "0.1.17", default-features = false }
+zip = { version = "9.1", default-features = false, features = ["deflate"] }
+encoding_rs = "0.8"
+chardetng = "1.0"
+memchr = "2.7"
+unicode-normalization = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+rayon = "1.10"
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+hashbrown = "0.15"
+regex = "1.11"
+crc32fast = "1.4"
+directories = "6"
+notify = "9"
+time = { version = "0.3", features = ["local-offset", "formatting", "macros"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

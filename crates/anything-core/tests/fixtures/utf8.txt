@@ -1,0 +1,2 @@
+Plain UTF-8 text with a needlehaystack token.
+Second line: naïve café.
