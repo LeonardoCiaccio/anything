@@ -7,3 +7,6 @@ pub mod extract;
 pub mod filetypes;
 pub mod text;
 pub mod tokenizer;
+pub mod table;
+pub mod query;
+pub mod matcher;
