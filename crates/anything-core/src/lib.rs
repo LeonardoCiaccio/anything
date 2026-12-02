@@ -13,3 +13,8 @@ pub mod matcher;
 pub mod textmatch;
 pub mod content;
 pub mod search;
+pub mod config;
+pub mod worker;
+pub mod walk;
+pub mod watch;
+pub mod engine;

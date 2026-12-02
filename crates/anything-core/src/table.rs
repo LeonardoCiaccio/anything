@@ -907,6 +907,91 @@ impl FileTable {
         }
     }
 
+    /// Like [`Self::mark_subtree_seen`] for several directories at once (one
+    /// pass over the table).
+    pub fn mark_subtrees_seen(&mut self, dir_paths: &[String]) {
+        if dir_paths.is_empty() {
+            return;
+        }
+        let wanted: hashbrown::HashSet<&str> = dir_paths.iter().map(String::as_str).collect();
+        let keep: Vec<bool> = self
+            .dirs
+            .iter()
+            .map(|d| {
+                // Is the directory itself, or one of its ancestors, listed?
+                let path: &str = &d.path;
+                if wanted.contains(path) {
+                    return true;
+                }
+                path.char_indices()
+                    .filter(|&(_, c)| c == MAIN_SEPARATOR)
+                    .any(|(pos, _)| wanted.contains(&path[..pos.max(1)]))
+            })
+            .collect();
+        for i in 0..self.len() {
+            if keep[self.parents[i] as usize] {
+                self.flags[i] |= FLAG_SEEN;
+            }
+        }
+    }
+
+    /// Bring directories in line with complete listings of their contents:
+    /// listed entries are inserted or updated and entries that are no longer
+    /// listed are removed (recursively). Each item is `(directory index,
+    /// entries)`.
+    ///
+    /// Returns the paths of sub-directories that are new to the table; their
+    /// contents still have to be scanned.
+    pub fn sync_dirs(
+        &mut self,
+        listings: &[(u32, Vec<(String, Meta)>)],
+        removed_content: &mut Vec<u64>,
+    ) -> Vec<String> {
+        let mut selected = vec![false; self.dirs.len()];
+        for (dir, _) in listings {
+            selected[*dir as usize] = true;
+        }
+        for i in 0..self.len() {
+            if selected[self.parents[i] as usize] {
+                self.flags[i] &= !FLAG_SEEN;
+            }
+        }
+        let mut new_dirs = Vec::new();
+        for (dir, entries) in listings {
+            for (name, meta) in entries {
+                let upsert = self.upsert(*dir, name, *meta, removed_content);
+                if upsert.change == Change::New && meta.is_dir {
+                    new_dirs.push(join_path(&self.dirs[*dir as usize].path, name));
+                }
+            }
+        }
+        // Directories created by the upserts above have indices beyond
+        // `selected` and are, by construction, not part of the sync.
+        let stale: Vec<u32> = (0..self.len() as u32)
+            .filter(|&i| {
+                let parent = self.parents[i as usize] as usize;
+                parent < selected.len()
+                    && selected[parent]
+                    && self.flags[i as usize] & (FLAG_SEEN | FLAG_DELETED) == 0
+            })
+            .collect();
+        if !stale.is_empty() {
+            self.remove_many(&stale, removed_content);
+        }
+        new_dirs
+    }
+
+    /// The id the next new entry will receive. Ids below this value may be
+    /// referenced by the content index.
+    pub fn next_id(&self) -> u64 {
+        self.next_id
+    }
+
+    /// Number of live directories (including roots).
+    pub fn dir_count(&self) -> usize {
+        self.dirs.iter().filter(|d| !d.deleted).count()
+    }
+
     /// Finish a rescan of `root`: every entry under it that was not seen since
     /// [`Self::begin_scan`] is removed.
     pub fn end_scan(&mut self, root: u32, removed_content: &mut Vec<u64>) -> usize {
@@ -1547,5 +1632,100 @@ mod tests {
         assert!(t.is_dir(up.index));
         assert!(t.dir_of_entry(up.index).is_some());
         assert_eq!(t.live_count(), 5);
+    }
+
+    #[test]
+    fn sync_dirs_applies_listing_diffs() {
+        let mut t = FileTable::new();
+        let root = t.ensure_root(&sep("/r"));
+        let mut dropped = Vec::new();
+        let file = |size: u64| Meta {
+            is_dir: false,
+            size,
+            mtime: 1,
+            kind: Some(ContentKind::Text),
+        };
+        let dir = Meta {
+            is_dir: true,
+            size: 0,
+            mtime: 1,
+            kind: None,
+        };
+        t.upsert(root, "keep.txt", file(1), &mut dropped);
+        t.upsert(root, "gone.txt", file(2), &mut dropped);
+        let sub = t.upsert(root, "sub", dir, &mut dropped).index;
+        let sub_dir = t.dir_of_entry(sub).unwrap();
+        let inner = t.upsert(sub_dir, "inner.txt", file(3), &mut dropped).index;
+        t.set_content_state(inner, ContentState::Indexed);
+        let inner_id = t.id(inner);
+        let old = t.upsert(root, "olddir", dir, &mut dropped).index;
+        let old_dir = t.dir_of_entry(old).unwrap();
+        let deep = t.upsert(old_dir, "deep.txt", file(4), &mut dropped).index;
+        t.set_content_state(deep, ContentState::Indexed);
+        let deep_id = t.id(deep);
+
+        // New listing of the root: gone.txt and olddir vanished, new.txt and
+        // newdir appeared, keep.txt changed; `sub` is untouched.
+        let listing = vec![(
+            root,
+            vec![
+                ("keep.txt".to_string(), file(10)),
+                ("new.txt".to_string(), file(5)),
+                ("sub".to_string(), dir),
+                ("newdir".to_string(), dir),
+            ],
+        )];
+        let new_dirs = t.sync_dirs(&listing, &mut dropped);
+        assert_eq!(new_dirs, [sep("/r/newdir")]);
+        assert_eq!(dropped, [deep_id]);
+        assert!(t.find_path(&sep("/r/gone.txt")).is_none());
+        assert!(t.find_path(&sep("/r/olddir")).is_none());
+        assert!(t.find_path(&sep("/r/olddir/deep.txt")).is_none());
+        assert!(t.find_path(&sep("/r/new.txt")).is_some());
+        let keep = t.find_path(&sep("/r/keep.txt")).unwrap();
+        assert_eq!(t.size(keep), 10);
+        // The untouched sub-directory keeps its content.
+        let inner = t.find_path(&sep("/r/sub/inner.txt")).unwrap();
+        assert_eq!(t.id(inner), inner_id);
+        assert_eq!(t.content_state(inner), ContentState::Indexed);
+    }
+
+    #[test]
+    fn mark_subtrees_seen_protects_unreadable_directories() {
+        let mut t = FileTable::new();
+        let root = t.ensure_root(&sep("/r"));
+        let mut dropped = Vec::new();
+        let dir = Meta {
+            is_dir: true,
+            size: 0,
+            mtime: 1,
+            kind: None,
+        };
+        let file = Meta {
+            is_dir: false,
+            size: 1,
+            mtime: 1,
+            kind: None,
+        };
+        let a = t.upsert(root, "a", dir, &mut dropped).index;
+        let a_dir = t.dir_of_entry(a).unwrap();
+        let aa = t.upsert(a_dir, "aa", dir, &mut dropped).index;
+        let aa_dir = t.dir_of_entry(aa).unwrap();
+        t.upsert(aa_dir, "deep.txt", file, &mut dropped);
+        let b = t.upsert(root, "ab", dir, &mut dropped).index;
+        let b_dir = t.dir_of_entry(b).unwrap();
+        t.upsert(b_dir, "other.txt", file, &mut dropped);
+
+        t.begin_scan(root);
+        // The scan sees `a` and `ab` in the root but cannot read `a`.
+        t.upsert(root, "a", dir, &mut dropped);
+        t.upsert(root, "ab", dir, &mut dropped);
+        t.mark_subtrees_seen(&[sep("/r/a")]);
+        let removed = t.end_scan(root, &mut dropped);
+        // Only ab/other.txt (not seen, not protected) is removed.
+        assert_eq!(removed, 1);
+        assert!(t.find_path(&sep("/r/a/aa/deep.txt")).is_some());
+        assert!(t.find_path(&sep("/r/ab/other.txt")).is_none());
+        assert_eq!(t.dir_count(), 4);
     }
 }

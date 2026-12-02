@@ -1,0 +1,502 @@
+//! Reading directories: the parallel tree walker and the per-entry policy
+//! (what is listed, what is content-indexed).
+
+use std::fs::{DirEntry, Metadata};
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crossbeam_channel::Sender;
+use parking_lot::{Condvar, Mutex};
+
+use crate::config::{Config, Excluder};
+use crate::filetypes::{category_for_ext, content_kind_for_name, extension_of, Category, ContentKind};
+use crate::table::{join_path, Meta};
+
+/// Files with an unrecognised extension are only tried as text below this
+/// size.
+const UNKNOWN_TEXT_MAX_BYTES: u64 = 8 << 20;
+
+/// Per-entry indexing policy derived from the configuration.
+#[derive(Clone, Copy, Debug)]
+pub struct WalkOptions {
+    pub index_hidden: bool,
+    pub index_contents: bool,
+    pub index_unknown_as_text: bool,
+    pub max_file_size: u64,
+}
+
+impl WalkOptions {
+    pub fn from_config(config: &Config) -> WalkOptions {
+        WalkOptions {
+            index_hidden: config.index_hidden,
+            index_contents: config.index_contents,
+            index_unknown_as_text: config.index_unknown_as_text,
+            max_file_size: config.max_file_size_mb.saturating_mul(1 << 20),
+        }
+    }
+}
+
+/// The contents of one directory.
+#[derive(Debug)]
+pub struct Listing {
+    pub dir: String,
+    pub entries: Vec<(String, Meta)>,
+    /// Set when the directory could not be read.
+    pub error: Option<io::ErrorKind>,
+}
+
+/// Nanoseconds since the Unix epoch (negative before 1970).
+pub fn system_time_ns(time: SystemTime) -> i64 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_nanos()).unwrap_or(i64::MAX),
+        Err(e) => i64::try_from(e.duration().as_nanos()).map_or(i64::MIN, |n| -n),
+    }
+}
+
+fn mtime_of(metadata: &Metadata) -> i64 {
+    metadata.modified().map(system_time_ns).unwrap_or(0)
+}
+
+#[cfg(windows)]
+mod attrs {
+    use std::fs::Metadata;
+    use std::os::windows::fs::MetadataExt;
+
+    const HIDDEN: u32 = 0x2;
+    const SYSTEM: u32 = 0x4;
+    const REPARSE_POINT: u32 = 0x400;
+    const OFFLINE: u32 = 0x1000;
+    const RECALL_ON_OPEN: u32 = 0x0004_0000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+
+    pub fn hidden(m: &Metadata) -> bool {
+        m.file_attributes() & (HIDDEN | SYSTEM) != 0
+    }
+
+    /// Junctions and other reparse points: following them risks loops.
+    pub fn reparse(m: &Metadata) -> bool {
+        m.file_attributes() & REPARSE_POINT != 0
+    }
+
+    /// Cloud placeholders (OneDrive "online-only"): reading them would
+    /// trigger a download.
+    pub fn offline(m: &Metadata) -> bool {
+        m.file_attributes() & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0
+    }
+}
+
+#[cfg(not(windows))]
+mod attrs {
+    use std::fs::Metadata;
+
+    pub fn hidden(_: &Metadata) -> bool {
+        false
+    }
+
+    pub fn reparse(_: &Metadata) -> bool {
+        false
+    }
+
+    pub fn offline(_: &Metadata) -> bool {
+        false
+    }
+}
+
+/// Dot-files are hidden by convention on every platform.
+pub fn is_hidden_name(name: &str) -> bool {
+    name.starts_with('.')
+}
+
+/// How (and whether) the content of a file is indexed.
+pub fn content_kind(name: &str, size: u64, options: &WalkOptions) -> Option<ContentKind> {
+    if !options.index_contents || size == 0 {
+        return None;
+    }
+    match content_kind_for_name(name) {
+        // Only the beginning of plain text is read, so its size is no concern.
+        Some(kind) if !kind.needs_isolation() || size <= options.max_file_size => Some(kind),
+        Some(_) => None,
+        None => {
+            if !options.index_unknown_as_text || size > UNKNOWN_TEXT_MAX_BYTES {
+                return None;
+            }
+            // Extensions with a known non-text category (images, archives,
+            // executables, …) are not worth probing.
+            let known_binary = extension_of(name)
+                .is_some_and(|ext| category_for_ext(&ext.to_ascii_lowercase()) != Category::Other);
+            (!known_binary).then_some(ContentKind::Text)
+        }
+    }
+}
+
+fn classify(
+    dir: &str,
+    entry: &DirEntry,
+    name: &str,
+    excluder: &Excluder,
+    options: &WalkOptions,
+) -> Option<Meta> {
+    if !options.index_hidden && is_hidden_name(name) {
+        return None;
+    }
+    if excluder.is_excluded(dir, name) {
+        return None;
+    }
+    let file_type = entry.file_type().ok()?;
+    if file_type.is_symlink() {
+        // Symbolic links to files are listed (with the target's size and
+        // date) but their content is indexed only at the real location.
+        // Links to directories are not followed: they create duplicates and
+        // loops.
+        let target = std::fs::metadata(entry.path()).ok()?;
+        if !target.is_file() {
+            return None;
+        }
+        return Some(Meta {
+            is_dir: false,
+            size: target.len(),
+            mtime: mtime_of(&target),
+            kind: None,
+        });
+    }
+    let metadata = entry.metadata().ok()?;
+    if !options.index_hidden && attrs::hidden(&metadata) {
+        return None;
+    }
+    if file_type.is_dir() {
+        if attrs::reparse(&metadata) {
+            return None;
+        }
+        Some(Meta {
+            is_dir: true,
+            size: 0,
+            mtime: mtime_of(&metadata),
+            kind: None,
+        })
+    } else if file_type.is_file() {
+        let size = metadata.len();
+        let kind = if attrs::offline(&metadata) {
+            None
+        } else {
+            content_kind(name, size, options)
+        };
+        Some(Meta {
+            is_dir: false,
+            size,
+            mtime: mtime_of(&metadata),
+            kind,
+        })
+    } else {
+        // Sockets, pipes, devices.
+        None
+    }
+}
+
+/// List one directory, applying the exclusion rules and indexing policy.
+pub fn read_listing(dir: &str, excluder: &Excluder, options: &WalkOptions) -> Listing {
+    let reader = match std::fs::read_dir(dir) {
+        Ok(reader) => reader,
+        Err(e) => {
+            return Listing {
+                dir: dir.to_string(),
+                entries: Vec::new(),
+                error: Some(e.kind()),
+            }
+        }
+    };
+    let mut entries = Vec::new();
+    for entry in reader.flatten() {
+        let name = entry.file_name();
+        // Names that are not valid Unicode cannot be searched for (or even
+        // typed); they are skipped.
+        let Some(name) = name.to_str() else { continue };
+        if let Some(meta) = classify(dir, &entry, name, excluder, options) {
+            entries.push((name.to_string(), meta));
+        }
+    }
+    Listing {
+        dir: dir.to_string(),
+        entries,
+        error: None,
+    }
+}
+
+struct WorkQueue {
+    state: Mutex<WorkState>,
+    wake: Condvar,
+}
+
+struct WorkState {
+    stack: Vec<String>,
+    active: usize,
+}
+
+/// Walk the trees rooted at `start` with `threads` threads, sending one
+/// [`Listing`] per directory to `out`. A directory's listing is always sent
+/// before the listings of its sub-directories.
+///
+/// `before_read` is invoked with each directory path just before it is read
+/// (used to install file system watches without missing changes).
+///
+/// Returns when the walk is complete, `cancel` is set, or the receiver is
+/// gone.
+pub fn walk(
+    start: Vec<String>,
+    excluder: &Excluder,
+    options: &WalkOptions,
+    threads: usize,
+    out: &Sender<Listing>,
+    cancel: &AtomicBool,
+    before_read: &(dyn Fn(&str) + Sync),
+) {
+    let queue = WorkQueue {
+        state: Mutex::new(WorkState {
+            stack: start,
+            active: 0,
+        }),
+        wake: Condvar::new(),
+    };
+    let stopped = AtomicBool::new(false);
+    let stop = || stopped.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed);
+    std::thread::scope(|scope| {
+        for i in 0..threads.max(1) {
+            let builder = std::thread::Builder::new().name(format!("walk-{i}"));
+            let spawned = builder.spawn_scoped(scope, || loop {
+                let dir = {
+                    let mut state = queue.state.lock();
+                    loop {
+                        if stop() {
+                            break None;
+                        }
+                        if let Some(dir) = state.stack.pop() {
+                            state.active += 1;
+                            break Some(dir);
+                        }
+                        if state.active == 0 {
+                            break None;
+                        }
+                        queue.wake.wait_for(&mut state, Duration::from_millis(50));
+                    }
+                };
+                let Some(dir) = dir else {
+                    queue.wake.notify_all();
+                    return;
+                };
+                before_read(&dir);
+                let listing = read_listing(&dir, excluder, options);
+                let subdirs: Vec<String> = listing
+                    .entries
+                    .iter()
+                    .filter(|(_, meta)| meta.is_dir)
+                    .map(|(name, _)| join_path(&dir, name))
+                    .collect();
+                // The parent's listing goes out before its children become
+                // available to other threads.
+                if out.send(listing).is_err() {
+                    stopped.store(true, Ordering::Relaxed);
+                }
+                let mut state = queue.state.lock();
+                state.stack.extend(subdirs);
+                state.active -= 1;
+                drop(state);
+                queue.wake.notify_all();
+            });
+            if spawned.is_err() {
+                break;
+            }
+        }
+    });
+}
+
+/// Number of walker threads to use.
+pub fn default_walk_threads() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, 8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossbeam_channel::unbounded;
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    fn options() -> WalkOptions {
+        WalkOptions {
+            index_hidden: false,
+            index_contents: true,
+            index_unknown_as_text: true,
+            max_file_size: 1 << 20,
+        }
+    }
+
+    fn make_tree(root: &Path) {
+        for dir in ["docs/deep/deeper", "node_modules/pkg", ".hidden", "empty"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for (file, content) in [
+            ("a.txt", "alpha"),
+            ("docs/b.pdf", "%PDF"),
+            ("docs/deep/c.md", "# c"),
+            ("docs/deep/deeper/d.rs", "fn d() {}"),
+            ("node_modules/pkg/index.js", "x"),
+            (".hidden/secret.txt", "s"),
+            (".dotfile", "d"),
+            ("zero.txt", ""),
+            ("photo.jpg", "jpeg"),
+            ("README", "no extension"),
+            ("data.xyz", "unknown extension"),
+        ] {
+            std::fs::write(root.join(file), content).unwrap();
+        }
+    }
+
+    fn run(root: &Path, options: &WalkOptions, excludes: &[String]) -> BTreeMap<String, Meta> {
+        let excluder = Excluder::new(excludes, &[]);
+        let (tx, rx) = unbounded();
+        let cancel = AtomicBool::new(false);
+        let root_str = root.to_str().unwrap().to_string();
+        walk(vec![root_str.clone()], &excluder, options, 4, &tx, &cancel, &|_| {});
+        drop(tx);
+        let mut seen_dirs = vec![root_str.clone()];
+        let mut out = BTreeMap::new();
+        for listing in rx {
+            assert!(listing.error.is_none());
+            // Parents are always listed before their children.
+            assert!(seen_dirs.contains(&listing.dir), "{} listed before its parent", listing.dir);
+            for (name, meta) in listing.entries {
+                let path = join_path(&listing.dir, &name);
+                if meta.is_dir {
+                    seen_dirs.push(path.clone());
+                }
+                let relative = path[root_str.len() + 1..].replace('\\', "/");
+                out.insert(relative, meta);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn walks_tree_with_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        make_tree(tmp.path());
+        let found = run(tmp.path(), &options(), &["node_modules".to_string()]);
+        let names: Vec<&str> = found.keys().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            [
+                "README",
+                "a.txt",
+                "data.xyz",
+                "docs",
+                "docs/b.pdf",
+                "docs/deep",
+                "docs/deep/c.md",
+                "docs/deep/deeper",
+                "docs/deep/deeper/d.rs",
+                "empty",
+                "photo.jpg",
+                "zero.txt",
+            ]
+        );
+        assert_eq!(found["a.txt"].kind, Some(ContentKind::Text));
+        assert_eq!(found["a.txt"].size, 5);
+        assert!(found["a.txt"].mtime > 0);
+        assert_eq!(found["docs/b.pdf"].kind, Some(ContentKind::Pdf));
+        assert_eq!(found["README"].kind, Some(ContentKind::Text));
+        assert_eq!(found["data.xyz"].kind, Some(ContentKind::Text));
+        assert_eq!(found["photo.jpg"].kind, None);
+        assert_eq!(found["zero.txt"].kind, None);
+        assert!(found["docs"].is_dir);
+    }
+
+    #[test]
+    fn hidden_and_content_options() {
+        let tmp = tempfile::tempdir().unwrap();
+        make_tree(tmp.path());
+        let with_hidden = WalkOptions {
+            index_hidden: true,
+            index_contents: false,
+            ..options()
+        };
+        let found = run(tmp.path(), &with_hidden, &[]);
+        assert!(found.contains_key(".hidden/secret.txt"));
+        assert!(found.contains_key(".dotfile"));
+        assert!(found.contains_key("node_modules/pkg/index.js"));
+        assert!(found.values().all(|m| m.kind.is_none()));
+
+        let no_unknown = WalkOptions {
+            index_unknown_as_text: false,
+            ..options()
+        };
+        let found = run(tmp.path(), &no_unknown, &[]);
+        assert_eq!(found["data.xyz"].kind, None);
+        assert_eq!(found["a.txt"].kind, Some(ContentKind::Text));
+    }
+
+    #[test]
+    fn size_limits() {
+        let o = WalkOptions {
+            max_file_size: 100,
+            ..options()
+        };
+        assert_eq!(content_kind("big.pdf", 101, &o), None);
+        assert_eq!(content_kind("ok.pdf", 100, &o), Some(ContentKind::Pdf));
+        // Plain text is exempt from the limit, unknown types have their own.
+        assert_eq!(content_kind("big.log", 1 << 30, &o), Some(ContentKind::Text));
+        assert_eq!(content_kind("big.unknown", UNKNOWN_TEXT_MAX_BYTES + 1, &o), None);
+        assert_eq!(content_kind("movie.mkv", 10, &o), None);
+    }
+
+    #[test]
+    fn unreadable_directory_reports_error() {
+        let excluder = Excluder::new(&[], &[]);
+        let listing = read_listing("/definitely/not/here", &excluder, &options());
+        assert_eq!(listing.error, Some(io::ErrorKind::NotFound));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_are_listed_but_not_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        std::fs::create_dir_all(root.join("real")).unwrap();
+        std::fs::write(root.join("real/file.txt"), "content").unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("dirlink")).unwrap();
+        std::os::unix::fs::symlink(root.join("real/file.txt"), root.join("filelink.txt")).unwrap();
+        std::os::unix::fs::symlink(root.join("nowhere"), root.join("broken")).unwrap();
+        std::os::unix::fs::symlink(&root, root.join("real/loop")).unwrap();
+        let found = run(&root, &options(), &[]);
+        let names: Vec<&str> = found.keys().map(String::as_str).collect();
+        assert_eq!(names, ["filelink.txt", "real", "real/file.txt"]);
+        assert_eq!(found["filelink.txt"].kind, None);
+        assert_eq!(found["filelink.txt"].size, 7);
+    }
+
+    #[test]
+    fn cancellation_stops_the_walk() {
+        let tmp = tempfile::tempdir().unwrap();
+        make_tree(tmp.path());
+        let excluder = Excluder::new(&[], &[]);
+        let (tx, rx) = unbounded();
+        let cancel = AtomicBool::new(true);
+        walk(
+            vec![tmp.path().to_str().unwrap().to_string()],
+            &excluder,
+            &options(),
+            2,
+            &tx,
+            &cancel,
+            &|_| {},
+        );
+        drop(tx);
+        assert_eq!(rx.iter().count(), 0);
+    }
+
+    #[test]
+    fn time_conversion() {
+        assert_eq!(system_time_ns(UNIX_EPOCH), 0);
+        assert_eq!(system_time_ns(UNIX_EPOCH + Duration::from_secs(2)), 2_000_000_000);
+        assert_eq!(system_time_ns(UNIX_EPOCH - Duration::from_secs(1)), -1_000_000_000);
+    }
+}

@@ -1,0 +1,410 @@
+//! End-to-end tests of the engine: scanning, content indexing, incremental
+//! updates, persistence and live watching.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+use anything_core::config::DataPaths;
+use anything_core::engine::{Engine, EngineOptions, WatchStatus};
+use anything_core::query::{SearchMode, SearchOptions};
+use anything_core::search::{SearchRequest, SearchResults};
+use anything_core::table::ContentState;
+
+const WAIT: Option<Duration> = Some(Duration::from_secs(60));
+
+struct Env {
+    _tmp: tempfile::TempDir,
+    home: PathBuf,
+    docs: PathBuf,
+}
+
+fn env() -> Env {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let home = base.join("home");
+    let docs = base.join("docs");
+    std::fs::create_dir_all(&home).unwrap();
+    for dir in ["projects/alpha", "projects/beta", "notes", ".secret", "node_modules/dep"] {
+        std::fs::create_dir_all(docs.join(dir)).unwrap();
+    }
+    for (file, text) in [
+        ("readme.txt", "Welcome to the documentation folder."),
+        ("projects/alpha/design.md", "# Design\nThe flux capacitor requires 1.21 gigawatts."),
+        ("projects/alpha/main.rs", "fn main() { println!(\"capacitor online\"); }"),
+        ("projects/beta/report.html", "<html><body><h1>Quarterly</h1><p>Revenue rose.</p></body></html>"),
+        ("notes/todo.txt", "buy milk\ncall the plumber\n"),
+        ("notes/image.png", "\u{89}PNG not really"),
+        (".secret/hidden.txt", "classified capacitor"),
+        ("node_modules/dep/index.js", "capacitor dependency"),
+    ] {
+        std::fs::write(docs.join(file), text).unwrap();
+    }
+    Env {
+        _tmp: tmp,
+        home,
+        docs,
+    }
+}
+
+fn options(env: &Env, live: bool) -> EngineOptions {
+    EngineOptions {
+        paths: DataPaths::in_dir(&env.home),
+        read_only: false,
+        worker_exe: None,
+        live,
+    }
+}
+
+fn open(env: &Env, live: bool) -> Engine {
+    Engine::open(options(env, live)).unwrap()
+}
+
+fn run(engine: &Engine, text: &str, mode: SearchMode) -> SearchResults {
+    let request = SearchRequest {
+        text: text.into(),
+        options: SearchOptions {
+            mode,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    engine.search(&request, &AtomicBool::new(false)).unwrap()
+}
+
+fn names(engine: &Engine, text: &str, mode: SearchMode) -> Vec<String> {
+    let results = run(engine, text, mode);
+    let mut names: Vec<String> = results
+        .hits
+        .iter()
+        .map(|h| engine.entry(h.id).unwrap().name)
+        .collect();
+    names.sort();
+    names
+}
+
+fn all(engine: &Engine, text: &str) -> Vec<String> {
+    names(engine, text, SearchMode::All)
+}
+
+fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !condition() {
+        assert!(Instant::now() < deadline, "timed out waiting for: {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn root_of(env: &Env) -> String {
+    env.docs.to_str().unwrap().to_string()
+}
+
+#[test]
+fn indexes_names_and_contents() {
+    let env = env();
+    let engine = open(&env, false);
+    assert!(!engine.is_read_only());
+    assert!(engine.wait_idle(WAIT));
+    assert_eq!(engine.status().entries, 0);
+
+    let root = engine.add_root(&root_of(&env)).unwrap();
+    assert_eq!(root, root_of(&env));
+    assert!(engine.wait_idle(WAIT));
+
+    let status = engine.status();
+    assert!(!status.busy);
+    // 4 folders (projects, alpha, beta, notes) + 6 files; hidden and
+    // excluded trees are skipped.
+    assert_eq!(status.entries, 10);
+    assert_eq!(status.content_pending, 0);
+    assert_eq!(status.content_indexed, 5);
+    // image.png is not content-indexed at all.
+    assert_eq!(status.content_failed, 0);
+    assert_eq!(status.watch, WatchStatus::Off);
+    assert!(status.index_bytes > 0);
+
+    assert_eq!(all(&engine, "capacitor"), ["design.md", "main.rs"]);
+    assert_eq!(all(&engine, "design"), ["design.md"]);
+    assert_eq!(all(&engine, "revenue"), ["report.html"]);
+    assert_eq!(all(&engine, "plumber"), ["todo.txt"]);
+    assert_eq!(all(&engine, "image"), ["image.png"]);
+    assert_eq!(all(&engine, "classified"), Vec::<String>::new());
+    assert_eq!(all(&engine, "dependency"), Vec::<String>::new());
+    assert_eq!(names(&engine, "alpha", SearchMode::Names), ["alpha"]);
+    assert_eq!(all(&engine, "alpha gigawatts"), ["design.md"]);
+    assert_eq!(all(&engine, "ext:rs"), ["main.rs"]);
+
+    // Snippets and previews come from the stored text.
+    let results = run(&engine, "gigawatts", SearchMode::Contents);
+    let id = results.hits[0].id;
+    let snippet = engine.snippet(&results.plan, id, 200).unwrap();
+    assert!(snippet.text.contains("1.21 gigawatts"));
+    assert_eq!(snippet.highlights.len(), 1);
+    let preview = engine.preview(&results.plan, id, 1 << 20, 100).unwrap();
+    assert!(preview.text.starts_with("# Design"));
+    assert!(!preview.truncated);
+
+    let info = engine.entry(id).unwrap();
+    assert_eq!(info.name, "design.md");
+    assert_eq!(info.content, ContentState::Indexed);
+    assert!(Path::new(&info.path()).exists());
+    assert!(engine.entry(u64::MAX).is_none());
+}
+
+#[test]
+fn rescans_pick_up_changes() {
+    let env = env();
+    let engine = open(&env, false);
+    engine.add_root(&root_of(&env)).unwrap();
+    assert!(engine.wait_idle(WAIT));
+    let before = engine.change_count();
+
+    // Modify, create, delete, rename.
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(env.docs.join("notes/todo.txt"), "buy oat milk\ncall the electrician\n").unwrap();
+    std::fs::write(env.docs.join("notes/new.txt"), "a brand new note about zebras").unwrap();
+    std::fs::remove_file(env.docs.join("projects/alpha/main.rs")).unwrap();
+    std::fs::rename(env.docs.join("projects/beta"), env.docs.join("projects/gamma")).unwrap();
+    std::fs::create_dir_all(env.docs.join("deep/er/est")).unwrap();
+    std::fs::write(env.docs.join("deep/er/est/bottom.txt"), "the abyss").unwrap();
+
+    engine.rescan();
+    assert!(engine.wait_idle(WAIT));
+    assert!(engine.change_count() > before);
+
+    assert_eq!(all(&engine, "plumber"), Vec::<String>::new());
+    assert_eq!(all(&engine, "electrician"), ["todo.txt"]);
+    assert_eq!(all(&engine, "zebras"), ["new.txt"]);
+    assert_eq!(all(&engine, "capacitor"), ["design.md"]);
+    assert_eq!(names(&engine, "beta", SearchMode::Names), Vec::<String>::new());
+    assert_eq!(names(&engine, "gamma", SearchMode::Names), ["gamma"]);
+    assert_eq!(all(&engine, "revenue"), ["report.html"]);
+    assert_eq!(all(&engine, "abyss"), ["bottom.txt"]);
+    let status = engine.status();
+    assert_eq!(status.content_pending, 0);
+    assert_eq!(status.entries, 14);
+}
+
+#[test]
+fn state_survives_restart_without_reindexing() {
+    let env = env();
+    {
+        let engine = open(&env, false);
+        engine.add_root(&root_of(&env)).unwrap();
+        assert!(engine.wait_idle(WAIT));
+        assert_eq!(all(&engine, "capacitor"), ["design.md", "main.rs"]);
+        engine.shutdown();
+    }
+    // Change one file while the application is not running.
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(env.docs.join("readme.txt"), "Now mentions wombats.").unwrap();
+    {
+        let engine = open(&env, false);
+        // Searchable immediately, before the start-up rescan completes.
+        assert_eq!(all(&engine, "capacitor"), ["design.md", "main.rs"]);
+        assert_eq!(engine.config().roots, [root_of(&env)]);
+        assert!(engine.wait_idle(WAIT));
+        assert_eq!(all(&engine, "wombats"), ["readme.txt"]);
+        assert_eq!(all(&engine, "documentation"), Vec::<String>::new());
+        let status = engine.status();
+        assert_eq!(status.content_indexed, 5);
+        assert_eq!(status.content_pending, 0);
+    }
+}
+
+#[test]
+fn removing_a_root_removes_its_entries() {
+    let env = env();
+    let engine = open(&env, false);
+    engine.add_root(&root_of(&env)).unwrap();
+    assert!(engine.wait_idle(WAIT));
+    assert!(!all(&engine, "").is_empty());
+
+    engine.remove_root(&root_of(&env)).unwrap();
+    assert!(engine.wait_idle(WAIT));
+    assert_eq!(all(&engine, ""), Vec::<String>::new());
+    assert_eq!(all(&engine, "capacitor"), Vec::<String>::new());
+    let status = engine.status();
+    assert_eq!(status.entries, 0);
+    assert_eq!(status.content_indexed, 0);
+    assert!(engine.config().roots.is_empty());
+}
+
+#[test]
+fn configuration_changes_are_applied() {
+    let env = env();
+    let engine = open(&env, false);
+    engine.add_root(&root_of(&env)).unwrap();
+    assert!(engine.wait_idle(WAIT));
+
+    // Index hidden files, stop excluding node_modules, exclude notes.
+    let mut config = engine.config();
+    config.index_hidden = true;
+    config.exclude = vec!["notes".into()];
+    engine.set_config(config).unwrap();
+    assert!(engine.wait_idle(WAIT));
+    assert_eq!(all(&engine, "classified"), ["hidden.txt"]);
+    assert_eq!(all(&engine, "dependency"), ["index.js"]);
+    assert_eq!(all(&engine, "plumber"), Vec::<String>::new());
+    assert_eq!(names(&engine, "todo", SearchMode::Names), Vec::<String>::new());
+
+    // Names only.
+    let mut config = engine.config();
+    config.index_contents = false;
+    engine.set_config(config).unwrap();
+    assert!(engine.wait_idle(WAIT));
+    assert_eq!(all(&engine, "capacitor"), Vec::<String>::new());
+    assert_eq!(all(&engine, "design"), ["design.md"]);
+    assert_eq!(engine.status().content_indexed, 0);
+
+    // And back.
+    let mut config = engine.config();
+    config.index_contents = true;
+    engine.set_config(config).unwrap();
+    assert!(engine.wait_idle(WAIT));
+    assert_eq!(all(&engine, "capacitor"), ["design.md", "hidden.txt", "index.js", "main.rs"]);
+}
+
+#[test]
+fn live_updates_follow_the_file_system() {
+    let env = env();
+    let engine = open(&env, true);
+    engine.add_root(&root_of(&env)).unwrap();
+    assert!(engine.wait_idle(WAIT));
+    assert_ne!(engine.status().watch, WatchStatus::Off);
+
+    // New file.
+    std::fs::write(env.docs.join("notes/live.txt"), "streaming penguins").unwrap();
+    wait_for("new file by content", || all(&engine, "penguins") == ["live.txt"]);
+
+    // Modified file.
+    std::fs::write(env.docs.join("notes/live.txt"), "streaming flamingos").unwrap();
+    wait_for("modified content", || all(&engine, "flamingos") == ["live.txt"]);
+    assert_eq!(all(&engine, "penguins"), Vec::<String>::new());
+
+    // Renamed file.
+    std::fs::rename(env.docs.join("notes/live.txt"), env.docs.join("notes/moved.txt")).unwrap();
+    wait_for("renamed file", || all(&engine, "flamingos") == ["moved.txt"]);
+
+    // New directory tree with files created right after it.
+    std::fs::create_dir_all(env.docs.join("fresh/inner")).unwrap();
+    std::fs::write(env.docs.join("fresh/inner/owl.txt"), "nocturnal owls").unwrap();
+    wait_for("file in new directory", || all(&engine, "owls") == ["owl.txt"]);
+
+    // And changes inside that new tree are followed as well.
+    std::fs::write(env.docs.join("fresh/inner/bat.txt"), "nocturnal bats").unwrap();
+    wait_for("file in watched new directory", || all(&engine, "bats") == ["bat.txt"]);
+
+    // Deleted directory.
+    std::fs::remove_dir_all(env.docs.join("fresh")).unwrap();
+    wait_for("deleted directory", || {
+        all(&engine, "nocturnal").is_empty() && names(&engine, "fresh", SearchMode::Names).is_empty()
+    });
+
+    // Deleted file.
+    std::fs::remove_file(env.docs.join("notes/moved.txt")).unwrap();
+    wait_for("deleted file", || all(&engine, "flamingos").is_empty());
+}
+
+#[test]
+fn second_instance_opens_read_only() {
+    let env = env();
+    let first = open(&env, false);
+    first.add_root(&root_of(&env)).unwrap();
+    assert!(first.wait_idle(WAIT));
+
+    let second = open(&env, false);
+    assert!(second.is_read_only());
+    assert!(second.status().read_only);
+    assert!(second.wait_idle(Some(Duration::from_secs(1))));
+    assert_eq!(all(&second, "capacitor"), ["design.md", "main.rs"]);
+    assert!(second.add_root(&root_of(&env)).is_err());
+
+    // It can pick up later changes made by the owner.
+    std::fs::write(env.docs.join("late.txt"), "tardy tortoise").unwrap();
+    first.rescan();
+    assert!(first.wait_idle(WAIT));
+    second.reload().unwrap();
+    assert_eq!(all(&second, "tortoise"), ["late.txt"]);
+}
+
+#[test]
+fn lost_file_table_rebuilds_everything() {
+    let env = env();
+    {
+        let engine = open(&env, false);
+        engine.add_root(&root_of(&env)).unwrap();
+        assert!(engine.wait_idle(WAIT));
+    }
+    std::fs::remove_file(DataPaths::in_dir(&env.home).table_file()).unwrap();
+    {
+        let engine = open(&env, false);
+        assert!(engine.wait_idle(WAIT));
+        assert_eq!(all(&engine, "capacitor"), ["design.md", "main.rs"]);
+        let status = engine.status();
+        assert_eq!(status.entries, 10);
+        assert_eq!(status.content_indexed, 5);
+    }
+}
+
+#[test]
+fn lost_content_index_is_rebuilt() {
+    let env = env();
+    {
+        let engine = open(&env, false);
+        engine.add_root(&root_of(&env)).unwrap();
+        assert!(engine.wait_idle(WAIT));
+    }
+    std::fs::remove_dir_all(DataPaths::in_dir(&env.home).content_dir()).unwrap();
+    {
+        let engine = open(&env, false);
+        // Names are available at once; contents after re-indexing.
+        assert_eq!(names(&engine, "design", SearchMode::Names), ["design.md"]);
+        assert!(engine.wait_idle(WAIT));
+        assert_eq!(all(&engine, "capacitor"), ["design.md", "main.rs"]);
+    }
+}
+
+#[test]
+fn missing_root_keeps_its_index() {
+    let env = env();
+    {
+        let engine = open(&env, false);
+        engine.add_root(&root_of(&env)).unwrap();
+        assert!(engine.wait_idle(WAIT));
+    }
+    // The drive is "unplugged" while the application is closed.
+    let parked = env.docs.with_file_name("docs-unplugged");
+    std::fs::rename(&env.docs, &parked).unwrap();
+    {
+        let engine = open(&env, false);
+        assert!(engine.wait_idle(WAIT));
+        assert_eq!(engine.status().missing_roots, [root_of(&env)]);
+        assert_eq!(all(&engine, "capacitor"), ["design.md", "main.rs"]);
+    }
+    std::fs::rename(&parked, &env.docs).unwrap();
+    {
+        let engine = open(&env, false);
+        assert!(engine.wait_idle(WAIT));
+        assert!(engine.status().missing_roots.is_empty());
+        assert_eq!(engine.status().content_indexed, 5);
+    }
+}
+
+#[test]
+fn unreadable_and_binary_files_are_counted_as_failed() {
+    let env = env();
+    std::fs::write(env.docs.join("broken.pdf"), "this is not a pdf").unwrap();
+    std::fs::write(env.docs.join("blob.dat"), [0u8, 159, 146, 150, 0, 1, 2, 3]).unwrap();
+    let engine = open(&env, false);
+    engine.add_root(&root_of(&env)).unwrap();
+    assert!(engine.wait_idle(WAIT));
+    let status = engine.status();
+    assert_eq!(status.content_failed, 2);
+    assert_eq!(status.content_indexed, 5);
+    // Only the genuinely broken document is reported.
+    assert_eq!(status.recent_errors.len(), 1, "{:?}", status.recent_errors);
+    assert!(status.recent_errors[0].0.ends_with("broken.pdf"));
+    // Still findable by name.
+    assert_eq!(all(&engine, "broken"), ["broken.pdf"]);
+}
