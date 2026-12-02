@@ -10,3 +10,6 @@ pub mod tokenizer;
 pub mod table;
 pub mod query;
 pub mod matcher;
+pub mod textmatch;
+pub mod content;
+pub mod search;

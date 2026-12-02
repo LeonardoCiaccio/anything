@@ -496,7 +496,7 @@ pub fn atom_is_content_evaluable(atom: &Atom, default_scope: Scope) -> bool {
         }
         AtomKind::Glob { pattern, scope } => {
             matches!(resolve(*scope), Scope::Any | Scope::Content)
-                && pattern.chars().any(|c| c.is_alphanumeric())
+                && crate::textmatch::TokenGlob::applies_to(pattern)
         }
         AtomKind::Regex { scope, .. } => matches!(resolve(*scope), Scope::Any | Scope::Content),
         _ => false,
