@@ -1,4 +1,7 @@
 //! Desktop integration: opening files, revealing them in the file manager.
+//!
+//! These functions may block for a moment while the other program starts;
+//! the window calls them from a background thread.
 
 use std::path::Path;
 use std::process::Command;
@@ -8,7 +11,10 @@ pub fn open_path(path: &str) -> Result<(), String> {
     if !Path::new(path).exists() {
         return Err(format!("{path} no longer exists"));
     }
-    open::that_detached(path).map_err(|e| format!("cannot open {path}: {e}"))
+    open::that_detached(path).map_err(|e| {
+        log::warn!("cannot open {path}: {e}");
+        format!("Cannot open {path}. Is a program installed for this kind of file?")
+    })
 }
 
 /// Show a file in the system file manager, selected where possible.
@@ -18,13 +24,20 @@ pub fn reveal_path(path: &str) -> Result<(), String> {
         let mut parent = Path::new(path).parent();
         while let Some(dir) = parent {
             if dir.is_dir() {
-                return open::that_detached(dir).map_err(|e| e.to_string());
+                return open_folder(dir);
             }
             parent = dir.parent();
         }
         return Err(format!("{path} no longer exists"));
     }
     reveal_existing(path)
+}
+
+fn open_folder(dir: &Path) -> Result<(), String> {
+    open::that_detached(dir).map_err(|e| {
+        log::warn!("cannot open {}: {e}", dir.display());
+        format!("Cannot open the folder {}", dir.display())
+    })
 }
 
 #[cfg(windows)]
@@ -36,7 +49,7 @@ fn reveal_existing(path: &str) -> Result<(), String> {
         .raw_arg(format!("/select,\"{path}\""))
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("cannot start Explorer: {e}"))
+        .map_err(|e| format!("Cannot start Explorer: {e}"))
 }
 
 #[cfg(target_os = "macos")]
@@ -80,7 +93,7 @@ fn reveal_existing(path: &str) -> Result<(), String> {
     } else {
         Path::new(path).parent().unwrap_or(Path::new("/"))
     };
-    open::that_detached(target).map_err(|e| format!("cannot open the folder: {e}"))
+    open_folder(target)
 }
 
 /// `file://` URI for an absolute path (percent-encoded).

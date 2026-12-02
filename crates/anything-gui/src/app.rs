@@ -1,7 +1,7 @@
 //! The main window: search box, results, preview and status bar.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anything_core::engine::{Engine, Status, WatchStatus};
@@ -170,6 +170,9 @@ pub struct AnythingApp {
     toast: Option<Toast>,
     show_problems: bool,
     stop_reloader: Arc<AtomicBool>,
+    ctx: egui::Context,
+    /// Failures of actions that ran in the background (see `launch`).
+    failures: (mpsc::Sender<String>, mpsc::Receiver<String>),
 }
 
 const SEARCH_BOX: &str = "anything-search-box";
@@ -215,6 +218,8 @@ impl AnythingApp {
             toast: None,
             show_problems: false,
             stop_reloader,
+            ctx: ctx.clone(),
+            failures: mpsc::channel(),
             engine,
         };
         app.submit_search(false);
@@ -259,6 +264,9 @@ impl AnythingApp {
             self.status = self.engine.status();
             self.status_at = Instant::now();
         }
+        while let Ok(message) = self.failures.1.try_recv() {
+            self.toast(message, true);
+        }
         if let Some(done) = self.search.take() {
             match done.outcome {
                 Ok(results) => {
@@ -298,19 +306,33 @@ impl AnythingApp {
         Some(self.results.row_info(id)?.path.clone())
     }
 
+    /// Starting another program can take a moment, so it happens off the UI
+    /// thread; a failure is shown when it arrives (see `poll`).
+    fn launch(&self, action: impl FnOnce() -> Result<(), String> + Send + 'static) {
+        let failures = self.failures.0.clone();
+        let ctx = self.ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("launch".into())
+            .spawn(move || {
+                if let Err(message) = action() {
+                    let _ = failures.send(message);
+                    ctx.request_repaint();
+                }
+            });
+        if let Err(e) = spawned {
+            log::warn!("cannot start a thread: {e}");
+        }
+    }
+
     fn open_row(&mut self, row: usize) {
         if let Some(path) = self.path_of_row(row) {
-            if let Err(message) = platform::open_path(&path) {
-                self.toast(message, true);
-            }
+            self.launch(move || platform::open_path(&path));
         }
     }
 
     fn reveal_row(&mut self, row: usize) {
         if let Some(path) = self.path_of_row(row) {
-            if let Err(message) = platform::reveal_path(&path) {
-                self.toast(message, true);
-            }
+            self.launch(move || platform::reveal_path(&path));
         }
     }
 
