@@ -3,19 +3,19 @@
 //! The crate is UI-agnostic: the GUI and the command line tool are thin
 //! layers over [`Engine`](engine::Engine).
 
+pub mod config;
+pub mod content;
+pub mod engine;
 pub mod extract;
 pub mod filetypes;
-pub mod text;
-pub mod tokenizer;
-pub mod table;
-pub mod query;
+pub mod logging;
 pub mod matcher;
-pub mod textmatch;
-pub mod content;
+pub mod query;
 pub mod search;
-pub mod config;
-pub mod worker;
+pub mod table;
+pub mod text;
+pub mod textmatch;
+pub mod tokenizer;
 pub mod walk;
 pub mod watch;
-pub mod engine;
-pub mod logging;
+pub mod worker;

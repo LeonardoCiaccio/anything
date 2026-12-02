@@ -66,8 +66,15 @@ enum Pred {
     /// Substring anywhere in the full path.
     Path(NameNeedle),
     /// Anchored wildcard pattern over the name (folded unless `exact`).
-    Glob { regex: regex::bytes::Regex, exact: bool, full_path: bool },
-    Regex { regex: regex::Regex, full_path: bool },
+    Glob {
+        regex: regex::bytes::Regex,
+        exact: bool,
+        full_path: bool,
+    },
+    Regex {
+        regex: regex::Regex,
+        full_path: bool,
+    },
     Ext(Vec<u16>),
     /// Bitmask over [`Category`] discriminants.
     Type(u32),
@@ -160,7 +167,11 @@ impl NameNeedle {
             .dirs()
             .par_iter()
             .map(|d| {
-                let hay = if folded { d.key.as_bytes() } else { d.path.as_bytes() };
+                let hay = if folded {
+                    d.key.as_bytes()
+                } else {
+                    d.path.as_bytes()
+                };
                 finder.find(hay).is_some()
             })
             .collect();
@@ -204,7 +215,11 @@ impl NameNeedle {
             return false;
         }
         let dir = &table.dirs()[table.parent(idx) as usize];
-        let dir_bytes = if self.folded { dir.key.as_bytes() } else { dir.path.as_bytes() };
+        let dir_bytes = if self.folded {
+            dir.key.as_bytes()
+        } else {
+            dir.path.as_bytes()
+        };
         let name = self.haystack(table, idx);
         let keep = self.needle.len().saturating_sub(1);
         let tail = &dir_bytes[dir_bytes.len().saturating_sub(keep)..];
@@ -234,7 +249,13 @@ impl EntryExpr {
             SearchMode::Names => Scope::Name,
             SearchMode::Contents => Scope::Content,
         };
-        let resolve = |scope: Scope| if scope == Scope::Any { default_scope } else { scope };
+        let resolve = |scope: Scope| {
+            if scope == Scope::Any {
+                default_scope
+            } else {
+                scope
+            }
+        };
 
         // Smart path matching applies when several positive name terms exist.
         let positive_name_terms = query
@@ -267,10 +288,7 @@ impl EntryExpr {
                     allow_dir_match,
                     &mut warnings,
                 );
-                if side == Side::Names
-                    && !atom.negated
-                    && matches!(pred, Pred::Name(_))
-                {
+                if side == Side::Names && !atom.negated && matches!(pred, Pred::Name(_)) {
                     require_name_hit = true;
                 }
                 alts.push(EntryAtom {
@@ -364,7 +382,11 @@ impl EntryExpr {
                 }
                 (n.straddles(table, idx), None)
             }
-            Pred::Glob { regex, exact, full_path } => {
+            Pred::Glob {
+                regex,
+                exact,
+                full_path,
+            } => {
                 let ok = if *full_path {
                     let path = table.path(idx);
                     let hay = if *exact { path } else { fold(&path) };
@@ -483,12 +505,19 @@ impl EntryExpr {
 /// A group is enforced by the content index when it contains at least one
 /// positive text-like atom that the content index evaluates.
 fn group_is_content_enforced(alts: &[Atom], default_scope: Scope) -> bool {
-    alts.iter().any(|a| !a.negated && atom_is_content_evaluable(a, default_scope))
+    alts.iter()
+        .any(|a| !a.negated && atom_is_content_evaluable(a, default_scope))
 }
 
 /// Can the content index evaluate this atom?
 pub fn atom_is_content_evaluable(atom: &Atom, default_scope: Scope) -> bool {
-    let resolve = |scope: Scope| if scope == Scope::Any { default_scope } else { scope };
+    let resolve = |scope: Scope| {
+        if scope == Scope::Any {
+            default_scope
+        } else {
+            scope
+        }
+    };
     match &atom.kind {
         AtomKind::Text { text, scope, .. } => {
             matches!(resolve(*scope), Scope::Any | Scope::Content)
@@ -555,10 +584,22 @@ fn compile_atom(
             }
             let full_path = scope == Scope::Path || pattern.chars().any(is_separator);
             let exact = options.match_case;
-            let source = if exact { pattern.clone() } else { fold(pattern) };
-            let source = if full_path { normalise_separators(&source) } else { source };
+            let source = if exact {
+                pattern.clone()
+            } else {
+                fold(pattern)
+            };
+            let source = if full_path {
+                normalise_separators(&source)
+            } else {
+                source
+            };
             match regex::bytes::Regex::new(&glob_to_regex(&source)) {
-                Ok(regex) => Pred::Glob { regex, exact, full_path },
+                Ok(regex) => Pred::Glob {
+                    regex,
+                    exact,
+                    full_path,
+                },
                 Err(e) => {
                     warnings.push(format!("Invalid wildcard pattern: {e}"));
                     Pred::Never
@@ -580,7 +621,10 @@ fn compile_atom(
                     full_path: scope == Scope::Path,
                 },
                 Err(e) => {
-                    warnings.push(format!("Invalid regular expression: {}", first_line(&e.to_string())));
+                    warnings.push(format!(
+                        "Invalid regular expression: {}",
+                        first_line(&e.to_string())
+                    ));
                     Pred::Never
                 }
             }
@@ -615,7 +659,11 @@ fn first_line(s: &str) -> &str {
 #[inline]
 fn match_quality(key: &[u8], pos: usize, needle_len: usize) -> f32 {
     let key_len = key.len();
-    let stem_len = key.iter().rposition(|&b| b == b'.').filter(|&p| p > 0).unwrap_or(key_len);
+    let stem_len = key
+        .iter()
+        .rposition(|&b| b == b'.')
+        .filter(|&p| p > 0)
+        .unwrap_or(key_len);
     let base = if needle_len == key_len {
         100.0
     } else if pos == 0 && needle_len == stem_len {
@@ -756,7 +804,12 @@ mod tests {
         let t = sample();
         assert_eq!(
             sorted(search(&t, "report")),
-            ["Report Final.docx", "holiday report.png", "report-draft.docx", "report_gen.rs"]
+            [
+                "Report Final.docx",
+                "holiday report.png",
+                "report-draft.docx",
+                "report_gen.rs"
+            ]
         );
         // Folder names do not match a single term (only the folder itself).
         assert_eq!(search(&t, "taxes"), ["Taxes"]);
@@ -793,7 +846,10 @@ mod tests {
     #[test]
     fn multiple_terms_may_match_parent_folders() {
         let t = sample();
-        assert_eq!(sorted(search(&t, "taxes return")), ["return-2022.pdf", "return-2023.pdf"]);
+        assert_eq!(
+            sorted(search(&t, "taxes return")),
+            ["return-2022.pdf", "return-2023.pdf"]
+        );
         assert_eq!(search(&t, "taxes 2023"), ["return-2023.pdf"]);
         assert_eq!(search(&t, "work report draft"), ["report-draft.docx"]);
         // But at least one term has to hit the name: "taxes r" must not
@@ -804,7 +860,10 @@ mod tests {
     #[test]
     fn path_terms() {
         let t = sample();
-        assert_eq!(sorted(search(&t, "path:src")), ["lib", "main.rs", "report_gen.rs", "src"]);
+        assert_eq!(
+            sorted(search(&t, "path:src")),
+            ["lib", "main.rs", "report_gen.rs", "src"]
+        );
         assert_eq!(search(&t, "src/main"), ["main.rs"]);
         assert_eq!(search(&t, r"src\lib\rep"), ["report_gen.rs"]);
         assert_eq!(sorted(search(&t, "path:taxes ext:txt")), ["notes.txt"]);
@@ -817,7 +876,10 @@ mod tests {
             sorted(search(&t, "report -draft")),
             ["Report Final.docx", "holiday report.png", "report_gen.rs"]
         );
-        assert_eq!(sorted(search(&t, "budget | notes")), ["Budget.XLSX", "notes.txt"]);
+        assert_eq!(
+            sorted(search(&t, "budget | notes")),
+            ["Budget.XLSX", "notes.txt"]
+        );
         assert_eq!(
             sorted(search(&t, "report !ext:docx")),
             ["holiday report.png", "report_gen.rs"]
@@ -827,18 +889,36 @@ mod tests {
     #[test]
     fn filters() {
         let t = sample();
-        assert_eq!(sorted(search(&t, "ext:jpg")), ["IMG_0001.JPG", "IMG_0002.jpg"]);
-        assert_eq!(sorted(search(&t, "*.jpg")), ["IMG_0001.JPG", "IMG_0002.jpg"]);
+        assert_eq!(
+            sorted(search(&t, "ext:jpg")),
+            ["IMG_0001.JPG", "IMG_0002.jpg"]
+        );
+        assert_eq!(
+            sorted(search(&t, "*.jpg")),
+            ["IMG_0001.JPG", "IMG_0002.jpg"]
+        );
         assert_eq!(sorted(search(&t, "type:image")).len(), 3);
         assert_eq!(sorted(search(&t, "ext:pdf,xlsx")).len(), 4);
-        assert_eq!(sorted(search(&t, "size:>1mb")), ["IMG_0001.JPG", "IMG_0002.jpg"]);
+        assert_eq!(
+            sorted(search(&t, "size:>1mb")),
+            ["IMG_0001.JPG", "IMG_0002.jpg"]
+        );
         assert_eq!(search(&t, "size:empty"), ["empty.txt"]);
-        assert_eq!(sorted(search(&t, "folder:")), ["Photos", "Taxes", "Work", "lib", "src"]);
+        assert_eq!(
+            sorted(search(&t, "folder:")),
+            ["Photos", "Taxes", "Work", "lib", "src"]
+        );
         assert_eq!(search(&t, "folder:tax"), ["Taxes"]);
         assert_eq!(sorted(search(&t, "modified:today")), ["empty.txt"]);
         assert_eq!(
             sorted(search(&t, "modified:3d file:")),
-            ["Report Final.docx", "empty.txt", "main.rs", "notes.txt", "report_gen.rs"]
+            [
+                "Report Final.docx",
+                "empty.txt",
+                "main.rs",
+                "notes.txt",
+                "report_gen.rs"
+            ]
         );
         assert_eq!(search(&t, "ext:nosuchext"), Vec::<String>::new());
     }
@@ -846,8 +926,14 @@ mod tests {
     #[test]
     fn wildcards() {
         let t = sample();
-        assert_eq!(sorted(search(&t, "img_000?.jpg")), ["IMG_0001.JPG", "IMG_0002.jpg"]);
-        assert_eq!(sorted(search(&t, "re*.docx")), ["Report Final.docx", "report-draft.docx"]);
+        assert_eq!(
+            sorted(search(&t, "img_000?.jpg")),
+            ["IMG_0001.JPG", "IMG_0002.jpg"]
+        );
+        assert_eq!(
+            sorted(search(&t, "re*.docx")),
+            ["Report Final.docx", "report-draft.docx"]
+        );
         // Wildcards match the whole name.
         assert_eq!(search(&t, "eport*"), Vec::<String>::new());
         assert_eq!(search(&t, "r?sum?.pdf"), ["Résumé.pdf"]);
@@ -884,7 +970,12 @@ mod tests {
         };
         assert_eq!(
             sorted(search_with(&t, "report", opts)),
-            ["Report Final.docx", "holiday report.png", "report-draft.docx", "report_gen.rs"]
+            [
+                "Report Final.docx",
+                "holiday report.png",
+                "report-draft.docx",
+                "report_gen.rs"
+            ]
         );
         assert_eq!(search_with(&t, "repor", opts), Vec::<String>::new());
         assert_eq!(search_with(&t, "img", opts).len(), 2);
@@ -965,7 +1056,12 @@ mod tests {
             t.upsert(
                 root,
                 &name,
-                Meta { is_dir: false, size: i as u64, mtime: 0, kind: None },
+                Meta {
+                    is_dir: false,
+                    size: i as u64,
+                    mtime: 0,
+                    kind: None,
+                },
                 &mut dropped,
             );
         }

@@ -63,7 +63,7 @@ const REFILL_BATCH: usize = 4096;
 /// Entries applied to the table per lock acquisition while scanning.
 const APPLY_BATCH: usize = 20_000;
 const MAX_UNCOMMITTED_DOCS: usize = 50_000;
-const MAX_UNCOMMITTED_BYTES: usize = 512 << 20;
+const MAX_UNCOMMITTED_BYTES: usize = 192 << 20;
 const TABLE_SAVE_INTERVAL: Duration = Duration::from_secs(30);
 const STATUS_INTERVAL: Duration = Duration::from_millis(150);
 const RECENT_ERRORS: usize = 200;
@@ -153,6 +153,8 @@ pub struct Status {
     pub content_failed: usize,
     /// File most recently processed by the content indexer.
     pub current_file: Option<String>,
+    /// Files read by the content indexer since this engine was opened.
+    pub files_read: u64,
     pub watch: WatchStatus,
     /// Configured folders that do not exist (unplugged drives, …).
     pub missing_roots: Vec<String>,
@@ -356,7 +358,12 @@ impl Engine {
         while *busy {
             match deadline {
                 Some(deadline) => {
-                    if self.shared.busy_changed.wait_until(&mut busy, deadline).timed_out() {
+                    if self
+                        .shared
+                        .busy_changed
+                        .wait_until(&mut busy, deadline)
+                        .timed_out()
+                    {
                         return !*busy;
                     }
                 }
@@ -372,7 +379,13 @@ impl Engine {
         cancel: &AtomicBool,
     ) -> Result<SearchResults, SearchError> {
         let table = self.shared.table.read();
-        search::search(&table, Some(&self.shared.content), request, Now::system(), cancel)
+        search::search(
+            &table,
+            Some(&self.shared.content),
+            request,
+            Now::system(),
+            cancel,
+        )
     }
 
     /// Details of an entry, by id. `None` if it no longer exists.
@@ -443,7 +456,11 @@ impl Drop for Engine {
 fn publish_counts(shared: &Shared) {
     let (entries, folders, counts) = {
         let table = shared.table.read();
-        (table.live_count(), table.dir_count(), table.content_counts())
+        (
+            table.live_count(),
+            table.dir_count(),
+            table.content_counts(),
+        )
     };
     let mut status = shared.status.lock();
     status.entries = entries;
@@ -536,6 +553,10 @@ struct Coordinator {
     content_broken: bool,
 
     marks: Vec<Mark>,
+    /// Ids in `marks`: extracted, waiting for the next commit. Their table
+    /// entries are still `Pending` and must not be queued again.
+    awaiting_commit: HashSet<u64>,
+    files_read: u64,
     deletes_pending: bool,
     uncommitted_bytes: usize,
     last_commit: Instant,
@@ -631,6 +652,8 @@ impl Coordinator {
             refill_at: None,
             content_broken: false,
             marks: Vec::new(),
+            awaiting_commit: HashSet::new(),
+            files_read: 0,
             deletes_pending: false,
             uncommitted_bytes: 0,
             last_commit: now,
@@ -720,7 +743,9 @@ impl Coordinator {
         {
             let mut table = self.shared.table.write();
             for &id in &doc_ids {
-                let keep = table.index_of_id(id).is_some_and(|idx| table.kind(idx).is_some());
+                let keep = table
+                    .index_of_id(id)
+                    .is_some_and(|idx| table.kind(idx).is_some());
                 if !keep {
                     orphans.push(id);
                 }
@@ -753,7 +778,12 @@ impl Coordinator {
     fn apply_config(&mut self) {
         let new = self.shared.config.read().clone();
         let old = std::mem::replace(&mut self.config, new.clone());
-        let config_dir = self.shared.paths.config_file.parent().map(Path::to_path_buf);
+        let config_dir = self
+            .shared
+            .paths
+            .config_file
+            .parent()
+            .map(Path::to_path_buf);
         let mut always: Vec<&Path> = vec![&self.shared.paths.data_dir];
         if let Some(dir) = &config_dir {
             always.push(dir);
@@ -820,7 +850,8 @@ impl Coordinator {
             }
         }
         self.delete_docs(removed_docs);
-        self.dirty.retain(|dir| new.roots.iter().any(|r| path_is_within(dir, r)));
+        self.dirty
+            .retain(|dir| new.roots.iter().any(|r| path_is_within(dir, r)));
 
         for root in &new.roots {
             let is_new = !old.roots.contains(root);
@@ -1146,7 +1177,8 @@ impl Coordinator {
     }
 
     fn refill_queue(&mut self) {
-        if !self.need_refill || !self.queue.is_empty() || self.pool.is_none() || self.content_broken {
+        if !self.need_refill || !self.queue.is_empty() || self.pool.is_none() || self.content_broken
+        {
             return;
         }
         if self.refill_at.is_some_and(|at| Instant::now() < at) {
@@ -1159,7 +1191,8 @@ impl Coordinator {
         let mut deferred = false;
         let mut candidates: Vec<(u8, i64, u32)> = Vec::new();
         for idx in table.pending_content() {
-            if self.in_flight.contains(&table.id(idx)) {
+            let id = table.id(idx);
+            if self.in_flight.contains(&id) || self.awaiting_commit.contains(&id) {
                 continue;
             }
             let Some(kind) = table.kind(idx) else {
@@ -1181,7 +1214,9 @@ impl Coordinator {
         }
         candidates.sort_unstable_by_key(order);
         for (_, _, idx) in candidates {
-            let Some(kind) = table.kind(idx) else { continue };
+            let Some(kind) = table.kind(idx) else {
+                continue;
+            };
             self.queue.push_back(Job {
                 id: table.id(idx),
                 path: PathBuf::from(table.path(idx)),
@@ -1235,6 +1270,7 @@ impl Coordinator {
             // Belongs to a pool that was shut down.
             return;
         }
+        self.files_read += 1;
         let current = {
             let table = self.shared.table.read();
             table.index_of_id(job.id).is_some_and(|idx| {
@@ -1282,6 +1318,7 @@ impl Coordinator {
             }
         };
         self.current_file = Some(job.name);
+        self.awaiting_commit.insert(job.id);
         self.marks.push(Mark {
             id: job.id,
             size: job.size,
@@ -1319,15 +1356,19 @@ impl Coordinator {
         }
         let committed_docs = self.marks.len();
         // Rule 2: only now are the documents safe.
+        self.awaiting_commit.clear();
         if !self.marks.is_empty() {
             let mut table = self.shared.table.write();
             for mark in self.marks.drain(..) {
                 if let Some(idx) = table.index_of_id(mark.id) {
-                    if table.mtime(idx) == mark.mtime
-                        && table.size(idx) == mark.size
-                        && table.content_state(idx) == ContentState::Pending
-                    {
+                    if table.content_state(idx) != ContentState::Pending {
+                        continue;
+                    }
+                    if table.mtime(idx) == mark.mtime && table.size(idx) == mark.size {
                         table.set_content_state(idx, mark.state);
+                    } else {
+                        // Changed after it was read: read it again.
+                        self.need_refill = true;
                     }
                 }
             }
@@ -1343,7 +1384,8 @@ impl Coordinator {
         self.uncommitted_bytes = 0;
         self.last_commit = Instant::now();
         // Commit less often when commits are expensive.
-        self.commit_interval = (started.elapsed() * 10).clamp(Duration::from_secs(2), Duration::from_secs(30));
+        self.commit_interval =
+            (started.elapsed() * 10).clamp(Duration::from_secs(2), Duration::from_secs(30));
         self.status_dirty = true;
         self.shared.changed();
     }
@@ -1432,8 +1474,19 @@ impl Coordinator {
         self.last_status = Instant::now();
         let (entries, folders, counts) = {
             let table = self.shared.table.read();
-            (table.live_count(), table.dir_count(), table.content_counts())
+            (
+                table.live_count(),
+                table.dir_count(),
+                table.content_counts(),
+            )
         };
+        let read_ok = self
+            .marks
+            .iter()
+            .filter(|m| m.state == ContentState::Indexed)
+            .count();
+        let waiting = self.marks.len().min(counts.0);
+        let read_ok = read_ok.min(waiting);
         let watch = match &self.watcher {
             None => WatchStatus::Off,
             Some(w) if w.lock().is_saturated() => WatchStatus::Limited,
@@ -1446,10 +1499,17 @@ impl Coordinator {
             scanned_entries: self.scan.as_ref().map_or(0, |s| s.entries),
             entries,
             folders,
-            content_pending: counts.0,
-            content_indexed: counts.1,
-            content_failed: counts.2,
-            current_file: if busy { self.current_file.clone() } else { None },
+            // Files already read but not yet committed count as done, so
+            // that progress advances smoothly between commits.
+            content_pending: counts.0 - waiting,
+            content_indexed: counts.1 + read_ok,
+            content_failed: counts.2 + (waiting - read_ok),
+            current_file: if busy {
+                self.current_file.clone()
+            } else {
+                None
+            },
+            files_read: self.files_read,
             watch,
             missing_roots: self.missing_roots.clone(),
             recent_errors: self.recent_errors.iter().cloned().collect(),

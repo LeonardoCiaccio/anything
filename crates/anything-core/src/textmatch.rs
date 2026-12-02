@@ -63,7 +63,9 @@ impl TokenGlob {
     /// True when a wildcard pattern can be applied to single words: it must
     /// consist of word characters and wildcards only.
     pub fn applies_to(pattern: &str) -> bool {
-        pattern.chars().all(|c| c == '*' || c == '?' || is_word_char(c))
+        pattern
+            .chars()
+            .all(|c| c == '*' || c == '?' || is_word_char(c))
             && pattern.chars().any(is_word_char)
     }
 
@@ -79,7 +81,11 @@ impl TokenGlob {
             let mut literal = String::new();
             let flush = |literal: &mut String, re: &mut String| {
                 if !literal.is_empty() {
-                    let text = if fold_literals { fold(literal) } else { literal.clone() };
+                    let text = if fold_literals {
+                        fold(literal)
+                    } else {
+                        literal.clone()
+                    };
                     re.push_str(&regex::escape(&text));
                     literal.clear();
                 }
@@ -164,9 +170,7 @@ impl TextMatcher {
             .max()
             .unwrap_or(1)
             .max(1);
-        let has_token_patterns = patterns
-            .iter()
-            .any(|p| !matches!(p, TextPattern::Regex(_)));
+        let has_token_patterns = patterns.iter().any(|p| !matches!(p, TextPattern::Regex(_)));
         TextMatcher {
             patterns,
             window,
@@ -504,7 +508,10 @@ pub fn match_lines(
         let (mut cut_start, mut cut_end) = (line_start, line_end);
         if line_end - line_start > max_line_bytes {
             let first = line_ranges[0].0;
-            cut_start = floor_char_boundary(text, first.saturating_sub(max_line_bytes / 4).max(line_start));
+            cut_start = floor_char_boundary(
+                text,
+                first.saturating_sub(max_line_bytes / 4).max(line_start),
+            );
             cut_end = ceil_char_boundary(text, (cut_start + max_line_bytes).min(line_end));
         }
         let line_text = text[cut_start..cut_end].trim_end_matches('\r');
@@ -551,7 +558,10 @@ mod tests {
     fn single_tokens_and_prefixes() {
         let m = TextMatcher::new(vec![phrase("report", true)]);
         assert_eq!(
-            found(&m, "The Report was reported; no reports, a REPORTING tool. Unreported."),
+            found(
+                &m,
+                "The Report was reported; no reports, a REPORTING tool. Unreported."
+            ),
             ["Report", "reported", "reports", "REPORTING"]
         );
         let m = TextMatcher::new(vec![phrase("report", false)]);
@@ -570,11 +580,17 @@ mod tests {
     fn phrases() {
         let m = TextMatcher::new(vec![phrase("quick brown", false)]);
         assert_eq!(
-            found(&m, "The quick brown fox. Quick, brown! quick red brown. quick\nbrown"),
+            found(
+                &m,
+                "The quick brown fox. Quick, brown! quick red brown. quick\nbrown"
+            ),
             ["quick brown", "Quick, brown", "quick\nbrown"]
         );
         let m = TextMatcher::new(vec![phrase("quick bro", true)]);
-        assert_eq!(found(&m, "a quick brown fox, quick brother"), ["quick brown", "quick brother"]);
+        assert_eq!(
+            found(&m, "a quick brown fox, quick brother"),
+            ["quick brown", "quick brother"]
+        );
         // Punctuation in the query separates tokens just like in the text.
         let m = TextMatcher::new(vec![phrase("user@example.com", false)]);
         assert_eq!(found(&m, "mail user@example.com now"), ["user@example.com"]);
@@ -597,7 +613,10 @@ mod tests {
     #[test]
     fn cjk() {
         let m = TextMatcher::new(vec![phrase("東京", true)]);
-        assert_eq!(found(&m, "私は東京都に住んでいます。京都と東京。"), ["東京", "東京"]);
+        assert_eq!(
+            found(&m, "私は東京都に住んでいます。京都と東京。"),
+            ["東京", "東京"]
+        );
     }
 
     #[test]
@@ -617,8 +636,13 @@ mod tests {
         let glob = TokenGlob::new("rép*t", false).unwrap();
         assert_eq!(glob.index_pattern, "rep.*t");
         let m = TextMatcher::new(vec![TextPattern::Glob(glob)]);
-        assert_eq!(found(&m, "report repeat reports Repaint"), ["report", "repeat", "Repaint"]);
-        let m = TextMatcher::new(vec![TextPattern::Glob(TokenGlob::new("R?d", true).unwrap())]);
+        assert_eq!(
+            found(&m, "report repeat reports Repaint"),
+            ["report", "repeat", "Repaint"]
+        );
+        let m = TextMatcher::new(vec![TextPattern::Glob(
+            TokenGlob::new("R?d", true).unwrap(),
+        )]);
         assert_eq!(found(&m, "red Red ROD Rod"), ["Red", "Rod"]);
     }
 
@@ -642,7 +666,8 @@ mod tests {
 
     #[test]
     fn snippets() {
-        let text = "Lorem ipsum dolor sit amet,\n\n   consectetur   adipiscing elit. The quick brown \
+        let text =
+            "Lorem ipsum dolor sit amet,\n\n   consectetur   adipiscing elit. The quick brown \
                     fox jumps over the lazy dog. Sed do eiusmod tempor incididunt ut labore.";
         let m = TextMatcher::new(vec![phrase("fox", true), phrase("lazy", true)]);
         let matches = m.find(text, 64);
@@ -656,7 +681,9 @@ mod tests {
 
         // Without matches: the beginning of the text, whitespace collapsed.
         let s = make_snippet(text, &[], 60);
-        assert!(s.text.starts_with("Lorem ipsum dolor sit amet, consectetur"));
+        assert!(s
+            .text
+            .starts_with("Lorem ipsum dolor sit amet, consectetur"));
         assert!(s.highlights.is_empty());
 
         // Short text: no ellipses.
@@ -696,7 +723,10 @@ mod tests {
         assert_eq!(lines[0].highlights, [(11, 14)]);
         assert_eq!(lines[1].number, 4);
         assert_eq!(lines[1].highlights, [(0, 3), (14, 17)]);
-        assert_eq!(match_lines(text, &merge_ranges(&m.find(text, 100)), 1, 200).len(), 1);
+        assert_eq!(
+            match_lines(text, &merge_ranges(&m.find(text, 100)), 1, 200).len(),
+            1
+        );
     }
 
     #[test]

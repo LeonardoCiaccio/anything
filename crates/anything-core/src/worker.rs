@@ -58,7 +58,10 @@ pub fn run_if_worker() {
         .spawn(|| {
             let stdin = io::stdin();
             let stdout = io::stdout();
-            serve(&mut BufReader::new(stdin.lock()), &mut BufWriter::new(stdout.lock()))
+            serve(
+                &mut BufReader::new(stdin.lock()),
+                &mut BufWriter::new(stdout.lock()),
+            )
         })
         .map(|handle| handle.join());
     let code = match served {
@@ -230,7 +233,9 @@ impl Running {
 
     /// Let the worker finish by closing its input.
     fn retire(self) {
-        let Running { mut child, stdin, .. } = self;
+        let Running {
+            mut child, stdin, ..
+        } = self;
         drop(stdin);
         // Reap in the background; the worker exits as soon as it sees EOF.
         let _ = std::thread::Builder::new()
@@ -270,7 +275,11 @@ impl WorkerClient {
                 Some(running) => running,
                 None => Running::spawn(&self.exe).map_err(ExtractError::Io)?,
             };
-            match running.stdin.write_all(&request).and_then(|_| running.stdin.flush()) {
+            match running
+                .stdin
+                .write_all(&request)
+                .and_then(|_| running.stdin.flush())
+            {
                 Ok(()) => break running,
                 Err(_) if attempts < 2 => running.kill(),
                 Err(_) => {
@@ -362,7 +371,9 @@ mod tests {
         let good = tmp.path().join("héllo wörld.txt");
         std::fs::write(&good, "some text").unwrap();
         let missing = tmp.path().join("missing.txt");
-        let options = ExtractOptions { max_text_bytes: 1000 };
+        let options = ExtractOptions {
+            max_text_bytes: 1000,
+        };
 
         let mut requests = Vec::new();
         requests.extend(encode_request(&good, ContentKind::Text, &options));

@@ -125,7 +125,16 @@ fn ods() {
 #[test]
 fn rtf() {
     let text = text_of("sample.rtf");
-    assert_contains(&text, &["rtftokenfoo", "bold", "café", "€ euro", "Second rtfparagraph"]);
+    assert_contains(
+        &text,
+        &[
+            "rtftokenfoo",
+            "bold",
+            "café",
+            "€ euro",
+            "Second rtfparagraph",
+        ],
+    );
     assert!(!text.contains("hiddengenerator"), "{text}");
     assert!(!text.contains("Arial"), "{text}");
 }
@@ -154,7 +163,10 @@ fn text_encodings() {
     assert!(bom.starts_with("bomtoken"), "{bom:?}");
     assert_contains(&text_of("utf16le.txt"), &["sixteenle token"]);
     assert_contains(&text_of("utf16be.txt"), &["sixteenbe token"]);
-    assert_contains(&text_of("latin1.txt"), &["français", "déjà vu", "latinonetoken"]);
+    assert_contains(
+        &text_of("latin1.txt"),
+        &["français", "déjà vu", "latinonetoken"],
+    );
     assert_contains(&text_of("sjis.txt"), &["日本語のテキスト", "東京都"]);
     assert_contains(&text_of("notes.md"), &["markdowntoken"]);
     assert_contains(&text_of("main.rs"), &["rustsourcetoken"]);
@@ -185,7 +197,13 @@ fn missing_file_is_io_error() {
 #[test]
 fn text_limit_is_enforced() {
     let options = ExtractOptions { max_text_bytes: 40 };
-    for name in ["sample.docx", "sample.pdf", "sample.xlsx", "utf8.txt", "sample.odt"] {
+    for name in [
+        "sample.docx",
+        "sample.pdf",
+        "sample.xlsx",
+        "utf8.txt",
+        "sample.odt",
+    ] {
         let kind = content_kind_for_name(name).unwrap();
         let text = extract(&fixture(name), kind, &options).unwrap();
         assert!(text.len() <= 40, "{name}: {} bytes", text.len());
@@ -207,7 +225,11 @@ fn mislabelled_files() {
 
     // HTML table saved as .xls (typical "Excel export" from web apps)
     let p = dir.path().join("export.xls");
-    std::fs::write(&p, "<html><body><table><tr><td>htmlxlstoken</td><td>7</td></tr></table></body></html>").unwrap();
+    std::fs::write(
+        &p,
+        "<html><body><table><tr><td>htmlxlstoken</td><td>7</td></tr></table></body></html>",
+    )
+    .unwrap();
     let t = extract(&p, content_kind_for_name("x.xls").unwrap(), &opts).unwrap();
     assert_contains(&t, &["htmlxlstoken\t7"]);
 
@@ -230,8 +252,16 @@ fn corrupt_files_do_not_panic() {
     let dir = tempfile::tempdir().unwrap();
     let opts = ExtractOptions::default();
     for name in [
-        "sample.pdf", "sample.docx", "sample.xlsx", "sample.pptx", "sample.doc", "sample.xls",
-        "sample.ppt", "sample.odt", "sample.epub", "sample.rtf",
+        "sample.pdf",
+        "sample.docx",
+        "sample.xlsx",
+        "sample.pptx",
+        "sample.doc",
+        "sample.xls",
+        "sample.ppt",
+        "sample.odt",
+        "sample.epub",
+        "sample.rtf",
     ] {
         let original = std::fs::read(fixture(name)).unwrap();
         let kind = content_kind_for_name(name).unwrap();

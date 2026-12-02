@@ -150,10 +150,11 @@ mod tests {
     #[test]
     fn legacy_encodings() {
         // Windows-1252 / Latin-1
-        let latin1: Vec<u8> = "Les élèves étaient très contents de leur séjour à l'étranger, déjà vu, garçon."
-            .chars()
-            .map(|c| c as u32 as u8)
-            .collect();
+        let latin1: Vec<u8> =
+            "Les élèves étaient très contents de leur séjour à l'étranger, déjà vu, garçon."
+                .chars()
+                .map(|c| c as u32 as u8)
+                .collect();
         let text = decode_text(&latin1).unwrap();
         assert!(text.contains("élèves"), "{text}");
         assert!(text.contains("garçon"), "{text}");

@@ -312,7 +312,11 @@ fn name_terms(query: &Query, options: &SearchOptions) -> Vec<String> {
     let mut terms: Vec<String> = Vec::new();
     for atom in query.atoms().filter(|a| !a.negated) {
         if let AtomKind::Text { text, scope, .. } = &atom.kind {
-            let scope = if *scope == Scope::Any { default_scope } else { *scope };
+            let scope = if *scope == Scope::Any {
+                default_scope
+            } else {
+                *scope
+            };
             if scope != Scope::Content && !text.is_empty() && !terms.contains(text) {
                 terms.push(text.clone());
             }
@@ -330,7 +334,10 @@ pub fn highlight_name(name: &str, terms: &[String], match_case: bool) -> Vec<(us
     }
     if match_case {
         for term in terms.iter().filter(|t| !t.is_empty()) {
-            ranges.extend(name.match_indices(term.as_str()).map(|(i, m)| (i, i + m.len())));
+            ranges.extend(
+                name.match_indices(term.as_str())
+                    .map(|(i, m)| (i, i + m.len())),
+            );
         }
     } else {
         // Fold the name, remembering which original character produced each
@@ -448,15 +455,50 @@ mod tests {
 
     /// (path, size, age in days, text)
     const FILES: &[(&str, u64, i64, Option<&str>)] = &[
-        ("Taxes/return-2023.pdf", 5000, 400, Some("Tax return for 2023. Total income 50000.")),
-        ("Taxes/notes.txt", 100, 3, Some("Remember to file the report before April.")),
-        ("Work/Report Final.docx", 20000, 1, Some("Quarterly report. Revenue is up. Final version.")),
-        ("Work/report-draft.docx", 15000, 10, Some("Quarterly report. DRAFT - do not distribute.")),
-        ("Work/Budget.xlsx", 9000, 40, Some("Budget\nRent 1200\nReport costs 300")),
-        ("Work/meeting.txt", 300, 2, Some("Agenda: budget review, hiring, quarterly numbers.")),
+        (
+            "Taxes/return-2023.pdf",
+            5000,
+            400,
+            Some("Tax return for 2023. Total income 50000."),
+        ),
+        (
+            "Taxes/notes.txt",
+            100,
+            3,
+            Some("Remember to file the report before April."),
+        ),
+        (
+            "Work/Report Final.docx",
+            20000,
+            1,
+            Some("Quarterly report. Revenue is up. Final version."),
+        ),
+        (
+            "Work/report-draft.docx",
+            15000,
+            10,
+            Some("Quarterly report. DRAFT - do not distribute."),
+        ),
+        (
+            "Work/Budget.xlsx",
+            9000,
+            40,
+            Some("Budget\nRent 1200\nReport costs 300"),
+        ),
+        (
+            "Work/meeting.txt",
+            300,
+            2,
+            Some("Agenda: budget review, hiring, quarterly numbers."),
+        ),
         ("Photos/report.png", 500000, 5, None),
         ("Photos/IMG_0001.jpg", 3000000, 500, None),
-        ("src/main.rs", 800, 2, Some("fn main() { println!(\"hello world\"); }")),
+        (
+            "src/main.rs",
+            800,
+            2,
+            Some("fn main() { println!(\"hello world\"); }"),
+        ),
         ("empty.txt", 0, 0, Some("")),
     ];
 
@@ -550,7 +592,10 @@ mod tests {
         let results = f.run(&request);
         let names = f.names_of(&results);
         // Name matches first: the exact name, then prefixes by recency.
-        assert_eq!(&names[..3], ["report.png", "Report Final.docx", "report-draft.docx"]);
+        assert_eq!(
+            &names[..3],
+            ["report.png", "Report Final.docx", "report-draft.docx"]
+        );
         // Content-only matches follow, by text relevance.
         let mut rest = names[3..].to_vec();
         rest.sort();
@@ -566,10 +611,7 @@ mod tests {
     #[test]
     fn modes() {
         let f = fixture();
-        assert_eq!(
-            f.find_mode("budget", SearchMode::Names),
-            ["Budget.xlsx"]
-        );
+        assert_eq!(f.find_mode("budget", SearchMode::Names), ["Budget.xlsx"]);
         let mut by_content = f.find_mode("budget", SearchMode::Contents);
         by_content.sort();
         assert_eq!(by_content, ["Budget.xlsx", "meeting.txt"]);
@@ -581,10 +623,16 @@ mod tests {
     #[test]
     fn filters_apply_to_both_sides() {
         let f = fixture();
-        assert_eq!(f.find("report ext:docx"), ["Report Final.docx", "report-draft.docx"]);
+        assert_eq!(
+            f.find("report ext:docx"),
+            ["Report Final.docx", "report-draft.docx"]
+        );
         assert_eq!(f.find("report ext:txt"), ["notes.txt"]);
         assert_eq!(f.find("report size:>400kb"), ["report.png"]);
-        assert_eq!(f.find("quarterly path:work modified:5d"), ["meeting.txt", "Report Final.docx"]);
+        assert_eq!(
+            f.find("quarterly path:work modified:5d"),
+            ["meeting.txt", "Report Final.docx"]
+        );
         assert_eq!(f.find("quarterly type:text"), ["meeting.txt"]);
         assert_eq!(f.find("report folder:"), Vec::<String>::new());
     }
@@ -599,13 +647,23 @@ mod tests {
         };
         assert_eq!(
             sorted(f.find("report -draft")),
-            ["Budget.xlsx", "Report Final.docx", "notes.txt", "report.png"]
+            [
+                "Budget.xlsx",
+                "Report Final.docx",
+                "notes.txt",
+                "report.png"
+            ]
         );
         // "revenue" occurs only in the *text* of Report Final.docx: the
         // file is excluded although it matches by name.
         assert_eq!(
             sorted(f.find("report -revenue")),
-            ["Budget.xlsx", "notes.txt", "report-draft.docx", "report.png"]
+            [
+                "Budget.xlsx",
+                "notes.txt",
+                "report-draft.docx",
+                "report.png"
+            ]
         );
     }
 
@@ -639,7 +697,14 @@ mod tests {
         };
         assert_eq!(
             sorted(SortKey::Name, false),
-            ["empty.txt", "main.rs", "meeting.txt", "notes.txt", "Report Final.docx", "report-draft.docx"]
+            [
+                "empty.txt",
+                "main.rs",
+                "meeting.txt",
+                "notes.txt",
+                "Report Final.docx",
+                "report-draft.docx"
+            ]
         );
         assert_eq!(sorted(SortKey::Name, true)[0], "report-draft.docx");
         assert_eq!(sorted(SortKey::Size, false)[0], "empty.txt");
@@ -649,7 +714,14 @@ mod tests {
         assert_eq!(sorted(SortKey::Type, false)[0], "Report Final.docx");
         assert_eq!(
             sorted(SortKey::Path, false),
-            ["empty.txt", "main.rs", "notes.txt", "meeting.txt", "Report Final.docx", "report-draft.docx"]
+            [
+                "empty.txt",
+                "main.rs",
+                "notes.txt",
+                "meeting.txt",
+                "Report Final.docx",
+                "report-draft.docx"
+            ]
         );
     }
 
@@ -659,7 +731,10 @@ mod tests {
         let idx = f.table.find_path(&sep("/r/Taxes/notes.txt")).unwrap();
         f.table.remove(idx, &mut Vec::new());
         // The document is still in the content index but no longer in the table.
-        assert_eq!(f.find_mode("april", SearchMode::Contents), Vec::<String>::new());
+        assert_eq!(
+            f.find_mode("april", SearchMode::Contents),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -711,10 +786,14 @@ mod tests {
         let results = f.run(&request);
         assert_eq!(f.names_of(&results), ["Report Final.docx"]);
         let id = results.hits[0].id;
-        let s = snippet(&f.content, &results.plan, id, 200).unwrap().unwrap();
+        let s = snippet(&f.content, &results.plan, id, 200)
+            .unwrap()
+            .unwrap();
         let marked: Vec<&str> = s.highlights.iter().map(|&(a, b)| &s.text[a..b]).collect();
         assert_eq!(marked, ["Quarterly", "Revenue"]);
-        let p = preview(&f.content, &results.plan, id, 20, 100).unwrap().unwrap();
+        let p = preview(&f.content, &results.plan, id, 20, 100)
+            .unwrap()
+            .unwrap();
         assert!(p.truncated);
         assert_eq!(p.text, "Quarterly report. Re");
         assert_eq!(p.highlights, [(0, 9)]);

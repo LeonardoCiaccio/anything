@@ -106,7 +106,10 @@ fn indexes_and_finds_every_document_format() {
             &["sample.doc", "sample.docx", "sample.odt", "sample.pdf"],
         ),
         ("platypus", &["sample.odp", "sample.ppt", "sample.pptx"]),
-        ("sprocketwidget", &["sample.ods", "sample.xls", "sample.xlsx"]),
+        (
+            "sprocketwidget",
+            &["sample.ods", "sample.xls", "sample.xlsx"],
+        ),
         ("rtftokenfoo", &["sample.rtf"]),
         ("epubtokensecond", &["sample.epub"]),
         ("htmlbodytoken", &["page.html"]),
@@ -122,7 +125,11 @@ fn indexes_and_finds_every_document_format() {
         ("walrus", &["Meeting Notes 2024.txt"]),
     ];
     for (query, expected) in cases {
-        assert_eq!(sandbox.names(&["--contents", query]), *expected, "query {query}");
+        assert_eq!(
+            sandbox.names(&["--contents", query]),
+            *expected,
+            "query {query}"
+        );
     }
 }
 
@@ -132,7 +139,10 @@ fn search_options() {
     sandbox.index();
 
     // Names only / contents only.
-    assert_eq!(sandbox.names(&["--names", "meeting"]), ["Meeting Notes 2024.txt"]);
+    assert_eq!(
+        sandbox.names(&["--names", "meeting"]),
+        ["Meeting Notes 2024.txt"]
+    );
     assert!(sandbox.names(&["--names", "walrus"]).is_empty());
     assert!(sandbox.names(&["--contents", "meeting"]).is_empty());
 
@@ -145,8 +155,14 @@ fn search_options() {
     assert!(sandbox.names(&["-c", "-s", "paddington"]).is_empty());
 
     // Phrases: a shell-quoted argument is a phrase.
-    assert_eq!(sandbox.names(&["-c", "walrus migration"]), ["Meeting Notes 2024.txt"]);
-    assert_eq!(sandbox.names(&["-c", "migration", "walrus", "plan"]).len(), 1);
+    assert_eq!(
+        sandbox.names(&["-c", "walrus migration"]),
+        ["Meeting Notes 2024.txt"]
+    );
+    assert_eq!(
+        sandbox.names(&["-c", "migration", "walrus", "plan"]).len(),
+        1
+    );
     assert!(sandbox.names(&["-c", "migration walrus"]).is_empty());
     assert!(sandbox.names(&["-c", "\"migration walrus\""]).is_empty());
 
@@ -165,9 +181,15 @@ fn search_options() {
         sandbox.names(&["-c", "rtftokenfoo | epubtokenfirst"]),
         ["sample.epub", "sample.rtf"]
     );
-    assert_eq!(sandbox.names(&["-n", "utf16*.txt"]), ["utf16be.txt", "utf16le.txt"]);
+    assert_eq!(
+        sandbox.names(&["-n", "utf16*.txt"]),
+        ["utf16be.txt", "utf16le.txt"]
+    );
     assert_eq!(sandbox.names(&["type:folder"]), ["deeper", "nested"]);
-    assert_eq!(sandbox.names(&["path:nested", "file:"]), ["Meeting Notes 2024.txt"]);
+    assert_eq!(
+        sandbox.names(&["path:nested", "file:"]),
+        ["Meeting Notes 2024.txt"]
+    );
 
     // Regular expressions over contents.
     assert_eq!(
@@ -176,7 +198,10 @@ fn search_options() {
     );
 
     // Mixed: one term in the name, the other in the text.
-    assert_eq!(sandbox.names(&["notes", "walrus"]), ["Meeting Notes 2024.txt"]);
+    assert_eq!(
+        sandbox.names(&["notes", "walrus"]),
+        ["Meeting Notes 2024.txt"]
+    );
 }
 
 #[test]
@@ -187,8 +212,14 @@ fn output_formats() {
     // Human readable output shows the matching line with its number.
     let text = sandbox.ok(&["search", "--color", "never", "-c", "walrus"]);
     assert!(text.contains("Meeting Notes 2024.txt"), "{text}");
-    assert!(text.contains("  2: Discuss the walrus migration plan."), "{text}");
-    assert!(text.contains("1 result (0 by name, 1 by content)"), "{text}");
+    assert!(
+        text.contains("  2: Discuss the walrus migration plan."),
+        "{text}"
+    );
+    assert!(
+        text.contains("1 result (0 by name, 1 by content)"),
+        "{text}"
+    );
 
     // Colors can be forced.
     let colored = sandbox.ok(&["search", "--color", "always", "-c", "walrus"]);
@@ -203,13 +234,19 @@ fn output_formats() {
     assert_eq!(value["name_match"], false);
     assert_eq!(value["lines"][0]["line"], 2);
     assert_eq!(value["size"], 63);
-    assert!(value["path"].as_str().unwrap().ends_with("Meeting Notes 2024.txt"));
+    assert!(value["path"]
+        .as_str()
+        .unwrap()
+        .ends_with("Meeting Notes 2024.txt"));
 
     // --limit and --sort.
     let limited = sandbox.ok(&["search", "-p", "-l", "2", "--sort", "name", "sample"]);
     let names: Vec<&str> = limited.lines().collect();
     assert_eq!(names.len(), 2);
-    assert!(names[0].ends_with("sample.doc") && names[1].ends_with("sample.docx"), "{names:?}");
+    assert!(
+        names[0].ends_with("sample.doc") && names[1].ends_with("sample.docx"),
+        "{names:?}"
+    );
     let reversed = sandbox.ok(&["search", "-p", "-l", "1", "--sort", "name", "-r", "sample"]);
     assert!(reversed.trim_end().ends_with("sample.xlsx"), "{reversed}");
 
@@ -226,7 +263,10 @@ fn incremental_reindex_and_roots() {
     let status = sandbox.ok(&["status"]);
     assert!(status.contains(sandbox.docs.to_str().unwrap()), "{status}");
     assert!(status.contains("without text"), "{status}");
-    assert_eq!(sandbox.ok(&["roots"]).trim(), sandbox.docs.to_str().unwrap());
+    assert_eq!(
+        sandbox.ok(&["roots"]).trim(),
+        sandbox.docs.to_str().unwrap()
+    );
 
     // Changes on disk are picked up by the next `index` run.
     std::fs::remove_file(sandbox.docs.join("sample.pdf")).unwrap();

@@ -158,25 +158,27 @@ fn sniff(path: &Path) -> io::Result<Magic> {
         n += read;
     }
     let head = &head[..n];
-    Ok(if head.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
-        Magic::Ole
-    } else if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
-        Magic::Zip
-    } else if head.starts_with(b"{\\rtf") {
-        Magic::Rtf
-    } else if head.starts_with(b"%PDF") {
-        Magic::Pdf
-    } else {
-        let trimmed = head
-            .strip_prefix(&[0xEF, 0xBB, 0xBF])
-            .unwrap_or(head)
-            .trim_ascii_start();
-        if trimmed.starts_with(b"<") {
-            Magic::Markup
+    Ok(
+        if head.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
+            Magic::Ole
+        } else if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
+            Magic::Zip
+        } else if head.starts_with(b"{\\rtf") {
+            Magic::Rtf
+        } else if head.starts_with(b"%PDF") {
+            Magic::Pdf
         } else {
-            Magic::Unknown
-        }
-    })
+            let trimmed = head
+                .strip_prefix(&[0xEF, 0xBB, 0xBF])
+                .unwrap_or(head)
+                .trim_ascii_start();
+            if trimmed.starts_with(b"<") {
+                Magic::Markup
+            } else {
+                Magic::Unknown
+            }
+        },
+    )
 }
 
 fn extract_raw(path: &Path, kind: ContentKind, limit: usize) -> Result<String, ExtractError> {
@@ -292,7 +294,10 @@ mod tests {
 
     #[test]
     fn cleans_text() {
-        assert_eq!(clean_text("a\r\nb\rc\n\n\n\n\nd".into(), 100), "a\nb\nc\n\nd");
+        assert_eq!(
+            clean_text("a\r\nb\rc\n\n\n\n\nd".into(), 100),
+            "a\nb\nc\n\nd"
+        );
         assert_eq!(clean_text("x\u{0}y\u{7}z".into(), 100), "x y z");
         assert_eq!(clean_text("page1\u{c}page2".into(), 100), "page1\npage2");
         assert_eq!(clean_text("soft\u{ad}hyphen".into(), 100), "softhyphen");

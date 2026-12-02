@@ -7,12 +7,47 @@ use encoding_rs::Encoding;
 
 /// Destinations whose content is never document text.
 const SKIPPED_DESTINATIONS: &[&str] = &[
-    "fonttbl", "colortbl", "stylesheet", "info", "pict", "object", "objdata", "datastore",
-    "themedata", "colorschememapping", "latentstyles", "datafield", "generator", "listtable",
-    "listoverridetable", "rsidtbl", "xmlnstbl", "mmathPr", "filetbl", "revtbl", "fldinst",
-    "bkmkstart", "bkmkend", "panose", "falt", "wgrffmtfilter", "pgdsctbl", "template",
-    "operator", "userprops", "xe", "tc", "nonshppict", "shpinst", "blipuid", "themedata",
-    "passwordhash", "protusertbl", "listpicture", "olddata", "macpict",
+    "fonttbl",
+    "colortbl",
+    "stylesheet",
+    "info",
+    "pict",
+    "object",
+    "objdata",
+    "datastore",
+    "themedata",
+    "colorschememapping",
+    "latentstyles",
+    "datafield",
+    "generator",
+    "listtable",
+    "listoverridetable",
+    "rsidtbl",
+    "xmlnstbl",
+    "mmathPr",
+    "filetbl",
+    "revtbl",
+    "fldinst",
+    "bkmkstart",
+    "bkmkend",
+    "panose",
+    "falt",
+    "wgrffmtfilter",
+    "pgdsctbl",
+    "template",
+    "operator",
+    "userprops",
+    "xe",
+    "tc",
+    "nonshppict",
+    "shpinst",
+    "blipuid",
+    "themedata",
+    "passwordhash",
+    "protusertbl",
+    "listpicture",
+    "olddata",
+    "macpict",
 ];
 
 fn codepage_encoding(cp: i32) -> &'static Encoding {
@@ -91,7 +126,9 @@ pub fn rtf_to_text(src: &[u8], limit: usize) -> String {
                 let Some(&next) = src.get(i) else { break };
                 if next == b'\'' {
                     // \'hh
-                    let hex = src.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok());
+                    let hex = src
+                        .get(i + 1..i + 3)
+                        .and_then(|h| std::str::from_utf8(h).ok());
                     let byte = hex.and_then(|h| u8::from_str_radix(h, 16).ok());
                     i += 3;
                     if skip_chars > 0 {
@@ -224,18 +261,25 @@ mod tests {
 
     #[test]
     fn basic_document() {
-        let t = rtf(r"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}{\colortbl;\red0\green0\blue0;}\f0\fs24 Hello \b bold\b0  world.\par Second line.\par}");
+        let t = rtf(
+            r"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}{\colortbl;\red0\green0\blue0;}\f0\fs24 Hello \b bold\b0  world.\par Second line.\par}",
+        );
         assert_eq!(t, "Hello bold world.\nSecond line.\n");
     }
 
     #[test]
     fn escapes() {
-        assert_eq!(rtf(r"{\rtf1\ansi caf\'e9 \{braces\} back\\slash}"), "café {braces} back\\slash");
+        assert_eq!(
+            rtf(r"{\rtf1\ansi caf\'e9 \{braces\} back\\slash}"),
+            "café {braces} back\\slash"
+        );
         // Built with format! so that the source never contains a literal
         // backslash-u escape followed by four hex digits.
         let u = r"\u";
         assert_eq!(
-            rtf(&format!(r"{{\rtf1 {u}8364? euro {u}-10179?{u}-8704? done}}")),
+            rtf(&format!(
+                r"{{\rtf1 {u}8364? euro {u}-10179?{u}-8704? done}}"
+            )),
             "€ euro 😀 done"
         );
     }
@@ -249,7 +293,9 @@ mod tests {
 
     #[test]
     fn skips_destinations() {
-        let t = rtf(r"{\rtf1{\*\generator Riched20;}{\info{\title Secret}}{\pict\wmetafile8 0102030405}visible}");
+        let t = rtf(
+            r"{\rtf1{\*\generator Riched20;}{\info{\title Secret}}{\pict\wmetafile8 0102030405}visible}",
+        );
         assert_eq!(t, "visible");
     }
 

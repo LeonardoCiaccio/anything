@@ -148,7 +148,10 @@ impl Config {
         roots.sort();
         roots.dedup();
         let all = roots.clone();
-        roots.retain(|r| !all.iter().any(|other| other != r && path_is_within(r, other)));
+        roots.retain(|r| {
+            !all.iter()
+                .any(|other| other != r && path_is_within(r, other))
+        });
         self.roots = roots;
         self.exclude.retain(|e| !e.trim().is_empty());
         for e in &mut self.exclude {
@@ -173,7 +176,10 @@ impl Config {
                 config
             }
             Err(e) => {
-                log::warn!("invalid configuration {}: {e}; using defaults", path.display());
+                log::warn!(
+                    "invalid configuration {}: {e}; using defaults",
+                    path.display()
+                );
                 // Keep the broken file for the user to inspect.
                 let _ = std::fs::rename(path, path.with_extension("json.bad"));
                 Config::default()
@@ -281,11 +287,18 @@ impl Excluder {
                 (false, false) => {
                     ex.names.insert(folded);
                 }
-                (false, true) => ex.name_globs.extend(regex::Regex::new(&glob_to_regex(&folded))),
-                (true, false) => ex.paths.push(strip_trailing_separator(&native_separators(&folded))),
-                (true, true) => ex
-                    .path_globs
-                    .extend(regex::Regex::new(&glob_to_regex(&native_separators(&folded)))),
+                (false, true) => ex
+                    .name_globs
+                    .extend(regex::Regex::new(&glob_to_regex(&folded))),
+                (true, false) => ex
+                    .paths
+                    .push(strip_trailing_separator(&native_separators(&folded))),
+                (true, true) => {
+                    ex.path_globs
+                        .extend(regex::Regex::new(&glob_to_regex(&native_separators(
+                            &folded,
+                        ))))
+                }
             }
         }
         for path in always {
@@ -304,7 +317,9 @@ impl Excluder {
     /// Should the entry `name` inside `dir` be skipped?
     pub fn is_excluded(&self, dir: &str, name: &str) -> bool {
         let folded_name = fold(name);
-        if self.names.contains(&folded_name) || self.name_globs.iter().any(|g| g.is_match(&folded_name)) {
+        if self.names.contains(&folded_name)
+            || self.name_globs.iter().any(|g| g.is_match(&folded_name))
+        {
             return true;
         }
         if self.paths.is_empty() && self.path_globs.is_empty() {
@@ -341,7 +356,13 @@ impl Excluder {
 
 fn native_separators(s: &str) -> String {
     s.chars()
-        .map(|c| if c == '/' || c == '\\' { MAIN_SEPARATOR } else { c })
+        .map(|c| {
+            if c == '/' || c == '\\' {
+                MAIN_SEPARATOR
+            } else {
+                c
+            }
+        })
         .collect()
 }
 
@@ -388,12 +409,21 @@ mod tests {
     #[test]
     fn normalize_drops_nested_and_duplicate_roots() {
         let mut config = Config {
-            roots: vec![sep("/data/docs"), sep("/data"), sep("/data"), sep("/database"), sep("/other")],
+            roots: vec![
+                sep("/data/docs"),
+                sep("/data"),
+                sep("/data"),
+                sep("/database"),
+                sep("/other"),
+            ],
             exclude: vec!["  x  ".into(), "".into()],
             ..Default::default()
         };
         config.normalize();
-        assert_eq!(config.roots, [sep("/data"), sep("/database"), sep("/other")]);
+        assert_eq!(
+            config.roots,
+            [sep("/data"), sep("/database"), sep("/other")]
+        );
         assert_eq!(config.exclude, ["x"]);
     }
 
@@ -457,7 +487,13 @@ mod tests {
     #[test]
     fn default_paths_are_overridable() {
         let paths = DataPaths::in_dir(Path::new("portable"));
-        assert_eq!(paths.table_file(), Path::new("portable").join("data").join("files.bin"));
-        assert_eq!(paths.content_dir(), Path::new("portable").join("data").join("content"));
+        assert_eq!(
+            paths.table_file(),
+            Path::new("portable").join("data").join("files.bin")
+        );
+        assert_eq!(
+            paths.content_dir(),
+            Path::new("portable").join("data").join("content")
+        );
     }
 }

@@ -548,7 +548,9 @@ impl FileTable {
         self.entry_lookup
             .as_ref()
             .unwrap()
-            .find(hash, |&j| self.parents[j as usize] == dir && self.name(j) == name)
+            .find(hash, |&j| {
+                self.parents[j as usize] == dir && self.name(j) == name
+            })
             .copied()
     }
 
@@ -1032,7 +1034,7 @@ impl FileTable {
         let mut out = FileTable::new();
         out.next_id = self.next_id;
         out.generation = self.generation.wrapping_add(1);
-        out.hasher = self.hasher.clone();
+        out.hasher = self.hasher;
         // Directories first, remembering the index mapping. A directory's
         // `entry` is fixed up once entries have been renumbered.
         let mut dir_map = vec![NO_ENTRY; self.dirs.len()];
@@ -1074,8 +1076,9 @@ impl FileTable {
                 &self.names[self.name_offs[i] as usize..self.name_offs[i + 1] as usize],
             );
             out.name_offs.push(out.names.len() as u32);
-            out.keys
-                .extend_from_slice(&self.keys[self.key_offs[i] as usize..self.key_offs[i + 1] as usize]);
+            out.keys.extend_from_slice(
+                &self.keys[self.key_offs[i] as usize..self.key_offs[i + 1] as usize],
+            );
             out.key_offs.push(out.keys.len() as u32);
         }
         out.live = out.ids.len();
@@ -1238,14 +1241,19 @@ impl FileTable {
         if std::str::from_utf8(&t.names).is_err() || std::str::from_utf8(&t.keys).is_err() {
             return Err(bad("name arena utf-8"));
         }
-        if t.name_offs.iter().any(|&o| !is_boundary(&t.names, o as usize)) {
+        if t.name_offs
+            .iter()
+            .any(|&o| !is_boundary(&t.names, o as usize))
+        {
             return Err(bad("name boundaries"));
         }
         let n_dirs = t.dirs.len() as u32;
         if t.parents.iter().any(|&p| p >= n_dirs)
             || t.exts.iter().any(|&e| e as usize >= n_ext)
             || t.dirs.iter().any(|d| d.root >= n_dirs)
-            || t.dirs.iter().any(|d| d.entry != NO_ENTRY && d.entry as usize >= n)
+            || t.dirs
+                .iter()
+                .any(|d| d.entry != NO_ENTRY && d.entry as usize >= n)
             || !t.ids.windows(2).all(|w| w[0] < w[1])
             || t.ids.last().is_some_and(|&last| last >= t.next_id)
         {
@@ -1335,8 +1343,8 @@ impl<'a> Cursor<'a> {
 
     fn bytes(&mut self) -> io::Result<&'a [u8]> {
         let n = self.u64()?;
-        let n = usize::try_from(n)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "length"))?;
+        let n =
+            usize::try_from(n).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "length"))?;
         self.take(n)
     }
 
@@ -1387,7 +1395,10 @@ mod tests {
     fn put(t: &mut FileTable, dir: u32, name: &str, meta: Meta) -> Upsert {
         let mut dropped = Vec::new();
         let up = t.upsert(dir, name, meta, &mut dropped);
-        assert!(dropped.is_empty(), "unexpected dropped content: {dropped:?}");
+        assert!(
+            dropped.is_empty(),
+            "unexpected dropped content: {dropped:?}"
+        );
         up
     }
 

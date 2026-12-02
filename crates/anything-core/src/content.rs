@@ -142,7 +142,13 @@ impl ContentPlan {
             SearchMode::Names => Scope::Name,
             SearchMode::Contents => Scope::Content,
         };
-        let resolve = |scope: Scope| if scope == Scope::Any { default_scope } else { scope };
+        let resolve = |scope: Scope| {
+            if scope == Scope::Any {
+                default_scope
+            } else {
+                scope
+            }
+        };
         let mut warnings = Vec::new();
         let mut compile_atom = |kind: &AtomKind| -> Option<(TextPattern, FieldSet)> {
             let (pattern, scope) = match kind {
@@ -222,7 +228,10 @@ impl ContentPlan {
                 groups.push(alts);
             }
         }
-        let verify = patterns.iter().chain(&excluded).any(TextPattern::needs_text);
+        let verify = patterns
+            .iter()
+            .chain(&excluded)
+            .any(TextPattern::needs_text);
         if verify || groups.len() < 2 {
             // Verification reads the document text, and a single term has to
             // be found in the text anyway: no name/path alternatives.
@@ -477,7 +486,8 @@ impl ContentIndex {
     }
 
     fn open_existing(dir: &Path) -> Result<ContentIndex> {
-        let index = Index::open(MmapDirectory::open(dir).map_err(|e| ContentError::Index(e.to_string()))?)?;
+        let index =
+            Index::open(MmapDirectory::open(dir).map_err(|e| ContentError::Index(e.to_string()))?)?;
         let (schema, fields) = build_schema();
         if index.schema() != schema {
             return Err(ContentError::Index("schema mismatch".into()));
@@ -485,7 +495,12 @@ impl ContentIndex {
         Self::finish_open(dir, index, fields, false)
     }
 
-    fn finish_open(dir: &Path, mut index: Index, fields: Fields, fresh: bool) -> Result<ContentIndex> {
+    fn finish_open(
+        dir: &Path,
+        mut index: Index,
+        fields: Fields,
+        fresh: bool,
+    ) -> Result<ContentIndex> {
         index
             .tokenizers()
             .register(TOKENIZER_NAME, AnythingTokenizer::default());
@@ -624,7 +639,8 @@ impl ContentIndex {
         let term = Term::from_field_u64(self.fields.id, id);
         for segment in searcher.segment_readers() {
             let inverted = segment.inverted_index(self.fields.id)?;
-            let Some(mut postings) = inverted.read_postings(&term, IndexRecordOption::Basic)? else {
+            let Some(mut postings) = inverted.read_postings(&term, IndexRecordOption::Basic)?
+            else {
                 continue;
             };
             loop {
@@ -730,7 +746,10 @@ impl ContentIndex {
         if mixed {
             // Terms may be spread over name, path and text, but at least one
             // has to be found in the text: this is the content side.
-            clauses.push((Occur::Must, Box::new(BooleanQuery::union(body_alternatives))));
+            clauses.push((
+                Occur::Must,
+                Box::new(BooleanQuery::union(body_alternatives)),
+            ));
         }
         for pattern in plan.excluded.patterns() {
             if !pattern.needs_text() {
@@ -750,7 +769,12 @@ impl ContentIndex {
     /// `accept` maps a document's entry id to a caller-defined index (the
     /// file table position) or rejects the document; it is called from
     /// several threads. Hits are returned in no particular order.
-    pub fn search<F>(&self, plan: &ContentPlan, accept: F, cancel: &AtomicBool) -> Result<Vec<ContentHit>>
+    pub fn search<F>(
+        &self,
+        plan: &ContentPlan,
+        accept: F,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<ContentHit>>
     where
         F: Fn(u64) -> Option<u32> + Sync,
     {
@@ -859,14 +883,54 @@ mod tests {
     };
 
     const DOCS: &[(u64, &str, &str, &str)] = &[
-        (1, "report-2023.pdf", "/home/ann/Taxes", "Annual report for fiscal year 2023. Revenue grew."),
-        (2, "notes.txt", "/home/ann/Work", "Meeting notes: the quick brown fox reported a bug."),
-        (3, "Résumé.docx", "/home/ann/Work", "Curriculum vitae of Ann. Experienced reporter and analyst."),
-        (4, "budget.xlsx", "/home/ann/Taxes", "Budget 2023\nRent 1200\nFood 400\nAnnual total 19200"),
-        (5, "readme.md", "/home/ann/src/project", "Build with cargo. Call 555-1234 for Apple support."),
-        (6, "apple.txt", "/home/ann/Fruit", "an apple a day keeps the doctor away. APPLE pie."),
-        (7, "tokyo.txt", "/home/ann/Travel", "私は東京都に住んでいます"),
-        (8, "invoice-acme.pdf", "/home/ann/Invoices", "Amount due: 300 USD. Thank you for your business."),
+        (
+            1,
+            "report-2023.pdf",
+            "/home/ann/Taxes",
+            "Annual report for fiscal year 2023. Revenue grew.",
+        ),
+        (
+            2,
+            "notes.txt",
+            "/home/ann/Work",
+            "Meeting notes: the quick brown fox reported a bug.",
+        ),
+        (
+            3,
+            "Résumé.docx",
+            "/home/ann/Work",
+            "Curriculum vitae of Ann. Experienced reporter and analyst.",
+        ),
+        (
+            4,
+            "budget.xlsx",
+            "/home/ann/Taxes",
+            "Budget 2023\nRent 1200\nFood 400\nAnnual total 19200",
+        ),
+        (
+            5,
+            "readme.md",
+            "/home/ann/src/project",
+            "Build with cargo. Call 555-1234 for Apple support.",
+        ),
+        (
+            6,
+            "apple.txt",
+            "/home/ann/Fruit",
+            "an apple a day keeps the doctor away. APPLE pie.",
+        ),
+        (
+            7,
+            "tokyo.txt",
+            "/home/ann/Travel",
+            "私は東京都に住んでいます",
+        ),
+        (
+            8,
+            "invoice-acme.pdf",
+            "/home/ann/Invoices",
+            "Amount due: 300 USD. Thank you for your business.",
+        ),
     ];
 
     fn build() -> (tempfile::TempDir, ContentIndex) {
@@ -989,7 +1053,10 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(search_with(&index, "report", names), Vec::<u32>::new());
-        assert_eq!(sorted(search_with(&index, "content:report", names)), [1, 2, 3]);
+        assert_eq!(
+            sorted(search_with(&index, "content:report", names)),
+            [1, 2, 3]
+        );
     }
 
     #[test]
@@ -1013,7 +1080,10 @@ mod tests {
         assert_eq!(sorted(search_with(&index, "APPLE", exact)), [6]);
         assert_eq!(sorted(search_with(&index, "Annual", exact)), [1, 4]);
         assert_eq!(sorted(search_with(&index, "Annual -Revenue", exact)), [4]);
-        assert_eq!(sorted(search_with(&index, "Annual -revenue", exact)), [1, 4]);
+        assert_eq!(
+            sorted(search_with(&index, "Annual -revenue", exact)),
+            [1, 4]
+        );
     }
 
     #[test]
@@ -1021,14 +1091,20 @@ mod tests {
         let (_tmp, index) = build();
         assert_eq!(contents(&index, r"regex:\d{3}-\d{4}"), [5]);
         assert_eq!(contents(&index, r"regex:^rent\s+\d+$"), [4]);
-        assert_eq!(contents(&index, r"regex:quick.*fox annual"), Vec::<u32>::new());
+        assert_eq!(
+            contents(&index, r"regex:quick.*fox annual"),
+            Vec::<u32>::new()
+        );
         assert_eq!(contents(&index, r"regex:quick.*fox notes"), [2]);
         let regex_mode = SearchOptions {
             mode: SearchMode::Contents,
             regex: true,
             ..Default::default()
         };
-        assert_eq!(sorted(search_with(&index, r"apple (a day|support)", regex_mode)), [5, 6]);
+        assert_eq!(
+            sorted(search_with(&index, r"apple (a day|support)", regex_mode)),
+            [5, 6]
+        );
         // Invalid patterns match nothing.
         let query = parse("regex:(oops", &regex_mode, NOW);
         let plan = ContentPlan::compile(&query, &regex_mode);
@@ -1081,14 +1157,24 @@ mod tests {
     #[test]
     fn update_and_delete() {
         let (_tmp, index) = build();
-        index.add(2, "notes.txt", "/home/ann/Work", "Completely different words.").unwrap();
+        index
+            .add(
+                2,
+                "notes.txt",
+                "/home/ann/Work",
+                "Completely different words.",
+            )
+            .unwrap();
         index.delete(3).unwrap();
         // Not visible before the commit.
         assert_eq!(contents(&index, "report"), [1, 2, 3]);
         index.commit().unwrap();
         assert_eq!(contents(&index, "report"), [1]);
         assert_eq!(contents(&index, "different"), [2]);
-        assert_eq!(index.text(2).unwrap().unwrap(), "Completely different words.");
+        assert_eq!(
+            index.text(2).unwrap().unwrap(),
+            "Completely different words."
+        );
         assert_eq!(index.text(3).unwrap(), None);
         assert_eq!(index.num_docs(), 7);
     }
@@ -1128,7 +1214,10 @@ mod tests {
     fn second_writer_is_rejected() {
         let (_tmp, index) = build();
         let other = ContentIndex::open(index.dir()).unwrap();
-        assert!(matches!(other.begin_write(1, 32 << 20), Err(ContentError::Locked)));
+        assert!(matches!(
+            other.begin_write(1, 32 << 20),
+            Err(ContentError::Locked)
+        ));
         // Reading through the second handle works, and sees commits after a reload.
         assert_eq!(contents(&other, "fiscal"), [1]);
         index.add(20, "new.txt", "/", "fiscal policy").unwrap();

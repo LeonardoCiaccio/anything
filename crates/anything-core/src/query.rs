@@ -83,8 +83,14 @@ pub enum AtomKind {
         open_quote: bool,
     },
     /// `*` and `?` wildcards, matched against the whole file name.
-    Glob { pattern: String, scope: Scope },
-    Regex { pattern: String, scope: Scope },
+    Glob {
+        pattern: String,
+        scope: Scope,
+    },
+    Regex {
+        pattern: String,
+        scope: Scope,
+    },
     /// Lower-case extensions without the dot.
     Ext(Vec<String>),
     Type(Vec<Category>),
@@ -221,7 +227,11 @@ impl RawWord {
 
     /// Split off the first `n` chars.
     fn skip_chars(&self, n: usize) -> RawWord {
-        let byte = self.text.char_indices().nth(n).map_or(self.text.len(), |(i, _)| i);
+        let byte = self
+            .text
+            .char_indices()
+            .nth(n)
+            .map_or(self.text.len(), |(i, _)| i);
         RawWord {
             text: self.text[byte..].to_string(),
             quoted_mask: self.quoted_mask[n.min(self.quoted_mask.len())..].to_vec(),
@@ -292,7 +302,11 @@ fn split_words(input: &str) -> Vec<Word> {
 
 /// Parse one word into an atom, plus an optional extra atom that must be
 /// AND-ed (used by `folder:name`).
-fn parse_atom(word: &RawWord, now: Now, warnings: &mut Vec<String>) -> (Option<Atom>, Option<Atom>) {
+fn parse_atom(
+    word: &RawWord,
+    now: Now,
+    warnings: &mut Vec<String>,
+) -> (Option<Atom>, Option<Atom>) {
     let mut word = word.clone();
     let mut negated = false;
     if matches!(word.first_unquoted(), Some('-' | '!')) && word.text.chars().count() > 1 {
@@ -321,7 +335,10 @@ fn parse_atom(word: &RawWord, now: Now, warnings: &mut Vec<String>) -> (Option<A
             );
         }
     }
-    (text_atom(&word, Scope::Any).map(|kind| Atom { negated, kind }), None)
+    (
+        text_atom(&word, Scope::Any).map(|kind| Atom { negated, kind }),
+        None,
+    )
 }
 
 fn text_atom(word: &RawWord, scope: Scope) -> Option<AtomKind> {
@@ -362,7 +379,12 @@ fn parse_filter(
         "ext" | "extension" => {
             let exts: Vec<String> = v
                 .split([',', ';'])
-                .map(|e| e.trim().trim_start_matches("*.").trim_start_matches('.').to_lowercase())
+                .map(|e| {
+                    e.trim()
+                        .trim_start_matches("*.")
+                        .trim_start_matches('.')
+                        .to_lowercase()
+                })
                 .filter(|e| !e.is_empty())
                 .collect();
             if exts.is_empty() {
@@ -473,8 +495,16 @@ fn parse_size_filter(v: &str) -> Option<Range<u64>> {
         _ => {}
     }
     if let Some((a, b)) = v.split_once("..") {
-        let min = if a.is_empty() { None } else { Some(parse_size(a)?) };
-        let max = if b.is_empty() { None } else { Some(parse_size(b)?) };
+        let min = if a.is_empty() {
+            None
+        } else {
+            Some(parse_size(a)?)
+        };
+        let max = if b.is_empty() {
+            None
+        } else {
+            Some(parse_size(b)?)
+        };
         return range(min, max);
     }
     if let Some(rest) = v.strip_prefix(">=") {
@@ -630,8 +660,16 @@ fn parse_date_filter(v: &str, now: Now) -> Option<Range<i64>> {
     let range = |min, max| Some(Range { min, max });
 
     if let Some((a, b)) = v.split_once("..") {
-        let min = if a.is_empty() { None } else { Some(day_ns(period(a)?.start_day)) };
-        let max = if b.is_empty() { None } else { Some(day_ns(period(b)?.end_day) - 1) };
+        let min = if a.is_empty() {
+            None
+        } else {
+            Some(day_ns(period(a)?.start_day))
+        };
+        let max = if b.is_empty() {
+            None
+        } else {
+            Some(day_ns(period(b)?.end_day) - 1)
+        };
         return range(min, max);
     }
     for (prefix, inclusive) in [(">=", true), ("<=", true), (">", false), ("<", false)] {
@@ -640,7 +678,11 @@ fn parse_date_filter(v: &str, now: Now) -> Option<Range<i64>> {
             if let Some(secs) = parse_relative_secs(rest) {
                 // "<7d": modified less than 7 days ago; ">7d": longer ago.
                 let cut = (now.unix_secs - secs).saturating_mul(NS);
-                return if newer { range(None, Some(cut)) } else { range(Some(cut), None) };
+                return if newer {
+                    range(None, Some(cut))
+                } else {
+                    range(Some(cut), None)
+                };
             }
             let p = period(rest)?;
             return match (newer, inclusive) {
@@ -698,7 +740,10 @@ mod tests {
     #[test]
     fn words_are_anded() {
         let q = p("budget  2024");
-        assert_eq!(kinds(&q), [[(false, text("budget"))], [(false, text("2024"))]]);
+        assert_eq!(
+            kinds(&q),
+            [[(false, text("budget"))], [(false, text("2024"))]]
+        );
     }
 
     #[test]
@@ -745,7 +790,10 @@ mod tests {
             ]
         );
         // Leading/trailing/double operators are harmless.
-        assert_eq!(kinds(&p("| a || b |")), [vec![(false, text("a")), (false, text("b"))]]);
+        assert_eq!(
+            kinds(&p("| a || b |")),
+            [vec![(false, text("a")), (false, text("b"))]]
+        );
         // A lone dash is literal text.
         assert_eq!(kinds(&p("-")), [[(false, text("-"))]]);
         // "or" in lower case is a word, not an operator.
@@ -817,7 +865,9 @@ mod tests {
         assert_eq!(kinds(&p("12:30")), [[(false, text("12:30"))]]);
         // A quoted colon never starts a filter.
         let q = p(r#""ext:pdf""#);
-        assert!(matches!(&q.groups[0].alts[0].kind, AtomKind::Text { text, .. } if text == "ext:pdf"));
+        assert!(
+            matches!(&q.groups[0].alts[0].kind, AtomKind::Text { text, .. } if text == "ext:pdf")
+        );
     }
 
     #[test]
@@ -842,7 +892,10 @@ mod tests {
             ]
         );
         // Quoted wildcards are literal.
-        assert!(matches!(&p(r#""what?""#).groups[0].alts[0].kind, AtomKind::Text { .. }));
+        assert!(matches!(
+            &p(r#""what?""#).groups[0].alts[0].kind,
+            AtomKind::Text { .. }
+        ));
     }
 
     #[test]
@@ -872,19 +925,63 @@ mod tests {
             )]]
         );
         let q = p(r"regex:^a.*z$");
-        assert!(matches!(&q.groups[0].alts[0].kind, AtomKind::Regex { pattern, .. } if pattern == "^a.*z$"));
+        assert!(
+            matches!(&q.groups[0].alts[0].kind, AtomKind::Regex { pattern, .. } if pattern == "^a.*z$")
+        );
     }
 
     #[test]
     fn sizes() {
         let r = |s: &str| parse_size_filter(s).unwrap();
-        assert_eq!(r(">10mb"), Range { min: Some((10 << 20) + 1), max: None });
-        assert_eq!(r(">=1k"), Range { min: Some(1024), max: None });
-        assert_eq!(r("<1kb"), Range { min: None, max: Some(1023) });
-        assert_eq!(r("1kb..1mb"), Range { min: Some(1024), max: Some(1 << 20) });
-        assert_eq!(r("..5"), Range { min: None, max: Some(5) });
-        assert_eq!(r("empty"), Range { min: Some(0), max: Some(0) });
-        assert_eq!(r("1.5gb"), Range { min: Some(1610612736), max: Some(1610612736) });
+        assert_eq!(
+            r(">10mb"),
+            Range {
+                min: Some((10 << 20) + 1),
+                max: None
+            }
+        );
+        assert_eq!(
+            r(">=1k"),
+            Range {
+                min: Some(1024),
+                max: None
+            }
+        );
+        assert_eq!(
+            r("<1kb"),
+            Range {
+                min: None,
+                max: Some(1023)
+            }
+        );
+        assert_eq!(
+            r("1kb..1mb"),
+            Range {
+                min: Some(1024),
+                max: Some(1 << 20)
+            }
+        );
+        assert_eq!(
+            r("..5"),
+            Range {
+                min: None,
+                max: Some(5)
+            }
+        );
+        assert_eq!(
+            r("empty"),
+            Range {
+                min: Some(0),
+                max: Some(0)
+            }
+        );
+        assert_eq!(
+            r("1.5gb"),
+            Range {
+                min: Some(1610612736),
+                max: Some(1610612736)
+            }
+        );
         assert!(parse_size_filter("big").is_none());
         assert!(parse_size_filter(">x").is_none());
         let q = p("size:wat");
@@ -913,21 +1010,105 @@ mod tests {
     #[test]
     fn dates() {
         let r = |s: &str| parse_date_filter(s, NOW).unwrap();
-        assert_eq!(r("today"), Range { min: Some(ns(2024, 5, 15)), max: Some(ns(2024, 5, 16) - 1) });
-        assert_eq!(r("yesterday"), Range { min: Some(ns(2024, 5, 14)), max: Some(ns(2024, 5, 15) - 1) });
+        assert_eq!(
+            r("today"),
+            Range {
+                min: Some(ns(2024, 5, 15)),
+                max: Some(ns(2024, 5, 16) - 1)
+            }
+        );
+        assert_eq!(
+            r("yesterday"),
+            Range {
+                min: Some(ns(2024, 5, 14)),
+                max: Some(ns(2024, 5, 15) - 1)
+            }
+        );
         // Week containing Wed 15 May 2024 starts Monday 13 May.
-        assert_eq!(r("thisweek"), Range { min: Some(ns(2024, 5, 13)), max: Some(ns(2024, 5, 20) - 1) });
-        assert_eq!(r("lastmonth"), Range { min: Some(ns(2024, 4, 1)), max: Some(ns(2024, 5, 1) - 1) });
-        assert_eq!(r("2023"), Range { min: Some(ns(2023, 1, 1)), max: Some(ns(2024, 1, 1) - 1) });
-        assert_eq!(r("2024-02"), Range { min: Some(ns(2024, 2, 1)), max: Some(ns(2024, 3, 1) - 1) });
-        assert_eq!(r("2024/02/29"), Range { min: Some(ns(2024, 2, 29)), max: Some(ns(2024, 3, 1) - 1) });
-        assert_eq!(r(">2024-01-01"), Range { min: Some(ns(2024, 1, 2)), max: None });
-        assert_eq!(r(">=2024-01-01"), Range { min: Some(ns(2024, 1, 1)), max: None });
-        assert_eq!(r("<2023"), Range { min: None, max: Some(ns(2023, 1, 1) - 1) });
-        assert_eq!(r("2022..2023"), Range { min: Some(ns(2022, 1, 1)), max: Some(ns(2024, 1, 1) - 1) });
-        assert_eq!(r("7d"), Range { min: Some((NOW.unix_secs - 7 * DAY) * NS), max: None });
-        assert_eq!(r("<12h"), Range { min: Some((NOW.unix_secs - 12 * 3600) * NS), max: None });
-        assert_eq!(r(">1y"), Range { min: None, max: Some((NOW.unix_secs - 365 * DAY) * NS) });
+        assert_eq!(
+            r("thisweek"),
+            Range {
+                min: Some(ns(2024, 5, 13)),
+                max: Some(ns(2024, 5, 20) - 1)
+            }
+        );
+        assert_eq!(
+            r("lastmonth"),
+            Range {
+                min: Some(ns(2024, 4, 1)),
+                max: Some(ns(2024, 5, 1) - 1)
+            }
+        );
+        assert_eq!(
+            r("2023"),
+            Range {
+                min: Some(ns(2023, 1, 1)),
+                max: Some(ns(2024, 1, 1) - 1)
+            }
+        );
+        assert_eq!(
+            r("2024-02"),
+            Range {
+                min: Some(ns(2024, 2, 1)),
+                max: Some(ns(2024, 3, 1) - 1)
+            }
+        );
+        assert_eq!(
+            r("2024/02/29"),
+            Range {
+                min: Some(ns(2024, 2, 29)),
+                max: Some(ns(2024, 3, 1) - 1)
+            }
+        );
+        assert_eq!(
+            r(">2024-01-01"),
+            Range {
+                min: Some(ns(2024, 1, 2)),
+                max: None
+            }
+        );
+        assert_eq!(
+            r(">=2024-01-01"),
+            Range {
+                min: Some(ns(2024, 1, 1)),
+                max: None
+            }
+        );
+        assert_eq!(
+            r("<2023"),
+            Range {
+                min: None,
+                max: Some(ns(2023, 1, 1) - 1)
+            }
+        );
+        assert_eq!(
+            r("2022..2023"),
+            Range {
+                min: Some(ns(2022, 1, 1)),
+                max: Some(ns(2024, 1, 1) - 1)
+            }
+        );
+        assert_eq!(
+            r("7d"),
+            Range {
+                min: Some((NOW.unix_secs - 7 * DAY) * NS),
+                max: None
+            }
+        );
+        assert_eq!(
+            r("<12h"),
+            Range {
+                min: Some((NOW.unix_secs - 12 * 3600) * NS),
+                max: None
+            }
+        );
+        assert_eq!(
+            r(">1y"),
+            Range {
+                min: None,
+                max: Some((NOW.unix_secs - 365 * DAY) * NS)
+            }
+        );
         assert!(parse_date_filter("2023-02-30", NOW).is_none());
         assert!(parse_date_filter("someday", NOW).is_none());
         assert!(parse_date_filter("24-01-01", NOW).is_none());
@@ -952,6 +1133,9 @@ mod tests {
         assert_eq!(kinds(&q), [[(false, AtomKind::Never)]]);
         assert!(q.warnings[0].contains("spaceship"));
         let q = p("type:pdf,image");
-        assert_eq!(kinds(&q), [[(false, AtomKind::Type(vec![Category::Pdf, Category::Image]))]]);
+        assert_eq!(
+            kinds(&q),
+            [[(false, AtomKind::Type(vec![Category::Pdf, Category::Image]))]]
+        );
     }
 }

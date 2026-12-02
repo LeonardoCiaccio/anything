@@ -25,14 +25,29 @@ fn env() -> Env {
     let home = base.join("home");
     let docs = base.join("docs");
     std::fs::create_dir_all(&home).unwrap();
-    for dir in ["projects/alpha", "projects/beta", "notes", ".secret", "node_modules/dep"] {
+    for dir in [
+        "projects/alpha",
+        "projects/beta",
+        "notes",
+        ".secret",
+        "node_modules/dep",
+    ] {
         std::fs::create_dir_all(docs.join(dir)).unwrap();
     }
     for (file, text) in [
         ("readme.txt", "Welcome to the documentation folder."),
-        ("projects/alpha/design.md", "# Design\nThe flux capacitor requires 1.21 gigawatts."),
-        ("projects/alpha/main.rs", "fn main() { println!(\"capacitor online\"); }"),
-        ("projects/beta/report.html", "<html><body><h1>Quarterly</h1><p>Revenue rose.</p></body></html>"),
+        (
+            "projects/alpha/design.md",
+            "# Design\nThe flux capacitor requires 1.21 gigawatts.",
+        ),
+        (
+            "projects/alpha/main.rs",
+            "fn main() { println!(\"capacitor online\"); }",
+        ),
+        (
+            "projects/beta/report.html",
+            "<html><body><h1>Quarterly</h1><p>Revenue rose.</p></body></html>",
+        ),
         ("notes/todo.txt", "buy milk\ncall the plumber\n"),
         ("notes/image.png", "\u{89}PNG not really"),
         (".secret/hidden.txt", "classified capacitor"),
@@ -161,10 +176,22 @@ fn rescans_pick_up_changes() {
 
     // Modify, create, delete, rename.
     std::thread::sleep(Duration::from_millis(20));
-    std::fs::write(env.docs.join("notes/todo.txt"), "buy oat milk\ncall the electrician\n").unwrap();
-    std::fs::write(env.docs.join("notes/new.txt"), "a brand new note about zebras").unwrap();
+    std::fs::write(
+        env.docs.join("notes/todo.txt"),
+        "buy oat milk\ncall the electrician\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.docs.join("notes/new.txt"),
+        "a brand new note about zebras",
+    )
+    .unwrap();
     std::fs::remove_file(env.docs.join("projects/alpha/main.rs")).unwrap();
-    std::fs::rename(env.docs.join("projects/beta"), env.docs.join("projects/gamma")).unwrap();
+    std::fs::rename(
+        env.docs.join("projects/beta"),
+        env.docs.join("projects/gamma"),
+    )
+    .unwrap();
     std::fs::create_dir_all(env.docs.join("deep/er/est")).unwrap();
     std::fs::write(env.docs.join("deep/er/est/bottom.txt"), "the abyss").unwrap();
 
@@ -176,7 +203,10 @@ fn rescans_pick_up_changes() {
     assert_eq!(all(&engine, "electrician"), ["todo.txt"]);
     assert_eq!(all(&engine, "zebras"), ["new.txt"]);
     assert_eq!(all(&engine, "capacitor"), ["design.md"]);
-    assert_eq!(names(&engine, "beta", SearchMode::Names), Vec::<String>::new());
+    assert_eq!(
+        names(&engine, "beta", SearchMode::Names),
+        Vec::<String>::new()
+    );
     assert_eq!(names(&engine, "gamma", SearchMode::Names), ["gamma"]);
     assert_eq!(all(&engine, "revenue"), ["report.html"]);
     assert_eq!(all(&engine, "abyss"), ["bottom.txt"]);
@@ -246,7 +276,10 @@ fn configuration_changes_are_applied() {
     assert_eq!(all(&engine, "classified"), ["hidden.txt"]);
     assert_eq!(all(&engine, "dependency"), ["index.js"]);
     assert_eq!(all(&engine, "plumber"), Vec::<String>::new());
-    assert_eq!(names(&engine, "todo", SearchMode::Names), Vec::<String>::new());
+    assert_eq!(
+        names(&engine, "todo", SearchMode::Names),
+        Vec::<String>::new()
+    );
 
     // Names only.
     let mut config = engine.config();
@@ -262,7 +295,10 @@ fn configuration_changes_are_applied() {
     config.index_contents = true;
     engine.set_config(config).unwrap();
     assert!(engine.wait_idle(WAIT));
-    assert_eq!(all(&engine, "capacitor"), ["design.md", "hidden.txt", "index.js", "main.rs"]);
+    assert_eq!(
+        all(&engine, "capacitor"),
+        ["design.md", "hidden.txt", "index.js", "main.rs"]
+    );
 }
 
 #[test]
@@ -275,30 +311,45 @@ fn live_updates_follow_the_file_system() {
 
     // New file.
     std::fs::write(env.docs.join("notes/live.txt"), "streaming penguins").unwrap();
-    wait_for("new file by content", || all(&engine, "penguins") == ["live.txt"]);
+    wait_for("new file by content", || {
+        all(&engine, "penguins") == ["live.txt"]
+    });
 
     // Modified file.
     std::fs::write(env.docs.join("notes/live.txt"), "streaming flamingos").unwrap();
-    wait_for("modified content", || all(&engine, "flamingos") == ["live.txt"]);
+    wait_for("modified content", || {
+        all(&engine, "flamingos") == ["live.txt"]
+    });
     assert_eq!(all(&engine, "penguins"), Vec::<String>::new());
 
     // Renamed file.
-    std::fs::rename(env.docs.join("notes/live.txt"), env.docs.join("notes/moved.txt")).unwrap();
-    wait_for("renamed file", || all(&engine, "flamingos") == ["moved.txt"]);
+    std::fs::rename(
+        env.docs.join("notes/live.txt"),
+        env.docs.join("notes/moved.txt"),
+    )
+    .unwrap();
+    wait_for("renamed file", || {
+        all(&engine, "flamingos") == ["moved.txt"]
+    });
 
     // New directory tree with files created right after it.
     std::fs::create_dir_all(env.docs.join("fresh/inner")).unwrap();
     std::fs::write(env.docs.join("fresh/inner/owl.txt"), "nocturnal owls").unwrap();
-    wait_for("file in new directory", || all(&engine, "owls") == ["owl.txt"]);
+    wait_for("file in new directory", || {
+        all(&engine, "owls") == ["owl.txt"]
+    });
 
     // And changes inside that new tree are followed as well.
     std::fs::write(env.docs.join("fresh/inner/bat.txt"), "nocturnal bats").unwrap();
-    wait_for("file in watched new directory", || all(&engine, "bats") == ["bat.txt"]);
+    wait_for("file in watched new directory", || {
+        all(&engine, "bats") == ["bat.txt"]
+    });
 
     // Deleted directory.
     std::fs::remove_dir_all(env.docs.join("fresh")).unwrap();
     wait_for("deleted directory", || {
-        all(&engine, "nocturnal").is_empty() && names(&engine, "fresh", SearchMode::Names).is_empty()
+        all(&engine, "nocturnal").is_empty()
+            && names(&engine, "fresh", SearchMode::Names).is_empty()
     });
 
     // Deleted file.
@@ -407,4 +458,44 @@ fn unreadable_and_binary_files_are_counted_as_failed() {
     assert!(status.recent_errors[0].0.ends_with("broken.pdf"));
     // Still findable by name.
     assert_eq!(all(&engine, "broken"), ["broken.pdf"]);
+}
+
+#[test]
+fn every_file_is_read_exactly_once() {
+    // More files than one queue refill holds, old enough to skip the
+    // "still being written" delay.
+    let env = env();
+    let bulk = env.docs.join("bulk");
+    let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+    for dir in 0..6 {
+        let dir_path = bulk.join(format!("dir{dir}"));
+        std::fs::create_dir_all(&dir_path).unwrap();
+        for file in 0..1000 {
+            let path = dir_path.join(format!("file{file}.txt"));
+            std::fs::write(
+                &path,
+                format!("bulk document number {dir} {file} lorem ipsum"),
+            )
+            .unwrap();
+            let handle = std::fs::File::options().write(true).open(&path).unwrap();
+            handle.set_modified(old).unwrap();
+        }
+    }
+    let engine = open(&env, false);
+    engine.add_root(&root_of(&env)).unwrap();
+    assert!(engine.wait_idle(WAIT));
+    let status = engine.status();
+    assert_eq!(status.content_pending, 0);
+    assert!(status.content_indexed >= 6000, "{status:?}");
+    assert_eq!(
+        status.files_read as usize,
+        status.content_indexed + status.content_failed,
+        "{status:?}"
+    );
+    assert_eq!(all(&engine, "content:\"bulk document number\"").len(), 6000);
+
+    // A rescan with nothing changed reads nothing.
+    engine.rescan();
+    assert!(engine.wait_idle(WAIT));
+    assert_eq!(engine.status().files_read, status.files_read);
 }

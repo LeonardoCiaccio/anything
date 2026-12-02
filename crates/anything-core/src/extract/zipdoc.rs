@@ -60,8 +60,11 @@ pub fn extract_odf(path: &Path, limit: usize) -> Result<String, ExtractError> {
                 // The element itself is in the skip list for content.xml, so
                 // convert only its children.
                 let inner_start = styles[start..end].find('>').map_or(end, |p| start + p + 1);
-                let extra =
-                    markup_to_text(&styles[inner_start..end], MarkupMode::Odf, limit - text.len());
+                let extra = markup_to_text(
+                    &styles[inner_start..end],
+                    MarkupMode::Odf,
+                    limit - text.len(),
+                );
                 text.push_str(&extra);
             }
         }
@@ -167,10 +170,16 @@ mod tests {
     #[test]
     fn attr_values() {
         assert_eq!(
-            attr_value(r#"<rootfile full-path="OEBPS/content.opf" media-type="x"/>"#, "full-path"),
+            attr_value(
+                r#"<rootfile full-path="OEBPS/content.opf" media-type="x"/>"#,
+                "full-path"
+            ),
             Some("OEBPS/content.opf".to_string())
         );
-        assert_eq!(attr_value(r#"<item id='a' href = 'b.xhtml'/>"#, "href"), Some("b.xhtml".into()));
+        assert_eq!(
+            attr_value(r#"<item id='a' href = 'b.xhtml'/>"#, "href"),
+            Some("b.xhtml".into())
+        );
         assert_eq!(attr_value(r#"<item idref="x"/>"#, "id"), None);
         assert_eq!(attr_value("nothing here", "id"), None);
     }

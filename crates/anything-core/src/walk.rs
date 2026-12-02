@@ -10,7 +10,9 @@ use crossbeam_channel::Sender;
 use parking_lot::{Condvar, Mutex};
 
 use crate::config::{Config, Excluder};
-use crate::filetypes::{category_for_ext, content_kind_for_name, extension_of, Category, ContentKind};
+use crate::filetypes::{
+    category_for_ext, content_kind_for_name, extension_of, Category, ContentKind,
+};
 use crate::table::{join_path, Meta};
 
 /// Files with an unrecognised extension are only tried as text below this
@@ -311,7 +313,9 @@ pub fn walk(
 
 /// Number of walker threads to use.
 pub fn default_walk_threads() -> usize {
-    std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, 8)
+    std::thread::available_parallelism()
+        .map_or(2, |n| n.get())
+        .clamp(2, 8)
 }
 
 #[cfg(test)]
@@ -356,14 +360,26 @@ mod tests {
         let (tx, rx) = unbounded();
         let cancel = AtomicBool::new(false);
         let root_str = root.to_str().unwrap().to_string();
-        walk(vec![root_str.clone()], &excluder, options, 4, &tx, &cancel, &|_| {});
+        walk(
+            vec![root_str.clone()],
+            &excluder,
+            options,
+            4,
+            &tx,
+            &cancel,
+            &|_| {},
+        );
         drop(tx);
         let mut seen_dirs = vec![root_str.clone()];
         let mut out = BTreeMap::new();
         for listing in rx {
             assert!(listing.error.is_none());
             // Parents are always listed before their children.
-            assert!(seen_dirs.contains(&listing.dir), "{} listed before its parent", listing.dir);
+            assert!(
+                seen_dirs.contains(&listing.dir),
+                "{} listed before its parent",
+                listing.dir
+            );
             for (name, meta) in listing.entries {
                 let path = join_path(&listing.dir, &name);
                 if meta.is_dir {
@@ -443,8 +459,14 @@ mod tests {
         assert_eq!(content_kind("big.pdf", 101, &o), None);
         assert_eq!(content_kind("ok.pdf", 100, &o), Some(ContentKind::Pdf));
         // Plain text is exempt from the limit, unknown types have their own.
-        assert_eq!(content_kind("big.log", 1 << 30, &o), Some(ContentKind::Text));
-        assert_eq!(content_kind("big.unknown", UNKNOWN_TEXT_MAX_BYTES + 1, &o), None);
+        assert_eq!(
+            content_kind("big.log", 1 << 30, &o),
+            Some(ContentKind::Text)
+        );
+        assert_eq!(
+            content_kind("big.unknown", UNKNOWN_TEXT_MAX_BYTES + 1, &o),
+            None
+        );
         assert_eq!(content_kind("movie.mkv", 10, &o), None);
     }
 
@@ -496,7 +518,13 @@ mod tests {
     #[test]
     fn time_conversion() {
         assert_eq!(system_time_ns(UNIX_EPOCH), 0);
-        assert_eq!(system_time_ns(UNIX_EPOCH + Duration::from_secs(2)), 2_000_000_000);
-        assert_eq!(system_time_ns(UNIX_EPOCH - Duration::from_secs(1)), -1_000_000_000);
+        assert_eq!(
+            system_time_ns(UNIX_EPOCH + Duration::from_secs(2)),
+            2_000_000_000
+        );
+        assert_eq!(
+            system_time_ns(UNIX_EPOCH - Duration::from_secs(1)),
+            -1_000_000_000
+        );
     }
 }

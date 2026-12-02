@@ -202,7 +202,10 @@ fn main() -> ExitCode {
         None => DataPaths::default_locations(),
     };
     let result = match cli.command {
-        Command::Index { paths: roots, names_only } => cmd_index(paths, roots, names_only),
+        Command::Index {
+            paths: roots,
+            names_only,
+        } => cmd_index(paths, roots, names_only),
         Command::Search(args) => cmd_search(paths, args),
         Command::Status => cmd_status(paths),
         Command::Roots { action } => cmd_roots(paths, action),
@@ -598,7 +601,11 @@ fn cmd_search(paths: DataPaths, args: SearchArgs) -> CmdResult {
         },
     ));
 
-    let limit = if args.limit == 0 { usize::MAX } else { args.limit };
+    let limit = if args.limit == 0 {
+        usize::MAX
+    } else {
+        args.limit
+    };
     let shown = results.hits.len().min(limit);
     let print = |out: &mut dyn Write| -> std::io::Result<()> {
         for hit in results.hits.iter().take(limit) {
@@ -638,7 +645,13 @@ fn cmd_search(paths: DataPaths, args: SearchArgs) -> CmdResult {
             }
             // Directory part plain, file name emphasised with matches marked.
             let name_start = path.len() - info.name.len();
-            write!(out, "{}{}{:#}", palette.path, &path[..name_start], palette.path)?;
+            write!(
+                out,
+                "{}{}{:#}",
+                palette.path,
+                &path[..name_start],
+                palette.path
+            )?;
             let marks = if hit.name_match() {
                 highlight_name(&info.name, &results.name_terms, options.match_case)
             } else {
@@ -711,7 +724,10 @@ mod tests {
     fn shell_quoted_arguments_become_phrases() {
         let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(build_query(&args(&["quick", "fox"])), "quick fox");
-        assert_eq!(build_query(&args(&["quick brown", "fox"])), "\"quick brown\" fox");
+        assert_eq!(
+            build_query(&args(&["quick brown", "fox"])),
+            "\"quick brown\" fox"
+        );
         assert_eq!(build_query(&args(&["a | b"])), "a | b");
         assert_eq!(build_query(&args(&["ext:pdf report"])), "ext:pdf report");
     }
@@ -719,7 +735,14 @@ mod tests {
     #[test]
     fn marked_output() {
         let mut out = Vec::new();
-        write_marked(&mut out, "hello world", &[(6, 11)], Style::new(), Style::new()).unwrap();
+        write_marked(
+            &mut out,
+            "hello world",
+            &[(6, 11)],
+            Style::new(),
+            Style::new(),
+        )
+        .unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), "hello world");
     }
 
