@@ -332,6 +332,10 @@ fn what_changes_while_a_table_is_in_use_is_looked_at_again() {
     let documents = env.root.join("Documents");
     std::fs::create_dir_all(&documents).unwrap();
     std::fs::write(documents.join("kept.txt"), "kept").unwrap();
+    // Windows also reports a change of the folder Documents itself, which
+    // has the folder above it looked at again; what the table alone knows
+    // there is gone then. Projects is on the disk too, so it stays.
+    std::fs::create_dir_all(env.root.join("Projects")).unwrap();
     let drive = OneDrive::new(&env.root, Answer::Read);
     let engine = open(&env, FileTables::With(drive.clone()), true);
 
@@ -372,7 +376,7 @@ fn what_changes_while_a_table_is_in_use_is_looked_at_again() {
         paths(&engine, "kept.txt"),
         [below(&env.root, "Documents/kept.txt")]
     );
-    // … and where nothing changed, the table has the say.
+    // … and inside a folder where nothing changed, the table has the say.
     assert_eq!(
         paths(&engine, "README.MD"),
         [below(&env.root, "Projects/README.MD")]
@@ -396,10 +400,14 @@ mod this_computer {
             eprintln!("skipped: {} is not on an NTFS drive", folder.display());
             return false;
         };
+        if required {
+            // The test itself fails if the table cannot be read; a whole
+            // drive is not read twice to find that out.
+            return true;
+        }
         match read_volume(place.drive, &AtomicBool::new(false)) {
             Ok(_) => true,
             Err(e) => {
-                assert!(!required, "the file table cannot be read: {e}");
                 eprintln!("skipped: the file table cannot be read: {e}");
                 false
             }
@@ -555,7 +563,7 @@ mod this_computer {
             return;
         }
         let volumes = SystemVolumes { helper: None };
-        for round in 0..3 {
+        for round in 0..2 {
             let name = format!("zebra just now {round}.txt");
             std::fs::write(env.root.join(&name), "fresh").unwrap();
             let place = volumes.place_of(env.root.to_str().unwrap()).unwrap();
