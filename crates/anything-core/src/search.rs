@@ -817,6 +817,114 @@ mod tests {
     }
 
     #[test]
+    fn a_word_with_an_excluded_word() {
+        const FILES: &[(&str, u64, i64, Option<&str>)] = &[
+            ("a.txt", 28, 1, Some("renovation plan with invoice")),
+            ("b.txt", 25, 1, Some("renovation of the kitchen")),
+            ("renovation.txt", 12, 1, Some("nothing here")),
+        ];
+        let f = fixture_of(FILES);
+        let all = SearchOptions::default();
+        // Sorted names; nothing may be found by way of a similar word.
+        let found = |f: &Fixture, text: &str, options: SearchOptions| {
+            let (names, corrections) = f.corrected(text, options);
+            assert!(corrections.is_empty(), "{text}: {corrections:?}");
+            names
+        };
+
+        assert_eq!(
+            found(&f, "renovation", all),
+            ["a.txt", "b.txt", "renovation.txt"]
+        );
+        assert_eq!(found(&f, "-invoice", all), ["b.txt", "renovation.txt"]);
+        // The word anywhere — one file has it in its name, one in its text —
+        // and the excluded word nowhere.
+        for text in [
+            "renovation -invoice",
+            "renovation !invoice",
+            "-invoice renovation",
+            "renovation -invoice ext:txt",
+            "renovation -invoice file:",
+            "renovation -content:invoice",
+        ] {
+            assert_eq!(found(&f, text, all), ["b.txt", "renovation.txt"], "{text}");
+        }
+        assert_eq!(found(&f, "content:renovation -invoice", all), ["b.txt"]);
+        assert_eq!(found(&f, "name:renovation -plan", all), ["renovation.txt"]);
+        // Both halves are counted as what they are.
+        let results = f.run(&SearchRequest {
+            text: "renovation -invoice".into(),
+            ..Default::default()
+        });
+        assert_eq!((results.name_hits, results.content_hits), (1, 1));
+        assert_eq!(results.name_terms, ["renovation"]);
+        // Each side on its own, and with the other ways of matching.
+        let names_only = SearchOptions {
+            mode: SearchMode::Names,
+            ..all
+        };
+        assert_eq!(
+            found(&f, "renovation -invoice", names_only),
+            ["renovation.txt"]
+        );
+        let contents_only = SearchOptions {
+            mode: SearchMode::Contents,
+            ..all
+        };
+        assert_eq!(found(&f, "renovation -invoice", contents_only), ["b.txt"]);
+        for options in [
+            SearchOptions {
+                whole_word: true,
+                ..all
+            },
+            SearchOptions {
+                match_case: true,
+                ..all
+            },
+            SearchOptions {
+                no_fuzzy: true,
+                ..all
+            },
+        ] {
+            assert_eq!(
+                found(&f, "renovation -invoice", options),
+                ["b.txt", "renovation.txt"],
+                "{options:?}"
+            );
+        }
+        // Between quotes the same characters are a phrase, which no file has.
+        assert!(found(&f, "\"renovation -invoice\"", all).is_empty());
+
+        // One more file, which has the excluded word in its name only;
+        // a.txt has it in its text only.
+        let mut files = FILES.to_vec();
+        files.push(("invoice-scan.txt", 19, 1, Some("renovation receipts")));
+        let f = fixture_of(&files);
+        assert_eq!(found(&f, "renovation", all).len(), 4);
+        for text in [
+            "renovation -invoice",
+            "renovation !invoice",
+            "renovation -invoice ext:txt",
+        ] {
+            assert_eq!(found(&f, text, all), ["b.txt", "renovation.txt"], "{text}");
+        }
+        // In the name only.
+        assert_eq!(
+            found(&f, "renovation -scan", all),
+            ["a.txt", "b.txt", "renovation.txt"]
+        );
+        // In the text only.
+        assert_eq!(
+            found(&f, "renovation -kitchen", all),
+            ["a.txt", "invoice-scan.txt", "renovation.txt"]
+        );
+        assert_eq!(
+            found(&f, "renovation -content:invoice", all),
+            ["b.txt", "invoice-scan.txt", "renovation.txt"]
+        );
+    }
+
+    #[test]
     fn terms_spread_over_folder_name_and_text() {
         let f = fixture();
         assert_eq!(f.find("taxes income"), ["return-2023.pdf"]);

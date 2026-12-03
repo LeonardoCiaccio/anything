@@ -1,5 +1,16 @@
 # What changed
 
+## 0.2.1
+
+- **Excluded words on the command line.** A search given to `anything-cli`
+  as one quoted argument found nothing when it had an excluded word in it:
+  `anything-cli search -- "report -draft"` was taken as the phrase
+  "report draft" instead of "report" without "draft". An argument with an
+  excluded word (`-draft` or `!draft`) is now searched for as it is typed
+  in the window; arguments of plain words are a phrase as before. Searches
+  typed in the window, and words given as separate arguments, were not
+  affected.
+
 ## 0.2.0
 
 - **Always at hand.** Anything can stay in the background with an icon in

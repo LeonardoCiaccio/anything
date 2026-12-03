@@ -109,6 +109,10 @@ enum ColorArg {
 #[derive(Args)]
 struct SearchArgs {
     /// Search terms; several arguments are combined with AND
+    ///
+    /// An argument of several words — quoted in the shell — is searched for
+    /// as a phrase, unless it uses search syntax itself: quotes, a filter
+    /// such as `ext:pdf`, `|`, or an excluded word (`-draft`, `!draft`).
     #[arg(required = true)]
     query: Vec<String>,
 
@@ -630,12 +634,22 @@ fn write_marked(
     Ok(())
 }
 
+/// Does an argument of several words use search syntax of its own: quotes,
+/// a filter, alternatives, or an excluded word (`-draft`, `!draft`)?
+fn uses_search_syntax(arg: &str) -> bool {
+    arg.contains(['"', ':', '|'])
+        || arg
+            .split_whitespace()
+            // As the query parser has it: a lone `-` or `!` excludes nothing.
+            .any(|word| word.starts_with(['-', '!']) && word.chars().nth(1).is_some())
+}
+
 fn build_query(args: &[String]) -> String {
     args.iter()
         .map(|arg| {
             // An argument with spaces was quoted in the shell: treat it as a
             // phrase unless it already uses search syntax.
-            if arg.contains(char::is_whitespace) && !arg.contains(['"', ':', '|']) {
+            if arg.contains(char::is_whitespace) && !uses_search_syntax(arg) {
                 format!("\"{arg}\"")
             } else {
                 arg.clone()
@@ -928,6 +942,29 @@ mod tests {
         );
         assert_eq!(build_query(&args(&["a | b"])), "a | b");
         assert_eq!(build_query(&args(&["ext:pdf report"])), "ext:pdf report");
+        // An excluded word is search syntax as well: such an argument is a
+        // search typed as in the window, not a phrase.
+        for typed in [
+            "renovation -invoice",
+            "renovation !invoice",
+            "-invoice renovation",
+            "quick brown\t-fox",
+        ] {
+            assert_eq!(build_query(&args(&[typed])), typed);
+        }
+        assert_eq!(
+            build_query(&args(&["quick brown", "-fox"])),
+            "\"quick brown\" -fox"
+        );
+        // A hyphen or an exclamation mark anywhere else is punctuation.
+        for phrase in [
+            "well-known fact",
+            "hello world!",
+            "this - that",
+            "oh ! well",
+        ] {
+            assert_eq!(build_query(&args(&[phrase])), format!("\"{phrase}\""));
+        }
     }
 
     #[test]

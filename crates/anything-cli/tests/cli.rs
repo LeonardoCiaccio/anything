@@ -208,6 +208,61 @@ fn search_options() {
 }
 
 #[test]
+fn a_quoted_argument_with_an_excluded_word_is_no_phrase() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let sandbox = Sandbox {
+        _tmp: tmp,
+        data: root.join("data"),
+        docs: root.join("docs"),
+    };
+    std::fs::create_dir_all(&sandbox.docs).unwrap();
+    for (name, text) in [
+        ("a.txt", "renovation plan with invoice"),
+        ("b.txt", "renovation of the kitchen"),
+        ("renovation.txt", "nothing here"),
+    ] {
+        std::fs::write(sandbox.docs.join(name), text).unwrap();
+    }
+    sandbox.index();
+
+    assert_eq!(
+        sandbox.names(&["renovation"]),
+        ["a.txt", "b.txt", "renovation.txt"]
+    );
+    assert_eq!(
+        sandbox.names(&["--", "-invoice"]),
+        ["b.txt", "renovation.txt"]
+    );
+    // The whole search in one argument, as one would type it in the window,
+    // and word by word: the word anywhere, the excluded word nowhere.
+    let both: &[&[&str]] = &[
+        &["--", "renovation -invoice"],
+        &["renovation !invoice"],
+        &["--", "-invoice renovation"],
+        &["--", "renovation", "-invoice"],
+        &["renovation", "!invoice"],
+        &["--", "renovation -invoice ext:txt"],
+        &["--", "renovation -content:invoice"],
+    ];
+    for args in both {
+        assert_eq!(sandbox.names(args), ["b.txt", "renovation.txt"], "{args:?}");
+    }
+    assert_eq!(
+        sandbox.names(&["--", "content:renovation -invoice"]),
+        ["b.txt"]
+    );
+    assert_eq!(
+        sandbox.names(&["--", "name:renovation -plan"]),
+        ["renovation.txt"]
+    );
+    // Words alone are still a phrase, and so is what is typed in quotes.
+    assert_eq!(sandbox.names(&["renovation plan"]), ["a.txt"]);
+    assert!(sandbox.names(&["plan renovation"]).is_empty());
+    assert!(sandbox.names(&["--", "\"renovation -invoice\""]).is_empty());
+}
+
+#[test]
 fn misspelt_words_find_their_neighbours() {
     let sandbox = Sandbox::new();
     sandbox.index();
