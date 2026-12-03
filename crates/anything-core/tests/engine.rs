@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use anything_core::config::DataPaths;
-use anything_core::engine::{Engine, EngineOptions, WatchStatus};
+use anything_core::engine::{Engine, EngineOptions, Recognition, WatchStatus};
 use anything_core::query::{SearchMode, SearchOptions};
 use anything_core::search::{SearchRequest, SearchResults};
 use anything_core::table::ContentState;
@@ -68,6 +68,8 @@ fn options(env: &Env, live: bool) -> EngineOptions {
         read_only: false,
         worker_exe: None,
         live,
+        // Reading scans has its own tests (tests/reading.rs).
+        recognition: Recognition::Off,
     }
 }
 

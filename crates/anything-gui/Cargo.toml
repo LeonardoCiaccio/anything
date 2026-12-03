@@ -65,9 +65,12 @@ license-file = ["../../LICENSE", "0"]
 extended-description = """\
 Anything finds files the moment you start typing: by name, and by the text \
 inside PDF, Word, Excel, PowerPoint, OpenDocument, RTF, e-book, web and plain \
-text files. It keeps a compact index up to date in the background."""
+text files. Scanned documents and pictures are read with Tesseract. It keeps \
+a compact index up to date in the background."""
 depends = "$auto"
-recommends = "libgl1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, xdg-desktop-portal | zenity"
+# tesseract-ocr: text recognition for scanned documents; it brings English
+# and the orientation data along.
+recommends = "libgl1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, xdg-desktop-portal | zenity, tesseract-ocr"
 assets = [
     ["target/release/anything", "usr/bin/", "755"],
     ["target/release/anything-cli", "usr/bin/", "755"],

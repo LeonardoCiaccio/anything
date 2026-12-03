@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use anything_core::config::{normalize_root, Config};
 use anything_core::engine::{Engine, Status};
+use anything_core::ocr::{self, Recognizer};
 use anything_core::text::{format_count, format_size};
 use eframe::egui::{self, RichText, Ui};
 
@@ -104,6 +105,9 @@ pub struct SettingsDialog {
     recording: bool,
     /// Why the last key press could not be the shortcut.
     recording_hint: Option<&'static str>,
+    /// What this computer has for reading scans; looked for when the
+    /// Indexing page is first shown.
+    recognizer: Option<Option<Recognizer>>,
 }
 
 impl SettingsDialog {
@@ -121,6 +125,7 @@ impl SettingsDialog {
             starts_at_login: false,
             recording: false,
             recording_hint: None,
+            recognizer: None,
         }
     }
 
@@ -154,6 +159,13 @@ impl SettingsDialog {
             .is_some_and(|program| program.starts_at_login());
         self.recording = false;
         self.recording_hint = None;
+        self.recognizer = None;
+    }
+
+    /// Open on the settings for scanned documents.
+    pub fn open_scans(&mut self, engine: &Engine, desktop: &Desktop) {
+        self.open(engine, desktop);
+        self.page = Page::Indexing;
     }
 
     /// Put back what took effect while the dialog was open.
@@ -279,7 +291,11 @@ impl SettingsDialog {
                         }
                         Page::Indexing => {
                             ui.add_enabled_ui(!read_only, |ui| {
-                                self.options_section(ui, palette);
+                                self.options_section(ui);
+                                ui.add_space(12.0);
+                                self.scans_section(ui, status, palette);
+                                ui.add_space(12.0);
+                                self.exclusions_section(ui, palette);
                             });
                         }
                         Page::General => {
@@ -562,7 +578,7 @@ impl SettingsDialog {
         });
     }
 
-    fn options_section(&mut self, ui: &mut Ui, palette: &Palette) {
+    fn options_section(&mut self, ui: &mut Ui) {
         section_title(ui, "What to index");
         ui.checkbox(
             &mut self.draft.index_contents,
@@ -593,7 +609,10 @@ impl SettingsDialog {
         );
         ui.checkbox(&mut self.draft.watch, "Update the index as files change")
             .on_hover_text("Changes are picked up within seconds while Anything is running.");
-        ui.add_space(6.0);
+    }
+
+    fn exclusions_section(&mut self, ui: &mut Ui, palette: &Palette) {
+        section_title(ui, "What to leave out");
         ui.label("Skip files and folders matching (one pattern per line)");
         ui.add(
             egui::TextEdit::multiline(&mut self.excludes)
@@ -610,6 +629,174 @@ impl SettingsDialog {
             .size(12.0),
         );
     }
+}
+
+impl SettingsDialog {
+    /// Text recognition for scanned documents and pictures.
+    fn scans_section(&mut self, ui: &mut Ui, status: &Status, palette: &Palette) {
+        section_title(ui, "Scanned documents and pictures");
+        let contents = self.draft.index_contents;
+        ui.add_enabled_ui(contents, |ui| {
+            ui.checkbox(&mut self.draft.ocr, "Read the text in scanned documents")
+                .on_hover_text(
+                    "Pages of PDF files that are pictures of text \u{2014} scans, faxes, \
+                     photographed letters \u{2014} are read by text recognition (OCR). \
+                     That takes a few seconds for a page, so it happens in the \
+                     background, the newest documents first.",
+                );
+        });
+        let reads = contents && self.draft.ocr;
+        ui.add_enabled_ui(reads, |ui| {
+            ui.checkbox(&mut self.draft.ocr_images, "Read pictures as well")
+                .on_hover_text(
+                    "Photos of documents, screenshots and scans saved as pictures \
+                     (JPEG, PNG, TIFF, BMP, GIF, WebP). Pictures without writing \
+                     are simply found by name, as before.",
+                );
+        });
+        if !reads {
+            if status.ocr.waiting > 0 {
+                ui.label(small_note(
+                    &format!(
+                        "{} scanned documents are found by name only.",
+                        format_count(status.ocr.waiting as u64)
+                    ),
+                    palette.faint,
+                ));
+            }
+            return;
+        }
+        // Looking for the recogniser starts a program: once per opening.
+        let recognizer = self.recognizer.get_or_insert_with(Recognizer::detect);
+        let Some(recognizer) = recognizer.clone() else {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Nothing on this computer can read scans yet.")
+                    .color(palette.warning),
+            );
+            ui.label(small_note(ocr::how_to_get_one(), palette.dim));
+            ui.horizontal(|ui| {
+                if ui.button("Look again").clicked() {
+                    self.recognizer = None;
+                }
+                ui.label(small_note(
+                    "Scans are read as soon as it is there.",
+                    palette.faint,
+                ));
+            });
+            return;
+        };
+        let most = recognizer.max_languages();
+        let choices = recognizer.choices();
+        // What the configuration asks for, in this recogniser's words.
+        let mut chosen: Vec<String> = Vec::new();
+        for want in &self.draft.ocr_languages {
+            if let Some(code) = recognizer.resolve(want) {
+                if !chosen.contains(&code) && chosen.len() < most {
+                    chosen.push(code);
+                }
+            }
+        }
+        let names = |codes: &[String]| -> String {
+            codes
+                .iter()
+                .map(|code| ocr::language_name(code))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let selected = if chosen.is_empty() {
+            format!("Automatic ({})", names(&recognizer.languages(&[])))
+        } else {
+            names(&chosen)
+        };
+        let before = chosen.clone();
+        ui.horizontal(|ui| {
+            ui.label(if most == 1 { "Language" } else { "Languages" });
+            egui::ComboBox::from_id_salt("ocr-languages")
+                .selected_text(selected)
+                .width(260.0)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(chosen.is_empty(), "Automatic")
+                        .on_hover_text("The languages this computer is set up for.")
+                        .clicked()
+                    {
+                        chosen.clear();
+                    }
+                    ui.separator();
+                    for (code, name) in &choices {
+                        let mut on = chosen.contains(code);
+                        let full = !on && most > 1 && chosen.len() >= most;
+                        let response = ui.add_enabled(!full, egui::Checkbox::new(&mut on, name));
+                        if response.changed() {
+                            if !on {
+                                chosen.retain(|c| c != code);
+                            } else if most == 1 {
+                                chosen = vec![code.clone()];
+                            } else {
+                                chosen.push(code.clone());
+                            }
+                        }
+                    }
+                });
+        });
+        if chosen != before {
+            self.draft.ocr_languages = chosen;
+        }
+        if most > 1 {
+            ui.label(small_note(
+                &format!(
+                    "Up to {most} at a time: every further language makes reading slower \
+                     and no better. A change applies to what is read from then on."
+                ),
+                palette.faint,
+            ));
+        }
+        ui.horizontal(|ui| {
+            ui.label("Read at most");
+            ui.add(
+                egui::DragValue::new(&mut self.draft.ocr_max_pages)
+                    .range(0..=100_000)
+                    .custom_formatter(|n, _| {
+                        if n == 0.0 {
+                            "all".to_string()
+                        } else {
+                            format!("{n:.0}")
+                        }
+                    })
+                    .custom_parser(|text| {
+                        let text = text.trim();
+                        if text.eq_ignore_ascii_case("all") {
+                            Some(0.0)
+                        } else {
+                            text.parse().ok()
+                        }
+                    }),
+            )
+            .on_hover_text("0 reads every page, however long the document.");
+            ui.label("scanned pages of a document");
+        });
+        ui.add_space(2.0);
+        let mut line = format!("Read by {}", recognizer.name);
+        if status.ocr.waiting > 0 {
+            line.push_str(&format!(
+                "  \u{B7}  {} waiting",
+                format_count(status.ocr.waiting as u64)
+            ));
+        }
+        if status.ocr.pages_read > 0 {
+            line.push_str(&format!(
+                "  \u{B7}  {} pages read since Anything started",
+                format_count(status.ocr.pages_read)
+            ));
+        }
+        ui.label(small_note(&line, palette.dim));
+    }
+}
+
+fn small_note(text: &str, color: egui::Color32) -> RichText {
+    RichText::new(text).color(color).size(12.0)
 }
 
 fn section_title(ui: &mut Ui, title: &str) {
@@ -658,6 +845,20 @@ fn index_section(ui: &mut Ui, engine: &Engine, status: &Status, palette: &Palett
         ))
         .color(palette.dim),
     );
+    if status.ocr.waiting > 0 {
+        let what = if status.ocr.reader.is_some() {
+            "are waiting for text recognition"
+        } else {
+            "are not read yet (see Indexing)"
+        };
+        ui.label(
+            RichText::new(format!(
+                "{} scanned documents and pictures {what}",
+                format_count(status.ocr.waiting as u64)
+            ))
+            .color(palette.dim),
+        );
+    }
     ui.add(
         egui::Label::new(
             RichText::new(engine.paths().data_dir.display().to_string())

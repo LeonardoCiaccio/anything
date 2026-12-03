@@ -7,13 +7,23 @@
 //! ```text
 //!  walker threads ──listings──▶ ┌─────────────┐ ──jobs──▶ extraction threads
 //!  file watcher ────events────▶ │ coordinator │ ◀─texts── (worker processes)
-//!  UI / CLI ───────commands───▶ └─────────────┘
-//!                                 │        │
+//!  UI / CLI ───────commands───▶ └─────────────┘ ──scans─▶ reading threads
+//!                                 │        │    ◀─texts── (text recognition)
 //!                          file table   content index
 //! ```
 //!
 //! Searches run on the caller's thread against the same table (behind a
 //! read/write lock) and the content index (lock-free snapshots).
+//!
+//! ### Two lanes
+//!
+//! Text is extracted in the first lane, which is fast: thousands of files
+//! a minute. What it finds to be pictures of text — scanned pages, and
+//! picture files — goes to the second lane, text recognition, which takes
+//! seconds for a page. The second lane has few threads of its own and never
+//! holds up the first; it reads the newest documents first, remembers every
+//! page it has read (see [`crate::ocr::cache`]), and can be interrupted at
+//! any page.
 //!
 //! ### Crash consistency
 //!
@@ -41,8 +51,10 @@ use parking_lot::{Condvar, Mutex, RwLock};
 
 use crate::config::{normalize_root, path_is_within, Config, DataPaths, Excluder};
 use crate::content::{ContentError, ContentIndex, ContentPlan};
-use crate::extract::{ExtractError, ExtractOptions};
+use crate::extract::{ExtractError, ExtractOptions, Extracted};
 use crate::filetypes::ContentKind;
+use crate::ocr::cache::{Cache, Key};
+use crate::ocr::{Pages, Recognizer};
 use crate::query::Now;
 use crate::search::{self, Preview, SearchError, SearchRequest, SearchResults, Suggestion};
 use crate::table::{split_path, ContentState, EntryInfo, FileTable, Meta};
@@ -67,6 +79,18 @@ const MAX_UNCOMMITTED_BYTES: usize = 192 << 20;
 const TABLE_SAVE_INTERVAL: Duration = Duration::from_secs(30);
 const STATUS_INTERVAL: Duration = Duration::from_millis(150);
 const RECENT_ERRORS: usize = 200;
+/// Jobs prepared per refill of the reading queue.
+const READ_BATCH: usize = 256;
+/// What was read is committed at least this often while only text
+/// recognition is at work: a document every few seconds is no reason to
+/// commit every few seconds.
+const READING_COMMIT_INTERVAL: Duration = Duration::from_secs(20);
+/// How often to look for a recogniser while there is none.
+const RECOGNIZER_CHECK_INTERVAL: Duration = Duration::from_secs(120);
+/// What has been recognised is kept up to this size on disk.
+const READING_CACHE_BYTES: u64 = 2 << 30;
+/// Version of what the index holds; see `upgrade_index`.
+const INDEX_FORMAT: u32 = 2;
 
 #[derive(Debug)]
 pub enum EngineError {
@@ -108,6 +132,20 @@ pub struct EngineOptions {
     /// Follow file system changes and rescan periodically. Without it the
     /// index is only brought up to date at start-up and on request.
     pub live: bool,
+    /// What reads scans and pictures.
+    pub recognition: Recognition,
+}
+
+/// Where text recognition comes from.
+#[derive(Clone, Debug, Default)]
+pub enum Recognition {
+    /// Whatever this computer has (see [`Recognizer::detect`]).
+    #[default]
+    Detect,
+    /// Nothing: scans and pictures stay unread.
+    Off,
+    /// This recogniser.
+    With(Recognizer),
 }
 
 impl EngineOptions {
@@ -119,6 +157,7 @@ impl EngineOptions {
             read_only: false,
             worker_exe: std::env::current_exe().ok(),
             live: true,
+            recognition: Recognition::Detect,
         }
     }
 }
@@ -162,6 +201,28 @@ pub struct Status {
     pub recent_errors: Vec<(String, String)>,
     /// Size of the content index on disk.
     pub index_bytes: u64,
+    /// Text recognition.
+    pub ocr: OcrStatus,
+}
+
+/// What text recognition is doing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OcrStatus {
+    /// The configuration asks for it.
+    pub enabled: bool,
+    /// Who reads and in which languages, for people: "Tesseract 5.3.4
+    /// (English)". `None`: nothing on this computer can.
+    pub reader: Option<String>,
+    /// Scans and pictures that have yet to be read.
+    pub waiting: usize,
+    /// Reading is going on right now.
+    pub reading: bool,
+    /// The document being read: its name, the page, and how many pages of
+    /// it are to be read.
+    pub current: Option<(String, u32, u32)>,
+    /// Pages recognised since this engine was opened (remembered ones not
+    /// counted).
+    pub pages_read: u64,
 }
 
 enum Command {
@@ -324,6 +385,7 @@ impl Engine {
             if loaded && content.is_fresh() {
                 table.reset_content_states();
             }
+            upgrade_index(&paths, &mut table, loaded);
         }
         let shared = Arc::new(Shared {
             paths,
@@ -539,6 +601,36 @@ impl Drop for Engine {
     }
 }
 
+/// Bring an index written by an earlier version up to date.
+///
+/// Format 2 keeps the pages of a PDF apart and knows which of them are
+/// scans; an index from before reads its PDFs once more to find out.
+fn upgrade_index(paths: &DataPaths, table: &mut FileTable, loaded: bool) {
+    let marker = paths.data_dir.join("index-format");
+    let found: u32 = std::fs::read_to_string(&marker)
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        // An index without the note is from before there was one.
+        .unwrap_or(1);
+    if found >= INDEX_FORMAT {
+        return;
+    }
+    if loaded && found < 2 {
+        let again = table.requeue_kind(ContentKind::Pdf);
+        if again > 0 {
+            log::info!("index from an earlier version: reading {again} PDF files again");
+            // The note must not outlive a crash that the table does not.
+            if let Err(e) = table.save(&paths.table_file()) {
+                log::warn!("cannot save the file table: {e}");
+                return;
+            }
+        }
+    }
+    if let Err(e) = std::fs::write(&marker, format!("{INDEX_FORMAT}\n")) {
+        log::warn!("cannot write {}: {e}", marker.display());
+    }
+}
+
 fn publish_counts(shared: &Shared) {
     let (entries, folders, counts) = {
         let table = shared.table.read();
@@ -551,9 +643,10 @@ fn publish_counts(shared: &Shared) {
     let mut status = shared.status.lock();
     status.entries = entries;
     status.folders = folders;
-    status.content_pending = counts.0;
-    status.content_indexed = counts.1;
-    status.content_failed = counts.2;
+    status.content_pending = counts.pending;
+    status.content_indexed = counts.indexed;
+    status.content_failed = counts.failed;
+    status.ocr.waiting = counts.unread;
     status.index_bytes = shared.content.disk_usage();
 }
 
@@ -592,7 +685,28 @@ struct Job {
 
 struct JobResult {
     job: Job,
-    result: Result<String, ExtractError>,
+    outcome: Outcome,
+}
+
+/// What a pool thread made of a job.
+enum Outcome {
+    /// From the first lane: what the document says, and which of its pages
+    /// only text recognition can read.
+    Text(Result<Extracted, ExtractError>),
+    /// From the second lane: the document with its scanned pages read.
+    Read(Result<Reading, ExtractError>),
+    /// Reading was called off (its pool is being stopped). The job remains
+    /// to be done.
+    CalledOff,
+    /// The recogniser itself does not work. The job remains to be done.
+    NoReader(String),
+}
+
+struct Reading {
+    /// The document's own text with the recognised pages filled in.
+    text: String,
+    /// What went wrong on the way, if something did.
+    problem: Option<String>,
 }
 
 struct Pool {
@@ -601,12 +715,48 @@ struct Pool {
     threads: usize,
 }
 
+/// Who reads, and how: shared by the threads of a [`ReaderPool`].
+struct Reader {
+    recognizer: Recognizer,
+    languages: Vec<String>,
+    /// Names the recogniser and the languages (see [`Recognizer::id`]).
+    id: String,
+    /// At most this many pages of a document are read; 0 is no limit.
+    max_pages: u32,
+    cache: Cache,
+    /// Set when the pool is stopped: stop at the next page.
+    called_off: AtomicBool,
+    progress: Arc<Progress>,
+}
+
+/// How reading is getting on; outlives the pools.
+#[derive(Default)]
+struct Progress {
+    /// The document being read: name, page, pages to read.
+    current: Mutex<Option<(String, u32, u32)>>,
+    pages_read: AtomicU64,
+    /// Counts the changes of `current`.
+    steps: AtomicU64,
+}
+
+struct ReaderPool {
+    jobs: Sender<Job>,
+    results: Receiver<JobResult>,
+    threads: usize,
+    reader: Arc<Reader>,
+}
+
 /// A content state to apply once the commit containing the document is done.
 struct Mark {
     id: u64,
     size: u64,
     mtime: i64,
+    /// The state the entry was in when the job was done; if it is in
+    /// another by now, the mark is void.
+    from: ContentState,
     state: ContentState,
+    /// From the second lane.
+    read: bool,
 }
 
 struct Coordinator {
@@ -637,6 +787,25 @@ struct Coordinator {
     need_refill: bool,
     refill_at: Option<Instant>,
     content_broken: bool,
+
+    /// The second lane: text recognition.
+    recognition: Recognition,
+    recognizer: Option<Recognizer>,
+    recognizer_checked: Instant,
+    readers: Option<ReaderPool>,
+    reading_queue: VecDeque<Job>,
+    being_read: HashSet<u64>,
+    /// Something may have joined the documents to read.
+    need_reading_refill: bool,
+    /// The last refill left documents for the next.
+    reading_backlog: bool,
+    reading_refill_at: Option<Instant>,
+    progress: Arc<Progress>,
+    progress_seen: u64,
+    /// Who reads, for people.
+    reader_name: Option<String>,
+    /// How many of `marks` are from the second lane.
+    read_marks: usize,
 
     marks: Vec<Mark>,
     /// Ids in `marks`: extracted, waiting for the next commit. Their table
@@ -676,8 +845,10 @@ fn spawn_pool(threads: usize, worker_exe: Option<PathBuf>) -> Pool {
                 let mut extractor = Extractor::new(exe);
                 let options = ExtractOptions::default();
                 for job in job_rx {
-                    let result = extractor.extract(&job.path, job.kind, &options, job.size);
-                    if result_tx.send(JobResult { job, result }).is_err() {
+                    let outcome = Outcome::Text(
+                        extractor.extract_document(&job.path, job.kind, &options, job.size),
+                    );
+                    if result_tx.send(JobResult { job, outcome }).is_err() {
                         break;
                     }
                 }
@@ -690,6 +861,144 @@ fn spawn_pool(threads: usize, worker_exe: Option<PathBuf>) -> Pool {
         jobs: job_tx,
         results: result_rx,
         threads,
+    }
+}
+
+fn spawn_readers(threads: usize, worker_exe: Option<PathBuf>, reader: Arc<Reader>) -> ReaderPool {
+    // Hardly any buffer: what waits in it can no longer be overtaken by a
+    // newer document.
+    let (job_tx, job_rx) = bounded::<Job>(1);
+    let (result_tx, result_rx) = bounded::<JobResult>(threads * 2);
+    for i in 0..threads {
+        let job_rx = job_rx.clone();
+        let result_tx = result_tx.clone();
+        let exe = worker_exe.clone();
+        let reader = reader.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("read-{i}"))
+            // Room for drawing pages in-process.
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let mut extractor = Extractor::new(exe);
+                for job in job_rx {
+                    let outcome = if reader.called_off.load(Ordering::Relaxed) {
+                        Outcome::CalledOff
+                    } else {
+                        read_document(&reader, &mut extractor, &job)
+                    };
+                    if result_tx.send(JobResult { job, outcome }).is_err() {
+                        break;
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            log::error!("cannot start a text recognition thread: {e}");
+        }
+    }
+    ReaderPool {
+        jobs: job_tx,
+        results: result_rx,
+        threads,
+        reader,
+    }
+}
+
+/// Read the scanned pages of a document (or a picture) and put them where
+/// they belong in its text.
+fn read_document(reader: &Reader, extractor: &mut Extractor, job: &Job) -> Outcome {
+    let options = ExtractOptions::default();
+    // What the document says by itself, and what is left to read.
+    let (mut pages, mut wanted) = if job.kind == ContentKind::Image {
+        (Pages::default(), vec![0])
+    } else {
+        match extractor.extract_document(&job.path, job.kind, &options, job.size) {
+            Ok(document) => (Pages::of(&document.text), document.scanned_pages),
+            Err(e) => return Outcome::Read(Err(e)),
+        }
+    };
+    let limit = match reader.max_pages {
+        0 => usize::MAX,
+        limit => limit as usize,
+    };
+    let key = match Key::for_file(&job.path, &reader.id) {
+        Ok(key) => key,
+        Err(e) => return Outcome::Read(Err(e.into())),
+    };
+    let known = reader.cache.load(&key);
+    if let (ContentKind::Image, Some(count)) = (job.kind, known.count) {
+        // A fax or a scan of several sheets in one file, met before.
+        wanted = (0..count.max(1)).collect();
+    }
+    let mut problem = None;
+    let (mut read, mut failed) = (0usize, 0usize);
+    let mut next = 0;
+    while next < wanted.len().min(limit) {
+        if reader.called_off.load(Ordering::Relaxed) {
+            return Outcome::CalledOff;
+        }
+        let page = wanted[next];
+        *reader.progress.current.lock() = Some((
+            job.name.clone(),
+            next as u32 + 1,
+            wanted.len().min(limit) as u32,
+        ));
+        reader.progress.steps.fetch_add(1, Ordering::Relaxed);
+        let words = match known.pages.get(&page) {
+            Some(words) => Some(words.clone()),
+            None => {
+                match extractor.recognize(&job.path, page, &reader.recognizer, &reader.languages) {
+                    Ok(result) => {
+                        if job.kind == ContentKind::Image && next == 0 && result.pages > 1 {
+                            // A fax or a scan of several sheets in one file.
+                            wanted = (0..result.pages).collect();
+                        }
+                        if let Err(e) =
+                            reader
+                                .cache
+                                .add_page(&key, page, result.pages, &result.text)
+                        {
+                            log::debug!("cannot remember what was read: {e}");
+                        }
+                        reader.progress.pages_read.fetch_add(1, Ordering::Relaxed);
+                        Some(result.text)
+                    }
+                    Err(ExtractError::Unavailable(message)) => return Outcome::NoReader(message),
+                    // The file is gone, or cannot be opened.
+                    Err(ExtractError::Io(e)) => return Outcome::Read(Err(ExtractError::Io(e))),
+                    Err(e) => {
+                        failed += 1;
+                        problem = Some(format!("page {}: {e}", page + 1));
+                        None
+                    }
+                }
+            }
+        };
+        if let Some(words) = words {
+            read += 1;
+            pages.fill(page, &words.text());
+        }
+        next += 1;
+    }
+    let text = pages.into_text(options.max_text_bytes);
+    if read == 0 && failed > 0 && text.trim().is_empty() {
+        return Outcome::Read(Err(ExtractError::Parse(problem.unwrap_or_default())));
+    }
+    if problem.is_none() && wanted.len() > limit {
+        problem = Some(format!(
+            "only the first {limit} of {} scanned pages were read (the limit is in the settings)",
+            wanted.len()
+        ));
+    }
+    Outcome::Read(Ok(Reading { text, problem }))
+}
+
+/// The state in which an entry of this kind waits for text recognition.
+fn awaiting_state(kind: ContentKind) -> ContentState {
+    if kind == ContentKind::Image {
+        // Pictures have no text of their own to extract first.
+        ContentState::Pending
+    } else {
+        ContentState::Scanned
     }
 }
 
@@ -739,6 +1048,19 @@ impl Coordinator {
             need_refill: true,
             refill_at: None,
             content_broken: false,
+            recognition: options.recognition.clone(),
+            recognizer: None,
+            recognizer_checked: now,
+            readers: None,
+            reading_queue: VecDeque::new(),
+            being_read: HashSet::new(),
+            need_reading_refill: true,
+            reading_backlog: false,
+            reading_refill_at: None,
+            progress: Arc::new(Progress::default()),
+            progress_seen: 0,
+            reader_name: None,
+            read_marks: 0,
             marks: Vec::new(),
             awaiting_commit: HashSet::new(),
             files_read: 0,
@@ -774,8 +1096,13 @@ impl Coordinator {
             let never_result = never();
             let listings = self.scan.as_ref().map(|s| s.listings.clone());
             let results = self.pool.as_ref().map(|p| p.results.clone());
-            let wait = if self.is_busy() {
+            let never_read = never();
+            let readings = self.readers.as_ref().map(|p| p.results.clone());
+            let wait = if self.is_indexing() {
                 Duration::from_millis(50)
+            } else if self.is_reading() {
+                // Results wake the loop by themselves.
+                Duration::from_millis(250)
             } else {
                 Duration::from_millis(1000)
             };
@@ -797,6 +1124,12 @@ impl Coordinator {
                         self.handle_results(result);
                     }
                 },
+                recv(readings.as_ref().unwrap_or(&never_read)) -> result => {
+                    if let Ok(result) = result {
+                        self.handle_result(result);
+                        self.status_dirty = true;
+                    }
+                },
                 default(wait) => {}
             }
             self.housekeeping();
@@ -804,15 +1137,32 @@ impl Coordinator {
         self.shutdown();
     }
 
-    fn is_busy(&self) -> bool {
+    /// Scanning, or the first lane at work: everything but text
+    /// recognition, which can go on for hours.
+    fn is_indexing(&self) -> bool {
         self.scan.is_some()
             || !self.scan_queue.is_empty()
             || !self.dirty.is_empty()
             || !self.queue.is_empty()
             || !self.in_flight.is_empty()
             || (self.need_refill && !self.content_broken && self.config.index_contents)
-            || !self.marks.is_empty()
+            || self.marks.len() > self.read_marks
             || self.deletes_pending
+    }
+
+    /// Text recognition at work.
+    fn is_reading(&self) -> bool {
+        self.reading_ahead() || self.read_marks > 0
+    }
+
+    /// There are, or may be, documents left for text recognition.
+    fn reading_ahead(&self) -> bool {
+        self.readers.is_some()
+            && !self.content_broken
+            && (self.need_reading_refill
+                || self.reading_backlog
+                || !self.reading_queue.is_empty()
+                || !self.being_read.is_empty())
     }
 
     // -- start-up -------------------------------------------------------------
@@ -823,6 +1173,20 @@ impl Coordinator {
         }
         self.reconcile_content();
         self.apply_config();
+        // What was read long ago of files that no longer exist is thrown
+        // out once the cache has grown large.
+        let cache = Cache::new(self.shared.paths.reading_cache_dir());
+        let tidy = std::thread::Builder::new()
+            .name("tidy".into())
+            .spawn(move || {
+                let removed = cache.prune(READING_CACHE_BYTES);
+                if removed > 0 {
+                    log::info!("text recognition cache: {removed} old entries removed");
+                }
+            });
+        if let Err(e) = tidy {
+            log::debug!("cannot start the tidying thread: {e}");
+        }
     }
 
     /// Drop documents without a matching entry and re-queue entries whose
@@ -867,8 +1231,14 @@ impl Coordinator {
         self.delete_docs(orphans);
         if requeued > 0 {
             self.table_dirty = true;
-            self.need_refill = true;
+            self.work_arrived();
         }
+    }
+
+    /// Entries may have joined those waiting for either lane.
+    fn work_arrived(&mut self) {
+        self.need_refill = true;
+        self.need_reading_refill = true;
     }
 
     // -- configuration --------------------------------------------------------
@@ -893,6 +1263,7 @@ impl Coordinator {
             || old.index_hidden != new.index_hidden
             || old.index_contents != new.index_contents
             || old.index_unknown_as_text != new.index_unknown_as_text
+            || old.reads_pictures() != new.reads_pictures()
             || old.max_file_size_mb != new.max_file_size_mb;
         let roots_removed = old.roots.iter().any(|r| !new.roots.contains(r));
 
@@ -972,6 +1343,7 @@ impl Coordinator {
             self.pool = Some(spawn_pool(threads, self.worker_exe.clone()));
             self.need_refill = true;
         }
+        self.setup_recognition();
         self.shared.changed();
         self.status_dirty = true;
     }
@@ -982,6 +1354,105 @@ impl Coordinator {
         self.pool = None;
         self.queue.clear();
         self.in_flight.clear();
+    }
+
+    /// Find the recogniser and start, restart or stop the reading threads
+    /// as the configuration wants them.
+    fn setup_recognition(&mut self) {
+        self.recognizer_checked = Instant::now();
+        if !(self.config.index_contents && self.config.ocr) {
+            self.recognizer = None;
+            self.reader_name = None;
+            self.stop_readers();
+            return;
+        }
+        // Looked for anew each time: it may have been installed, or given
+        // another language, since.
+        let found = match &self.recognition {
+            Recognition::Detect => Recognizer::detect(),
+            Recognition::Off => None,
+            Recognition::With(recognizer) => Some(recognizer.clone()),
+        };
+        if found != self.recognizer {
+            match &found {
+                Some(recognizer) => log::info!(
+                    "text recognition: {} ({})",
+                    recognizer.name,
+                    recognizer.available.join(", ")
+                ),
+                None => log::info!("text recognition: nothing on this computer can do it"),
+            }
+            self.recognizer = found;
+        }
+        let Some(recognizer) = self.recognizer.clone() else {
+            self.reader_name = None;
+            self.stop_readers();
+            return;
+        };
+        let languages = recognizer.languages(&self.config.ocr_languages);
+        let id = recognizer.id(&languages);
+        self.reader_name = Some(recognizer.describe(&languages));
+        let threads = self.config.effective_ocr_threads();
+        let max_pages = self.config.ocr_max_pages;
+        let unchanged = self.readers.as_ref().is_some_and(|pool| {
+            pool.threads == threads && pool.reader.id == id && pool.reader.max_pages == max_pages
+        });
+        if unchanged {
+            return;
+        }
+        self.stop_readers();
+        let reader = Arc::new(Reader {
+            recognizer,
+            languages,
+            id,
+            max_pages,
+            cache: Cache::new(self.shared.paths.reading_cache_dir()),
+            called_off: AtomicBool::new(false),
+            progress: self.progress.clone(),
+        });
+        self.readers = Some(spawn_readers(threads, self.worker_exe.clone(), reader));
+        self.need_reading_refill = true;
+    }
+
+    fn stop_readers(&mut self) {
+        if let Some(pool) = self.readers.take() {
+            // A long document is given up at its next page; what was read
+            // of it is remembered.
+            pool.reader.called_off.store(true, Ordering::Relaxed);
+        }
+        self.reading_queue.clear();
+        self.being_read.clear();
+        *self.progress.current.lock() = None;
+    }
+
+    /// The recogniser stopped working under our hands.
+    fn recognizer_lost(&mut self, message: &str) {
+        if self.readers.is_some() {
+            log::warn!("text recognition stopped working: {message}");
+        }
+        self.recognizer = None;
+        self.reader_name = None;
+        self.stop_readers();
+        self.recognizer_checked = Instant::now();
+        self.status_dirty = true;
+    }
+
+    /// Without a recogniser, look for one now and then: it may have been
+    /// installed in the meantime.
+    fn look_for_recognizer(&mut self) {
+        if self.recognizer.is_some()
+            || !(self.config.index_contents && self.config.ocr)
+            || matches!(self.recognition, Recognition::Off)
+            || self.recognizer_checked.elapsed() < RECOGNIZER_CHECK_INTERVAL
+        {
+            return;
+        }
+        if self.shared.status.lock().ocr.waiting == 0 {
+            self.recognizer_checked = Instant::now();
+            return;
+        }
+        self.setup_recognition();
+        self.status_dirty = true;
     }
 
     fn queue_scan(&mut self, task: ScanTask) {
@@ -1141,6 +1612,7 @@ impl Coordinator {
         }
         scan.entries += count as u64;
         self.need_refill |= any_pending;
+        self.need_reading_refill |= any_pending;
         self.table_dirty = true;
         self.status_dirty = true;
         self.shared.changed();
@@ -1166,7 +1638,7 @@ impl Coordinator {
         self.delete_docs(removed_docs);
         self.last_full_scan = Instant::now();
         self.table_dirty = true;
-        self.need_refill = true;
+        self.work_arrived();
         self.status_dirty = true;
         self.shared.changed();
         if self.scan_queue.is_empty() {
@@ -1267,7 +1739,7 @@ impl Coordinator {
             self.dirty.extend(requeue);
             self.dirty_since = Some(Instant::now());
         }
-        self.need_refill = true;
+        self.work_arrived();
         self.table_dirty = true;
         self.status_dirty = true;
         self.shared.changed();
@@ -1361,6 +1833,81 @@ impl Coordinator {
         }
     }
 
+    /// Line up the scans and pictures to read, newest first.
+    fn refill_reading(&mut self) {
+        if self.readers.is_none() || self.content_broken {
+            return;
+        }
+        // New arrivals go to the front, so the line is drawn up anew when
+        // there may be some, and otherwise when it has been worked off.
+        let wanted =
+            self.need_reading_refill || (self.reading_backlog && self.reading_queue.is_empty());
+        if !wanted || self.reading_refill_at.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
+        self.need_reading_refill = false;
+        self.reading_backlog = false;
+        // Going through the table is not free.
+        self.reading_refill_at = Some(Instant::now() + Duration::from_millis(500));
+        self.reading_queue.clear();
+        let now_ns = system_time_ns(SystemTime::now());
+        let table = self.shared.table.read();
+        let mut candidates: Vec<(i64, u32)> = Vec::new();
+        for idx in table.awaiting_recognition() {
+            let id = table.id(idx);
+            if self.being_read.contains(&id) || self.awaiting_commit.contains(&id) {
+                continue;
+            }
+            let mtime = table.mtime(idx);
+            if (0..SETTLE_NS).contains(&(now_ns - mtime)) {
+                // Probably still being written.
+                self.need_reading_refill = true;
+                continue;
+            }
+            candidates.push((mtime, idx));
+        }
+        let newest_first = |c: &(i64, u32)| (std::cmp::Reverse(c.0), c.1);
+        if candidates.len() > READ_BATCH {
+            candidates.select_nth_unstable_by_key(READ_BATCH, newest_first);
+            candidates.truncate(READ_BATCH);
+            self.reading_backlog = true;
+        }
+        candidates.sort_unstable_by_key(newest_first);
+        for (_, idx) in candidates {
+            let Some(kind) = table.kind(idx) else {
+                continue;
+            };
+            self.reading_queue.push_back(Job {
+                id: table.id(idx),
+                path: PathBuf::from(table.path(idx)),
+                name: table.name(idx).to_string(),
+                dir: table.dir_path(idx).to_string(),
+                kind,
+                size: table.size(idx),
+                mtime: table.mtime(idx),
+            });
+        }
+    }
+
+    fn feed_readers(&mut self) {
+        let Some(pool) = &self.readers else {
+            return;
+        };
+        while let Some(job) = self.reading_queue.pop_front() {
+            let id = job.id;
+            match pool.jobs.try_send(job) {
+                Ok(()) => {
+                    self.being_read.insert(id);
+                }
+                Err(TrySendError::Full(job)) => {
+                    self.reading_queue.push_front(job);
+                    break;
+                }
+                Err(TrySendError::Disconnected(_)) => break,
+            }
+        }
+    }
+
     fn handle_results(&mut self, first: JobResult) {
         let mut next = Some(first);
         let mut handled = 0;
@@ -1374,77 +1921,179 @@ impl Coordinator {
         self.status_dirty = true;
     }
 
-    fn handle_result(&mut self, JobResult { job, result }: JobResult) {
+    fn handle_result(&mut self, JobResult { job, outcome }: JobResult) {
+        match outcome {
+            Outcome::Text(result) => self.text_result(job, result),
+            Outcome::Read(result) => self.reading_result(job, result),
+            Outcome::CalledOff => {
+                if self.being_read.remove(&job.id) {
+                    self.need_reading_refill = true;
+                }
+            }
+            Outcome::NoReader(message) => {
+                // Results of a pool that was stopped are of no interest.
+                if self.being_read.contains(&job.id) {
+                    self.note_problem(&job, &message);
+                    self.recognizer_lost(&message);
+                }
+            }
+        }
+    }
+
+    /// Is the entry still as it was when the job was made?
+    fn is_current(&self, job: &Job, state: ContentState) -> bool {
+        let table = self.shared.table.read();
+        table.index_of_id(job.id).is_some_and(|idx| {
+            table.mtime(idx) == job.mtime
+                && table.size(idx) == job.size
+                && table.content_state(idx) == state
+        })
+    }
+
+    fn note_problem(&mut self, job: &Job, message: &str) {
+        log::debug!("{}: {message}", job.path.display());
+        if self.recent_errors.len() >= RECENT_ERRORS {
+            self.recent_errors.pop_front();
+        }
+        self.recent_errors
+            .push_back((job.path.to_string_lossy().into_owned(), message.to_string()));
+    }
+
+    /// Put a document into the content index. `false`: the index is broken.
+    fn add_document(&mut self, job: &Job, text: &str) -> bool {
+        match self.shared.content.add(job.id, &job.name, &job.dir, text) {
+            Ok(()) => {
+                self.uncommitted_bytes += text.len();
+                true
+            }
+            Err(e) => {
+                log::error!("cannot write to the content index: {e}");
+                self.content_broken = true;
+                false
+            }
+        }
+    }
+
+    fn mark(&mut self, job: &Job, from: ContentState, state: ContentState, read: bool) {
+        self.awaiting_commit.insert(job.id);
+        self.read_marks += usize::from(read);
+        self.marks.push(Mark {
+            id: job.id,
+            size: job.size,
+            mtime: job.mtime,
+            from,
+            state,
+            read,
+        });
+    }
+
+    /// The first lane read a file.
+    fn text_result(&mut self, job: Job, result: Result<Extracted, ExtractError>) {
         if !self.in_flight.remove(&job.id) {
             // Belongs to a pool that was shut down.
             return;
         }
         self.files_read += 1;
-        let current = {
-            let table = self.shared.table.read();
-            table.index_of_id(job.id).is_some_and(|idx| {
-                table.mtime(idx) == job.mtime
-                    && table.size(idx) == job.size
-                    && table.content_state(idx) == ContentState::Pending
-            })
-        };
-        if !current {
+        if !self.is_current(&job, ContentState::Pending) {
             // The file changed or vanished while it was being read.
             self.need_refill = true;
             return;
         }
         let state = match result {
-            Ok(text) if !text.trim().is_empty() => {
-                match self.shared.content.add(job.id, &job.name, &job.dir, &text) {
-                    Ok(()) => {
-                        self.uncommitted_bytes += text.len();
-                        ContentState::Indexed
-                    }
-                    Err(e) => {
-                        log::error!("cannot write to the content index: {e}");
-                        self.content_broken = true;
+            Ok(document) => {
+                let has_text = !document.text.trim().is_empty();
+                if has_text {
+                    if !self.add_document(&job, &document.text) {
                         return;
                     }
+                } else {
+                    // Remove a previous version of the document, if any.
+                    let _ = self.shared.content.delete(job.id);
+                    self.deletes_pending = true;
+                }
+                if !document.scanned_pages.is_empty() {
+                    // What it has as text can be found from now on; the
+                    // rest is up to the second lane.
+                    ContentState::Scanned
+                } else if has_text {
+                    ContentState::Indexed
+                } else {
+                    ContentState::Failed
                 }
             }
-            other => {
-                if let Err(e) = &other {
-                    // "Not text" is an expected outcome of probing unknown
-                    // file types, not a problem worth reporting.
-                    if !matches!(e, ExtractError::Binary) {
-                        log::debug!("no text from {}: {e}", job.path.display());
-                        if self.recent_errors.len() >= RECENT_ERRORS {
-                            self.recent_errors.pop_front();
-                        }
-                        self.recent_errors
-                            .push_back((job.path.to_string_lossy().into_owned(), e.to_string()));
-                    }
+            Err(e) => {
+                // "Not text" is an expected outcome of probing unknown
+                // file types, not a problem worth reporting.
+                if !matches!(e, ExtractError::Binary) {
+                    self.note_problem(&job, &e.to_string());
                 }
-                // Remove a previous version of the document, if any.
                 let _ = self.shared.content.delete(job.id);
                 self.deletes_pending = true;
                 ContentState::Failed
             }
         };
+        self.mark(&job, ContentState::Pending, state, false);
         self.current_file = Some(job.name);
-        self.awaiting_commit.insert(job.id);
-        self.marks.push(Mark {
-            id: job.id,
-            size: job.size,
-            mtime: job.mtime,
-            state,
-        });
+    }
+
+    /// The second lane read a scan or a picture.
+    fn reading_result(&mut self, job: Job, result: Result<Reading, ExtractError>) {
+        if !self.being_read.remove(&job.id) {
+            // Belongs to a pool that was stopped.
+            return;
+        }
+        let from = awaiting_state(job.kind);
+        if !self.is_current(&job, from) {
+            // Changed or gone in the meantime. A changed document goes
+            // through the first lane again, a changed picture comes here.
+            self.need_reading_refill = true;
+            return;
+        }
+        let state = match result {
+            Ok(reading) => {
+                if let Some(problem) = &reading.problem {
+                    self.note_problem(&job, problem);
+                }
+                if reading.text.trim().is_empty() {
+                    // Nothing to read on it: a photograph, an empty page.
+                    let _ = self.shared.content.delete(job.id);
+                    ContentState::Failed
+                } else if self.add_document(&job, &reading.text) {
+                    ContentState::Indexed
+                } else {
+                    return;
+                }
+            }
+            Err(e) => {
+                self.note_problem(&job, &e.to_string());
+                let _ = self.shared.content.delete(job.id);
+                ContentState::Failed
+            }
+        };
+        self.mark(&job, from, state, true);
     }
 
     fn maybe_commit(&mut self) {
         if self.marks.is_empty() && !self.deletes_pending {
             return;
         }
-        let drained = self.queue.is_empty() && self.in_flight.is_empty() && !self.need_refill;
-        let due = self.last_commit.elapsed() >= self.commit_interval
-            || self.marks.len() >= MAX_UNCOMMITTED_DOCS
+        let drained = self.queue.is_empty()
+            && self.in_flight.is_empty()
+            && !self.need_refill
+            && self.scan.is_none()
+            && self.scan_queue.is_empty();
+        let only_read = !self.deletes_pending && self.marks.len() == self.read_marks;
+        let since = self.last_commit.elapsed();
+        let due = self.marks.len() >= MAX_UNCOMMITTED_DOCS
             || self.uncommitted_bytes >= MAX_UNCOMMITTED_BYTES
-            || (drained && self.scan.is_none() && self.scan_queue.is_empty());
+            || if only_read {
+                // Text recognition delivers a document every few seconds:
+                // no reason to commit as often.
+                since >= READING_COMMIT_INTERVAL.max(self.commit_interval)
+                    || (drained && !self.reading_ahead())
+            } else {
+                since >= self.commit_interval || drained
+            };
         if due {
             self.commit();
         }
@@ -1466,18 +2115,28 @@ impl Coordinator {
         let committed_docs = self.marks.len();
         // Rule 2: only now are the documents safe.
         self.awaiting_commit.clear();
+        self.read_marks = 0;
+        // Documents that were written for entries which are no longer read
+        // (the rules changed while the file was being read).
+        let mut stale = Vec::new();
         if !self.marks.is_empty() {
             let mut table = self.shared.table.write();
             for mark in self.marks.drain(..) {
                 if let Some(idx) = table.index_of_id(mark.id) {
-                    if table.content_state(idx) != ContentState::Pending {
+                    if table.content_state(idx) != mark.from {
+                        if table.kind(idx).is_none() {
+                            stale.push(mark.id);
+                        }
                         continue;
                     }
                     if table.mtime(idx) == mark.mtime && table.size(idx) == mark.size {
                         table.set_content_state(idx, mark.state);
+                        // Now that its text is safe, the scan can be read.
+                        self.need_reading_refill |= mark.state == ContentState::Scanned;
                     } else {
                         // Changed after it was read: read it again.
                         self.need_refill = true;
+                        self.need_reading_refill = true;
                     }
                 }
             }
@@ -1492,6 +2151,8 @@ impl Coordinator {
         self.deletes_pending = false;
         self.uncommitted_bytes = 0;
         self.last_commit = Instant::now();
+        // Removed with the next commit.
+        self.delete_docs(stale);
         // Commit less often when commits are expensive.
         self.commit_interval =
             (started.elapsed() * 10).clamp(Duration::from_secs(2), Duration::from_secs(30));
@@ -1538,9 +2199,18 @@ impl Coordinator {
         self.process_dirty();
         self.refill_queue();
         self.feed_pool();
+        self.look_for_recognizer();
+        self.refill_reading();
+        self.feed_readers();
         self.maybe_commit();
 
-        let busy = self.is_busy();
+        let indexing = self.is_indexing();
+        let busy = indexing || self.is_reading();
+        let steps = self.progress.steps.load(Ordering::Relaxed);
+        if steps != self.progress_seen {
+            self.progress_seen = steps;
+            self.status_dirty = true;
+        }
         if self.table_dirty {
             let interval = if self.scan.is_some() {
                 TABLE_SAVE_INTERVAL * 4
@@ -1551,7 +2221,9 @@ impl Coordinator {
                 self.save_table();
             }
         }
-        if !busy {
+        // Text recognition can go on for hours; the upkeep does not wait
+        // for it.
+        if !indexing {
             if self.live && self.last_full_scan.elapsed() >= self.rescan_interval() {
                 self.last_full_scan = Instant::now();
                 for root in self.config.roots.clone() {
@@ -1593,18 +2265,41 @@ impl Coordinator {
                 table.content_counts(),
             )
         };
-        let read_ok = self
-            .marks
-            .iter()
-            .filter(|m| m.state == ContentState::Indexed)
-            .count();
-        let waiting = self.marks.len().min(counts.0);
-        let read_ok = read_ok.min(waiting);
+        // Files already read but not yet committed count as done, so that
+        // progress advances smoothly between commits.
+        let (mut text_done, mut text_ok, mut text_scanned) = (0usize, 0usize, 0usize);
+        let (mut read_done, mut read_ok, mut read_failed) = (0usize, 0usize, 0usize);
+        for mark in &self.marks {
+            match (mark.read, mark.state) {
+                (false, state) => {
+                    text_done += 1;
+                    text_ok += usize::from(state == ContentState::Indexed);
+                    text_scanned += usize::from(state == ContentState::Scanned);
+                }
+                (true, state) => {
+                    read_done += 1;
+                    read_ok += usize::from(state == ContentState::Indexed);
+                    // Pictures without words are not failures.
+                    read_failed += usize::from(
+                        state == ContentState::Failed && mark.from == ContentState::Scanned,
+                    );
+                }
+            }
+        }
+        // The table may have moved on since the marks were made.
+        let text_done = text_done.min(counts.pending);
+        let text_ok = text_ok.min(text_done);
+        let text_scanned = text_scanned.min(text_done - text_ok);
+        let read_done = read_done.min(counts.unread + text_scanned);
+        let read_ok = read_ok.min(read_done);
+        let read_failed = read_failed.min(read_done - read_ok);
         let watch = match &self.watcher {
             None => WatchStatus::Off,
             Some(w) if w.lock().is_saturated() => WatchStatus::Limited,
             Some(_) => WatchStatus::Active,
         };
+        let reading = self.is_reading();
+        let indexing = self.is_indexing();
         let status = Status {
             read_only: false,
             busy,
@@ -1612,12 +2307,10 @@ impl Coordinator {
             scanned_entries: self.scan.as_ref().map_or(0, |s| s.entries),
             entries,
             folders,
-            // Files already read but not yet committed count as done, so
-            // that progress advances smoothly between commits.
-            content_pending: counts.0 - waiting,
-            content_indexed: counts.1 + read_ok,
-            content_failed: counts.2 + (waiting - read_ok),
-            current_file: if busy {
+            content_pending: counts.pending - text_done,
+            content_indexed: counts.indexed + text_ok + read_ok,
+            content_failed: counts.failed + (text_done - text_ok - text_scanned) + read_failed,
+            current_file: if indexing {
                 self.current_file.clone()
             } else {
                 None
@@ -1626,10 +2319,24 @@ impl Coordinator {
             watch,
             missing_roots: self.missing_roots.clone(),
             recent_errors: self.recent_errors.iter().cloned().collect(),
-            index_bytes: if busy {
+            // Not looked up while files pour in; text recognition leaves
+            // time for it.
+            index_bytes: if indexing {
                 self.shared.status.lock().index_bytes
             } else {
                 self.shared.content.disk_usage()
+            },
+            ocr: OcrStatus {
+                enabled: self.config.index_contents && self.config.ocr,
+                reader: self.reader_name.clone(),
+                waiting: counts.unread + text_scanned - read_done,
+                reading,
+                current: if reading {
+                    self.progress.current.lock().clone()
+                } else {
+                    None
+                },
+                pages_read: self.progress.pages_read.load(Ordering::Relaxed),
             },
         };
         *self.shared.status.lock() = status;
@@ -1643,6 +2350,7 @@ impl Coordinator {
         }
         self.watcher = None;
         self.pool = None;
+        self.stop_readers();
         if !self.marks.is_empty() || self.deletes_pending {
             self.commit();
         }

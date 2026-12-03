@@ -10,6 +10,11 @@
 //!
 //! Plain-text formats are read in-process — there is nothing to isolate and
 //! the round-trip would only cost time.
+//!
+//! The worker also does the text recognition (see [`crate::ocr`]): drawing
+//! a page of an arbitrary PDF and decoding an arbitrary picture are no
+//! safer than parsing one, and a page that takes forever is cut short the
+//! same way.
 
 use std::ffi::OsString;
 use std::io::{self, BufReader, BufWriter, Read, Write};
@@ -19,8 +24,9 @@ use std::time::Duration;
 
 use crossbeam_channel::{bounded, Receiver, RecvTimeoutError};
 
-use crate::extract::{extract, ExtractError, ExtractOptions};
+use crate::extract::{extract_document, panic_message, ExtractError, ExtractOptions, Extracted};
 use crate::filetypes::ContentKind;
+use crate::ocr::{picture, PageText, RecognizedPage, Recognizer};
 
 /// First command-line argument that turns the executable into a worker.
 pub const WORKER_ARG: &str = "--anything-worker";
@@ -33,8 +39,19 @@ const RESPONSE_MAGIC: [u8; 4] = [0xA7, b'A', b'N', b'Y'];
 /// memory fragmentation and leaks in parser libraries.
 const RECYCLE_AFTER: usize = 400;
 
-/// Upper bound for a request (kind + limit + path).
+/// Upper bound for a request.
 const MAX_REQUEST: usize = 1 << 20;
+
+/// Operation code for recognising a page; smaller codes are the
+/// [`ContentKind`] of a document to extract.
+const OP_RECOGNIZE: u8 = 0x80;
+
+/// Fixed part of a request: operation, a number, length of the extra data.
+const REQUEST_HEAD: usize = 1 + 8 + 4;
+
+/// Time allowed for recognising one page. A dense page takes a few seconds;
+/// a slow computer reading three languages takes a few more.
+const PAGE_TIMEOUT: Duration = Duration::from_secs(180);
 
 // ---------------------------------------------------------------------------
 // Worker side
@@ -108,7 +125,7 @@ fn read_exact_or_eof(input: &mut impl Read, buf: &mut [u8]) -> io::Result<bool> 
     Ok(true)
 }
 
-/// Serve extraction requests from `input` until end of file.
+/// Serve requests from `input` until end of file.
 fn serve(input: &mut impl Read, output: &mut impl Write) -> io::Result<()> {
     loop {
         let mut len = [0u8; 4];
@@ -116,23 +133,41 @@ fn serve(input: &mut impl Read, output: &mut impl Write) -> io::Result<()> {
             return Ok(());
         }
         let len = u32::from_le_bytes(len) as usize;
-        if !(9..=MAX_REQUEST).contains(&len) {
+        if !(REQUEST_HEAD..=MAX_REQUEST).contains(&len) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut request = vec![0u8; len];
         input.read_exact(&mut request)?;
-        let kind = ContentKind::from_u8(request[0]);
-        let max_text_bytes = u64::from_le_bytes(request[1..9].try_into().unwrap()) as usize;
+        let op = request[0];
+        let number = u64::from_le_bytes(request[1..9].try_into().unwrap());
+        let extra_len = u32::from_le_bytes(request[9..13].try_into().unwrap()) as usize;
+        if extra_len > len - REQUEST_HEAD {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let (extra, path) = request[REQUEST_HEAD..].split_at(extra_len);
         // SAFETY: the bytes were produced by `OsStr::as_encoded_bytes` in the
         // parent process, which runs the same executable.
-        let path = unsafe { OsString::from_encoded_bytes_unchecked(request[9..].to_vec()) };
+        let path = unsafe { OsString::from_encoded_bytes_unchecked(path.to_vec()) };
+        let path = Path::new(&path);
 
-        let result = match kind {
-            Some(kind) => extract(Path::new(&path), kind, &ExtractOptions { max_text_bytes }),
-            None => Err(ExtractError::Parse("unknown content kind".into())),
+        let result = if op == OP_RECOGNIZE {
+            recognize_request(path, number as u32, extra).map(|page| encode_page(&page))
+        } else {
+            // A document kept open for its pages is in the way now.
+            picture::forget_pdf();
+            match ContentKind::from_u8(op) {
+                Some(kind) => {
+                    let options = ExtractOptions {
+                        max_text_bytes: number as usize,
+                    };
+                    extract_document(path, kind, &options)
+                        .map(|document| encode_document(&document))
+                }
+                None => Err(ExtractError::Parse("unknown content kind".into())),
+            }
         };
-        let (code, body) = match &result {
-            Ok(text) => (0u8, text.as_bytes().to_vec()),
+        let (code, body) = match result {
+            Ok(body) => (0u8, body),
             Err(e) => (e.code(), e.to_string().into_bytes()),
         };
         output.write_all(&RESPONSE_MAGIC)?;
@@ -143,17 +178,101 @@ fn serve(input: &mut impl Read, output: &mut impl Write) -> io::Result<()> {
     }
 }
 
+/// What a recognition request carries besides the page number: who reads,
+/// and in which languages.
+fn encode_reader(recognizer: &Recognizer, languages: &[String]) -> Vec<u8> {
+    format!("{}\n{}", recognizer.to_spec(), languages.join(",")).into_bytes()
+}
+
+fn decode_reader(extra: &[u8]) -> Option<(Recognizer, Vec<String>)> {
+    let text = std::str::from_utf8(extra).ok()?;
+    let (spec, languages) = text.split_once('\n')?;
+    let languages = languages
+        .split(',')
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect();
+    Some((Recognizer::from_spec(spec)?, languages))
+}
+
+fn recognize_request(path: &Path, page: u32, extra: &[u8]) -> Result<RecognizedPage, ExtractError> {
+    let (recognizer, languages) =
+        decode_reader(extra).ok_or_else(|| ExtractError::Parse("unknown recogniser".into()))?;
+    recognize_guarded(&recognizer, path, page, &languages)
+}
+
+/// Recognise a page in this process; a panic in a decoder or the renderer
+/// becomes an error.
+fn recognize_guarded(
+    recognizer: &Recognizer,
+    path: &Path,
+    page: u32,
+    languages: &[String],
+) -> Result<RecognizedPage, ExtractError> {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        recognizer.recognize_file(path, page, languages)
+    }));
+    result.unwrap_or_else(|payload| {
+        // Whatever was open may be in no state to be used again.
+        picture::forget_pdf();
+        Err(ExtractError::Panic(panic_message(payload)))
+    })
+}
+
+fn encode_document(document: &Extracted) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + document.scanned_pages.len() * 4 + document.text.len());
+    out.extend_from_slice(&(document.scanned_pages.len() as u32).to_le_bytes());
+    for page in &document.scanned_pages {
+        out.extend_from_slice(&page.to_le_bytes());
+    }
+    out.extend_from_slice(document.text.as_bytes());
+    out
+}
+
+fn lossy_string(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn decode_document(body: &[u8]) -> Option<Extracted> {
+    let count = u32::from_le_bytes(body.get(..4)?.try_into().ok()?) as usize;
+    let pages = body.get(4..4 + count.checked_mul(4)?)?;
+    Some(Extracted {
+        scanned_pages: pages
+            .chunks_exact(4)
+            .map(|p| u32::from_le_bytes(p.try_into().unwrap()))
+            .collect(),
+        text: lossy_string(&body[4 + count * 4..]),
+    })
+}
+
+fn encode_page(page: &RecognizedPage) -> Vec<u8> {
+    let mut words = String::new();
+    page.text.encode(&mut words);
+    let mut out = page.pages.to_le_bytes().to_vec();
+    out.extend_from_slice(words.as_bytes());
+    out
+}
+
+fn decode_page(body: &[u8]) -> Option<RecognizedPage> {
+    Some(RecognizedPage {
+        pages: u32::from_le_bytes(body.get(..4)?.try_into().ok()?),
+        text: PageText::decode(std::str::from_utf8(&body[4..]).ok()?)?,
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Parent side
 // ---------------------------------------------------------------------------
 
-fn encode_request(path: &Path, kind: ContentKind, options: &ExtractOptions) -> Vec<u8> {
+fn encode_request(op: u8, number: u64, extra: &[u8], path: &Path) -> Vec<u8> {
     let path_bytes = path.as_os_str().as_encoded_bytes();
-    let len = 9 + path_bytes.len();
+    let len = REQUEST_HEAD + extra.len() + path_bytes.len();
     let mut out = Vec::with_capacity(4 + len);
     out.extend_from_slice(&(len as u32).to_le_bytes());
-    out.push(kind as u8);
-    out.extend_from_slice(&(options.max_text_bytes as u64).to_le_bytes());
+    out.push(op);
+    out.extend_from_slice(&number.to_le_bytes());
+    out.extend_from_slice(&(extra.len() as u32).to_le_bytes());
+    out.extend_from_slice(extra);
     out.extend_from_slice(path_bytes);
     out
 }
@@ -265,7 +384,40 @@ impl WorkerClient {
         options: &ExtractOptions,
         timeout: Duration,
     ) -> Result<String, ExtractError> {
-        let request = encode_request(path, kind, options);
+        self.extract_document(path, kind, options, timeout)
+            .map(|document| document.text)
+    }
+
+    pub fn extract_document(
+        &mut self,
+        path: &Path,
+        kind: ContentKind,
+        options: &ExtractOptions,
+        timeout: Duration,
+    ) -> Result<Extracted, ExtractError> {
+        let request = encode_request(kind as u8, options.max_text_bytes as u64, &[], path);
+        let body = self.call(&request, timeout)?;
+        decode_document(&body).ok_or(ExtractError::Crashed)
+    }
+
+    /// Recognise one page of a PDF or a picture.
+    pub fn recognize(
+        &mut self,
+        path: &Path,
+        page: u32,
+        recognizer: &Recognizer,
+        languages: &[String],
+        timeout: Duration,
+    ) -> Result<RecognizedPage, ExtractError> {
+        let reader = encode_reader(recognizer, languages);
+        let request = encode_request(OP_RECOGNIZE, page as u64, &reader, path);
+        let body = self.call(&request, timeout)?;
+        decode_page(&body).ok_or(ExtractError::Crashed)
+    }
+
+    /// Send a request and wait for the answer: its body, or the error it
+    /// reports.
+    fn call(&mut self, request: &[u8], timeout: Duration) -> Result<Vec<u8>, ExtractError> {
         // A worker that died while idle is detected when writing: retry once
         // with a fresh process.
         let mut attempts = 0;
@@ -277,7 +429,7 @@ impl WorkerClient {
             };
             match running
                 .stdin
-                .write_all(&request)
+                .write_all(request)
                 .and_then(|_| running.stdin.flush())
             {
                 Ok(()) => break running,
@@ -296,12 +448,10 @@ impl WorkerClient {
                 } else {
                     self.running = Some(running);
                 }
-                let text = String::from_utf8(body)
-                    .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
                 if code == 0 {
-                    Ok(text)
+                    Ok(body)
                 } else {
-                    Err(ExtractError::from_code(code, text))
+                    Err(ExtractError::from_code(code, lossy_string(&body)))
                 }
             }
             Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => {
@@ -351,11 +501,37 @@ impl Extractor {
         options: &ExtractOptions,
         size: u64,
     ) -> Result<String, ExtractError> {
+        self.extract_document(path, kind, options, size)
+            .map(|document| document.text)
+    }
+
+    /// The text of a document and the pages that need recognising.
+    pub fn extract_document(
+        &mut self,
+        path: &Path,
+        kind: ContentKind,
+        options: &ExtractOptions,
+        size: u64,
+    ) -> Result<Extracted, ExtractError> {
         match &mut self.worker {
             Some(worker) if kind.needs_isolation() => {
-                worker.extract(path, kind, options, timeout_for(size))
+                worker.extract_document(path, kind, options, timeout_for(size))
             }
-            _ => extract(path, kind, options),
+            _ => extract_document(path, kind, options),
+        }
+    }
+
+    /// Recognise one page of a PDF or a picture.
+    pub fn recognize(
+        &mut self,
+        path: &Path,
+        page: u32,
+        recognizer: &Recognizer,
+        languages: &[String],
+    ) -> Result<RecognizedPage, ExtractError> {
+        match &mut self.worker {
+            Some(worker) => worker.recognize(path, page, recognizer, languages, PAGE_TIMEOUT),
+            None => recognize_guarded(recognizer, path, page, languages),
         }
     }
 }
@@ -375,10 +551,14 @@ mod tests {
             max_text_bytes: 1000,
         };
 
+        let extract = |path: &Path, kind: ContentKind| {
+            encode_request(kind as u8, options.max_text_bytes as u64, &[], path)
+        };
         let mut requests = Vec::new();
-        requests.extend(encode_request(&good, ContentKind::Text, &options));
-        requests.extend(encode_request(&missing, ContentKind::Text, &options));
-        requests.extend(encode_request(&good, ContentKind::Pdf, &options));
+        requests.extend(extract(&good, ContentKind::Text));
+        requests.extend(extract(&missing, ContentKind::Text));
+        requests.extend(extract(&good, ContentKind::Pdf));
+        requests.extend(encode_request(OP_RECOGNIZE, 0, b"no such reader", &good));
         let mut responses = Vec::new();
         serve(&mut Cursor::new(requests), &mut responses).unwrap();
 
@@ -387,7 +567,14 @@ mod tests {
         stream.extend(responses);
         let mut stream = Cursor::new(stream);
         let (code, body) = read_response(&mut stream).unwrap();
-        assert_eq!((code, body.as_slice()), (0, b"some text".as_slice()));
+        assert_eq!(code, 0);
+        assert_eq!(
+            decode_document(&body),
+            Some(Extracted {
+                text: "some text".into(),
+                scanned_pages: Vec::new(),
+            })
+        );
         let (code, body) = read_response(&mut stream).unwrap();
         assert!(matches!(
             ExtractError::from_code(code, String::from_utf8(body).unwrap()),
@@ -395,6 +582,11 @@ mod tests {
         ));
         let (code, _) = read_response(&mut stream).unwrap();
         assert_ne!(code, 0, "a text file is not a valid PDF");
+        let (code, body) = read_response(&mut stream).unwrap();
+        assert!(matches!(
+            ExtractError::from_code(code, String::from_utf8(body).unwrap()),
+            ExtractError::Parse(message) if message.contains("recogniser")
+        ));
         assert!(read_response(&mut stream).is_err());
     }
 
@@ -404,8 +596,50 @@ mod tests {
         assert!(serve(&mut Cursor::new(vec![1, 0, 0, 0, 7]), &mut out).is_err());
         assert!(serve(&mut Cursor::new(vec![0xff, 0xff, 0xff, 0xff]), &mut out).is_err());
         assert!(serve(&mut Cursor::new(vec![20, 0, 0, 0, 1, 2]), &mut out).is_err());
+        // More extra data announced than the request holds.
+        let mut lying = encode_request(1, 0, b"", Path::new("x"));
+        lying[4 + 9] = 200;
+        assert!(serve(&mut Cursor::new(lying), &mut out).is_err());
         assert!(serve(&mut Cursor::new(Vec::new()), &mut out).is_ok());
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn answers_survive_the_pipe() {
+        let document = Extracted {
+            text: "page one\u{c}page two".into(),
+            scanned_pages: vec![1, 7, 4_000_000_000],
+        };
+        assert_eq!(decode_document(&encode_document(&document)), Some(document));
+        assert_eq!(decode_document(&[1, 0, 0]), None);
+        assert_eq!(decode_document(&[9, 0, 0, 0, 1, 2, 3, 4]), None);
+
+        let page = RecognizedPage {
+            pages: 12,
+            text: PageText {
+                lines: vec![vec![crate::ocr::Word {
+                    text: "Größe".into(),
+                    rect: [1, 2, 3, 4],
+                }]],
+            },
+        };
+        assert_eq!(decode_page(&encode_page(&page)), Some(page));
+        assert_eq!(decode_page(&[1, 0]), None);
+        assert_eq!(decode_page(b"\x01\0\0\0not words"), None);
+
+        let reader =
+            Recognizer::from_spec("tesseract\t/usr/bin/tesseract\t1\tTesseract 5\tdeu,eng")
+                .unwrap();
+        let languages = vec!["deu".to_string(), "eng".to_string()];
+        assert_eq!(
+            decode_reader(&encode_reader(&reader, &languages)),
+            Some((reader.clone(), languages))
+        );
+        assert_eq!(
+            decode_reader(&encode_reader(&reader, &[])),
+            Some((reader, Vec::new()))
+        );
+        assert_eq!(decode_reader(b"\xff"), None);
     }
 
     #[test]

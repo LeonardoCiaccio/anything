@@ -26,6 +26,9 @@ const MAX_TEXT_BYTES: usize = 8 << 20;
 const MAX_MATCHES: usize = 10_000;
 /// Text shown at once; longer documents are paged.
 const PAGE_BYTES: usize = 96 << 10;
+const WAITING_FOR_RECOGNITION: &str =
+    "A scan: its text has not been read yet. Text recognition works through \
+     scanned documents and pictures in the background, the newest first.";
 
 /// What the preview shows: a file as matched by a particular query.
 #[derive(Clone, PartialEq)]
@@ -129,18 +132,24 @@ impl PreviewPane {
         self.body = if row.info.is_dir {
             Body::Note("Folder")
         } else {
+            let picture = row.info.kind == Some(ContentKind::Image);
             match row.info.content {
-                ContentState::Indexed => {
+                // A document with scanned pages may have typed ones too.
+                ContentState::Indexed | ContentState::Scanned => {
                     self.worker.submit(Job {
                         key: key.clone(),
                         plan: set.results.plan.clone(),
                     });
                     Body::Loading
                 }
+                ContentState::Pending if picture => Body::Note(WAITING_FOR_RECOGNITION),
                 ContentState::Pending => Body::Note("Waiting to be indexed…"),
+                ContentState::Failed if picture => {
+                    Body::Note("No writing was found in this picture.")
+                }
                 ContentState::Failed => Body::Note(
-                    "No text could be read from this file. It may be a scanned image, \
-                     encrypted, damaged or not a text document.",
+                    "No text could be read from this file. It may be encrypted, damaged, \
+                     not a text document, or a scan without legible writing.",
                 ),
                 ContentState::None => Body::Note("The contents of this file type are not indexed."),
             }
@@ -154,7 +163,12 @@ impl PreviewPane {
             if self.key.as_ref() != Some(&done.key) {
                 continue;
             }
+            let scan = self
+                .row
+                .as_ref()
+                .is_some_and(|row| row.info.content == ContentState::Scanned);
             self.body = match done.preview {
+                None if scan => Body::Note(WAITING_FOR_RECOGNITION),
                 None => Body::Note("The text of this file is not available."),
                 Some(preview) => {
                     let pages = paginate(&preview.text, PAGE_BYTES);
@@ -407,7 +421,8 @@ fn describe(row: &RowInfo) -> &'static str {
         Some(ContentKind::Epub) => "E-book",
         Some(ContentKind::Rtf) => "Rich text document",
         Some(ContentKind::Html) => "Web page",
-        Some(ContentKind::Text) | None => row.info.category.label(),
+        // Pictures are named by their category, read or not.
+        Some(ContentKind::Text | ContentKind::Image) | None => row.info.category.label(),
     }
 }
 

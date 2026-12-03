@@ -9,5 +9,29 @@ debug = 0
 [profile.dev.package."*"]
 opt-level = 0
 
+# The exception: drawing pages and decoding pictures for the text
+# recognition tests is several times slower without optimisation, and these
+# crates are small.
+[profile.dev.package.tiny-skia]
+opt-level = 2
+
+[profile.dev.package.tiny-skia-path]
+opt-level = 2
+
+[profile.dev.package.fax]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.fdeflate]
+opt-level = 2
+
+[profile.dev.package.zune-jpeg]
+opt-level = 2
+
+[profile.dev.package.jpeg-decoder]
+opt-level = 2
+
 [profile.test]
 debug = 0

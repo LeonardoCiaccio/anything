@@ -27,7 +27,10 @@ impl Sandbox {
         std::fs::create_dir_all(docs.join("nested/deeper")).unwrap();
         for entry in std::fs::read_dir(fixtures()).unwrap() {
             let entry = entry.unwrap();
-            std::fs::copy(entry.path(), docs.join(entry.file_name())).unwrap();
+            // The scans have a folder and a test of their own.
+            if entry.file_type().unwrap().is_file() {
+                std::fs::copy(entry.path(), docs.join(entry.file_name())).unwrap();
+            }
         }
         std::fs::write(
             docs.join("nested/deeper/Meeting Notes 2024.txt"),
@@ -420,4 +423,88 @@ fn extract_and_syntax() {
     assert_eq!(binary.status.code(), Some(2));
 
     assert!(sandbox.ok(&["syntax"]).contains("ext:pdf"));
+}
+
+/// Scanned documents and pictures, read by whatever recogniser this
+/// computer has, through the worker subprocess.
+#[test]
+fn scans_and_pictures_are_read() {
+    let sandbox = Sandbox::new();
+    for name in ["scan.pdf", "mixed.pdf", "note.png", "fax.tif", "photo.jpg"] {
+        std::fs::copy(fixtures().join("ocr").join(name), sandbox.docs.join(name)).unwrap();
+    }
+    let scan = sandbox.docs.join("scan.pdf");
+    let scan = scan.to_str().unwrap();
+
+    // Left for later on request: the typed page is found, the scans wait.
+    let summary = sandbox.ok(&["index", "--no-ocr", sandbox.docs.to_str().unwrap()]);
+    assert!(
+        summary.contains("5 scanned documents and pictures wait for text recognition"),
+        "{summary}"
+    );
+    assert_eq!(sandbox.names(&["-c", "albatross"]), ["mixed.pdf"]);
+    assert_eq!(sandbox.names(&["-c", "zanzibar"]), [] as [&str; 0]);
+    let unread = sandbox.ok(&["extract", "--no-ocr", scan]);
+    assert_eq!(unread.trim_matches(|c: char| c.is_whitespace()), "");
+
+    if anything_core::ocr::Recognizer::detect().is_none() {
+        eprintln!("skipped: no text recognition on this computer");
+        let summary = sandbox.ok(&["index"]);
+        assert!(summary.contains("no text recognition found"), "{summary}");
+        let status = sandbox.ok(&["status"]);
+        assert!(status.contains("no text recognition found"), "{status}");
+        return;
+    }
+
+    let summary = sandbox.ok(&["index"]);
+    // Two pages of the scan, one of the mixed document, the note, two
+    // sheets of the fax, and the photograph.
+    assert!(
+        summary.contains("text recognised on 7 pages with "),
+        "{summary}"
+    );
+    assert!(!summary.contains("wait for text recognition"), "{summary}");
+    assert_eq!(sandbox.names(&["-c", "zanzibar"]), ["scan.pdf"]);
+    assert_eq!(sandbox.names(&["-c", "reykjavik"]), ["mixed.pdf"]);
+    assert_eq!(sandbox.names(&["-c", "walrus exhibition"]), ["note.png"]);
+    assert_eq!(sandbox.names(&["-c", "harbour master"]), ["fax.tif"]);
+
+    // Matches in documents with pages say which page they are on.
+    let text = sandbox.ok(&["search", "--color", "never", "-c", "lighthouse keeper"]);
+    assert!(text.contains("scan.pdf"), "{text}");
+    assert!(text.contains("  p. 2: "), "{text}");
+    let json = sandbox.ok(&["search", "--json", "-c", "lighthouse keeper"]);
+    let value: serde_json::Value = serde_json::from_str(json.lines().next().unwrap()).unwrap();
+    assert_eq!(value["name"], "scan.pdf");
+    assert_eq!(value["lines"][0]["page"], 2);
+    let json = sandbox.ok(&["search", "--json", "-c", "harbour master"]);
+    let value: serde_json::Value = serde_json::from_str(json.lines().next().unwrap()).unwrap();
+    assert_eq!(value["lines"][0]["page"], 2);
+    // Other files keep their line numbers.
+    let json = sandbox.ok(&["search", "--json", "-c", "walrus migration"]);
+    let value: serde_json::Value = serde_json::from_str(json.lines().next().unwrap()).unwrap();
+    assert_eq!(value["lines"][0]["line"], 2);
+    assert!(value["lines"][0].get("page").is_none(), "{value}");
+
+    // A second run has nothing left to read.
+    let summary = sandbox.ok(&["index"]);
+    assert!(!summary.contains("text recognised"), "{summary}");
+
+    let status = sandbox.ok(&["status"]);
+    assert!(status.contains("Scans:          read with "), "{status}");
+    assert!(!status.contains("pictures waiting"), "{status}");
+
+    // One file at a time, pages apart as `pdftotext` has them.
+    let output = sandbox.run(&["extract", scan]);
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let pages: Vec<&str> = text.split('\u{c}').collect();
+    assert_eq!(pages.len(), 2, "{text}");
+    assert!(pages[0].contains("Zanzibar"), "{text}");
+    assert!(pages[1].contains("lighthouse keeper"), "{text}");
+    let notes = String::from_utf8_lossy(&output.stderr);
+    assert!(notes.contains("2 scanned pages read with "), "{notes}");
+    let note = sandbox.docs.join("note.png");
+    let text = sandbox.ok(&["extract", note.to_str().unwrap()]);
+    assert!(text.contains("walrus exhibition"), "{text}");
 }

@@ -34,6 +34,18 @@ pub struct Config {
     pub watch: bool,
     /// Minutes between full rescans; 0 picks automatically.
     pub rescan_interval_minutes: u64,
+    /// Read the text of scanned documents with text recognition (OCR).
+    pub ocr: bool,
+    /// Also read the text in pictures: photos, screenshots, faxes.
+    pub ocr_images: bool,
+    /// Languages to recognise, most important first (`en`, `de`, … or the
+    /// names the recogniser itself uses). Empty: those of the system.
+    pub ocr_languages: Vec<String>,
+    /// At most this many pages of one document are recognised; 0 is no limit.
+    pub ocr_max_pages: u32,
+    /// Number of documents recognised at the same time; 0 picks
+    /// automatically.
+    pub ocr_threads: usize,
 }
 
 impl Default for Config {
@@ -48,6 +60,11 @@ impl Default for Config {
             content_threads: 0,
             watch: true,
             rescan_interval_minutes: 0,
+            ocr: true,
+            ocr_images: true,
+            ocr_languages: Vec::new(),
+            ocr_max_pages: 200,
+            ocr_threads: 0,
         }
     }
 }
@@ -158,6 +175,11 @@ impl Config {
             *e = e.trim().to_string();
         }
         self.exclude.dedup();
+        for language in &mut self.ocr_languages {
+            *language = language.trim().to_string();
+        }
+        self.ocr_languages.retain(|l| !l.is_empty());
+        self.ocr_languages.dedup();
     }
 
     pub fn load(path: &Path) -> Config {
@@ -206,6 +228,21 @@ impl Config {
         // Leave a core for the user interface and searches.
         cores.saturating_sub(1).clamp(1, 12)
     }
+
+    /// Number of documents to recognise at the same time. Recognition is
+    /// the most expensive thing Anything does, and it is never urgent.
+    pub fn effective_ocr_threads(&self) -> usize {
+        if self.ocr_threads > 0 {
+            return self.ocr_threads.min(16);
+        }
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+        (cores / 4).clamp(1, 4)
+    }
+
+    /// Are pictures given to text recognition?
+    pub fn reads_pictures(&self) -> bool {
+        self.index_contents && self.ocr && self.ocr_images
+    }
 }
 
 /// Where configuration and index data live.
@@ -244,6 +281,11 @@ impl DataPaths {
 
     pub fn table_file(&self) -> PathBuf {
         self.data_dir.join("files.bin")
+    }
+
+    /// Where recognised pages are remembered (see `ocr::cache`).
+    pub fn reading_cache_dir(&self) -> PathBuf {
+        self.data_dir.join("ocr")
     }
 
     pub fn content_dir(&self) -> PathBuf {

@@ -11,7 +11,7 @@ use parking_lot::{Condvar, Mutex};
 
 use crate::config::{Config, Excluder};
 use crate::filetypes::{
-    category_for_ext, content_kind_for_name, extension_of, Category, ContentKind,
+    category_for_ext, content_kind_for_name, extension_of, is_ocr_image_name, Category, ContentKind,
 };
 use crate::table::{join_path, Meta};
 
@@ -19,12 +19,17 @@ use crate::table::{join_path, Meta};
 /// size.
 const UNKNOWN_TEXT_MAX_BYTES: u64 = 8 << 20;
 
+/// Pictures smaller than this are icons and decorations: nothing to read.
+const PICTURE_MIN_BYTES: u64 = 2048;
+
 /// Per-entry indexing policy derived from the configuration.
 #[derive(Clone, Copy, Debug)]
 pub struct WalkOptions {
     pub index_hidden: bool,
     pub index_contents: bool,
     pub index_unknown_as_text: bool,
+    /// Pictures are read by text recognition.
+    pub read_pictures: bool,
     pub max_file_size: u64,
 }
 
@@ -34,6 +39,7 @@ impl WalkOptions {
             index_hidden: config.index_hidden,
             index_contents: config.index_contents,
             index_unknown_as_text: config.index_unknown_as_text,
+            read_pictures: config.reads_pictures(),
             max_file_size: config.max_file_size_mb.saturating_mul(1 << 20),
         }
     }
@@ -119,6 +125,9 @@ pub fn content_kind(name: &str, size: u64, options: &WalkOptions) -> Option<Cont
         // Only the beginning of plain text is read, so its size is no concern.
         Some(kind) if !kind.needs_isolation() || size <= options.max_file_size => Some(kind),
         Some(_) => None,
+        None if is_ocr_image_name(name) => (options.read_pictures
+            && (PICTURE_MIN_BYTES..=options.max_file_size).contains(&size))
+        .then_some(ContentKind::Image),
         None => {
             if !options.index_unknown_as_text || size > UNKNOWN_TEXT_MAX_BYTES {
                 return None;
@@ -330,6 +339,7 @@ mod tests {
             index_hidden: false,
             index_contents: true,
             index_unknown_as_text: true,
+            read_pictures: false,
             max_file_size: 1 << 20,
         }
     }
@@ -451,6 +461,38 @@ mod tests {
     }
 
     #[test]
+    fn pictures_are_read_only_on_request() {
+        let off = options();
+        let on = WalkOptions {
+            read_pictures: true,
+            ..options()
+        };
+        assert_eq!(content_kind("scan.png", 50_000, &off), None);
+        assert_eq!(
+            content_kind("scan.png", 50_000, &on),
+            Some(ContentKind::Image)
+        );
+        assert_eq!(
+            content_kind("Photo.JPEG", 50_000, &on),
+            Some(ContentKind::Image)
+        );
+        // Icons have nothing to read, and neither have huge files.
+        assert_eq!(content_kind("icon.png", 900, &on), None);
+        assert_eq!(content_kind("huge.tif", 2 << 20, &on), None);
+        // Other pictures are not mistaken for text.
+        assert_eq!(
+            content_kind("drawing.svg", 50_000, &on),
+            Some(ContentKind::Text)
+        );
+        assert_eq!(content_kind("clip.heic", 50_000, &on), None);
+        let names_only = WalkOptions {
+            index_contents: false,
+            ..on
+        };
+        assert_eq!(content_kind("scan.png", 50_000, &names_only), None);
+    }
+
+    #[test]
     fn size_limits() {
         let o = WalkOptions {
             max_file_size: 100,
@@ -458,6 +500,7 @@ mod tests {
         };
         assert_eq!(content_kind("big.pdf", 101, &o), None);
         assert_eq!(content_kind("ok.pdf", 100, &o), Some(ContentKind::Pdf));
+        assert_eq!(content_kind("scan.png", 50_000, &o), None);
         // Plain text is exempt from the limit, unknown types have their own.
         assert_eq!(
             content_kind("big.log", 1 << 30, &o),

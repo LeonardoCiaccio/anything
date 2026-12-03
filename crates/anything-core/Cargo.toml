@@ -19,12 +19,24 @@ path = "tests/engine.rs"
 name = "extract_fixtures"
 path = "tests/extract_fixtures.rs"
 
+[[test]]
+name = "ocr"
+path = "tests/ocr.rs"
+
+[[test]]
+name = "reading"
+path = "tests/reading.rs"
+
 [dependencies]
 tantivy = { version = "0.27", default-features = false, features = ["mmap", "lz4-compression"] }
 tantivy-fst = "0.5"
 # The version tantivy itself uses.
 levenshtein_automata = "0.2.1"
-pdf_oxide = { version = "0.3.78", default-features = false, features = ["legacy-crypto"] }
+# "rendering" draws pages: for text recognition and for the preview.
+pdf_oxide = { version = "0.3.78", default-features = false, features = ["legacy-crypto", "rendering"] }
+# Pictures for text recognition. Pure Rust decoders only.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "bmp", "gif", "webp"] }
+sha2 = "0.11"
 office_oxide = { version = "0.1.17", default-features = false }
 zip = { version = "9.1", default-features = false, features = ["deflate"] }
 encoding_rs = "0.8"
@@ -46,6 +58,11 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# The recogniser that is part of Windows (the version the GUI's
+# dependencies use as well).
+windows = { version = "0.62", features = ["Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams"] }
 
 [dev-dependencies]
 tempfile = "3"

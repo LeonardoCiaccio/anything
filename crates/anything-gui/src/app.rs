@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use anything_core::engine::{Engine, Status, WatchStatus};
 use anything_core::fuzzy::Correction;
+use anything_core::ocr;
 use anything_core::query::{SearchMode, SearchOptions};
 use anything_core::search::{SearchError, SearchRequest, SearchResults, SortKey, Suggestion};
 use anything_core::text::format_count;
@@ -506,7 +507,10 @@ impl AnythingApp {
             self.results.invalidate_rows();
             self.submit_search(true);
         }
-        ctx.request_repaint_after(if self.status.busy || changes != self.seen_changes {
+        // Hours of text recognition need no more than a glance now and then.
+        let indexing =
+            self.status.busy && (self.status.scanning.is_some() || self.status.content_pending > 0);
+        ctx.request_repaint_after(if indexing || changes != self.seen_changes {
             Duration::from_millis(250)
         } else {
             Duration::from_secs(1)
@@ -880,6 +884,31 @@ impl AnythingApp {
                         text.push_str(&format!("  ·  {name}"));
                     }
                     ui.label(small(&text, palette.dim));
+                } else if status.ocr.reading {
+                    // Everything else is done; scans are read on the side.
+                    ui.spinner();
+                    let mut text = String::from("Reading scans");
+                    if let Some((file, page, pages)) = &status.ocr.current {
+                        let mut name: String = file.chars().take(36).collect();
+                        if name.len() < file.len() {
+                            name.push('…');
+                        }
+                        text.push_str(&format!("  ·  {name}"));
+                        if *pages > 1 {
+                            text.push_str(&format!(" (page {page} of {pages})"));
+                        }
+                    }
+                    if status.ocr.waiting > 0 {
+                        text.push_str(&format!(
+                            "  ·  {} to go",
+                            format_count(status.ocr.waiting as u64)
+                        ));
+                    }
+                    ui.label(small(&text, palette.dim)).on_hover_text(
+                        "Text recognition reads scanned documents and pictures in the \
+                         background, the newest first. Everything else can be searched \
+                         meanwhile, and scans join the results as they are read.",
+                    );
                 } else {
                     match status.watch {
                         WatchStatus::Active => {
@@ -923,6 +952,27 @@ impl AnythingApp {
                         );
                     if label.clicked() {
                         self.show_problems = !self.show_problems;
+                    }
+                }
+                if status.ocr.enabled && status.ocr.reader.is_none() && status.ocr.waiting > 0 {
+                    let label = ui
+                        .add(
+                            egui::Label::new(small(
+                                &format!(
+                                    "{} scans not read",
+                                    format_count(status.ocr.waiting as u64)
+                                ),
+                                palette.warning,
+                            ))
+                            .sense(egui::Sense::click()),
+                        )
+                        .on_hover_text(format!(
+                            "Scanned documents and pictures are found by name only: nothing \
+                             on this computer can read them yet.\n\n{}\n\nClick for the settings.",
+                            ocr::how_to_get_one()
+                        ));
+                    if label.clicked() {
+                        self.settings.open_scans(&self.engine, &self.desktop);
                     }
                 }
                 if !status.missing_roots.is_empty() {
@@ -1002,7 +1052,14 @@ impl AnythingApp {
             ui.add_space(4.0);
             let mut hints: Vec<&str> = Vec::new();
             if self.status.busy {
-                hints.push("Indexing is still in progress — more files will appear.");
+                let only_scans = self.status.scanning.is_none()
+                    && self.status.content_pending == 0
+                    && self.status.ocr.reading;
+                hints.push(if only_scans {
+                    "Scanned documents are still being read — more may appear."
+                } else {
+                    "Indexing is still in progress — more files will appear."
+                });
             }
             match self.state.mode {
                 1 => {
@@ -1036,8 +1093,9 @@ impl AnythingApp {
                 ui.label(
                     RichText::new(
                         "These files are found by name only: no text could be read from them. \
-                         Typical reasons are scanned documents without a text layer, password \
-                         protection and damaged files.",
+                         Typical reasons are password protection, damaged files and scans \
+                         without legible writing. Pages that text recognition could not \
+                         read are listed here too.",
                     )
                     .color(palette.dim),
                 );

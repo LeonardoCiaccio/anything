@@ -33,7 +33,8 @@ const FLAG_DIR: u8 = 1 << 0;
 const FLAG_DELETED: u8 = 1 << 1;
 const FLAG_SEEN: u8 = 1 << 2;
 const CONTENT_SHIFT: u8 = 4;
-const CONTENT_MASK: u8 = 0b11 << CONTENT_SHIFT;
+const CONTENT_BITS: u8 = 0b111;
+const CONTENT_MASK: u8 = CONTENT_BITS << CONTENT_SHIFT;
 
 /// Where a file stands with respect to the content index.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -47,17 +48,42 @@ pub enum ContentState {
     Indexed = 2,
     /// Extraction failed or produced no text; retried when the file changes.
     Failed = 3,
+    /// A scan: some or all of its pages are pictures of text, waiting to be
+    /// read by text recognition. What text the file has of its own is in
+    /// the content index already.
+    Scanned = 4,
 }
 
 impl ContentState {
     fn from_bits(bits: u8) -> ContentState {
-        match bits & 0b11 {
+        match bits & CONTENT_BITS {
             1 => ContentState::Pending,
             2 => ContentState::Indexed,
             3 => ContentState::Failed,
+            4 => ContentState::Scanned,
             _ => ContentState::None,
         }
     }
+
+    /// The content index may hold a document for an entry in this state.
+    fn has_document(self) -> bool {
+        matches!(self, ContentState::Indexed | ContentState::Scanned)
+    }
+}
+
+/// How many files stand where with respect to the content index.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContentCounts {
+    /// Waiting to be read as text.
+    pub pending: usize,
+    /// Text is in the content index.
+    pub indexed: usize,
+    /// Nothing could be read from them (pictures aside).
+    pub failed: usize,
+    /// Scans and pictures waiting for text recognition.
+    pub unread: usize,
+    /// Pictures without any text in them: nothing wrong with those.
+    pub wordless: usize,
 }
 
 /// File metadata supplied by the scanner.
@@ -404,32 +430,60 @@ impl FileTable {
             .collect()
     }
 
-    /// Entries that are waiting for content indexing.
+    /// Entries whose text is waiting to be extracted. Pictures are not
+    /// among them: see [`Self::awaiting_recognition`].
     pub fn pending_content(&self) -> Vec<u32> {
         let want = (ContentState::Pending as u8) << CONTENT_SHIFT;
+        let picture = ContentKind::Image as u8;
         self.flags
             .iter()
+            .zip(&self.kinds)
             .enumerate()
-            .filter(|(_, f)| **f & (CONTENT_MASK | FLAG_DELETED) == want)
+            .filter(|(_, (f, kind))| {
+                **f & (CONTENT_MASK | FLAG_DELETED) == want && **kind != picture
+            })
             .map(|(i, _)| i as u32)
             .collect()
     }
 
-    /// (pending, indexed, failed) content counts over live entries.
-    pub fn content_counts(&self) -> (usize, usize, usize) {
-        let (mut pending, mut indexed, mut failed) = (0, 0, 0);
-        for f in &self.flags {
+    /// Entries that text recognition has yet to read: scans, and pictures
+    /// that are new or changed.
+    pub fn awaiting_recognition(&self) -> Vec<u32> {
+        let pending = (ContentState::Pending as u8) << CONTENT_SHIFT;
+        let scanned = (ContentState::Scanned as u8) << CONTENT_SHIFT;
+        let picture = ContentKind::Image as u8;
+        self.flags
+            .iter()
+            .zip(&self.kinds)
+            .enumerate()
+            .filter(|(_, (f, kind))| {
+                let state = **f & (CONTENT_MASK | FLAG_DELETED);
+                state == scanned || (state == pending && **kind == picture)
+            })
+            .map(|(i, _)| i as u32)
+            .collect()
+    }
+
+    /// Content counts over live entries.
+    pub fn content_counts(&self) -> ContentCounts {
+        let mut counts = ContentCounts::default();
+        let picture = ContentKind::Image as u8;
+        for (f, kind) in self.flags.iter().zip(&self.kinds) {
             if f & FLAG_DELETED != 0 {
                 continue;
             }
+            let is_picture = *kind == picture;
             match ContentState::from_bits(f >> CONTENT_SHIFT) {
-                ContentState::Pending => pending += 1,
-                ContentState::Indexed => indexed += 1,
-                ContentState::Failed => failed += 1,
+                ContentState::Pending if is_picture => counts.unread += 1,
+                ContentState::Pending => counts.pending += 1,
+                ContentState::Indexed => counts.indexed += 1,
+                ContentState::Failed if is_picture => counts.wordless += 1,
+                ContentState::Failed => counts.failed += 1,
+                ContentState::Scanned => counts.unread += 1,
                 ContentState::None => {}
             }
         }
-        (pending, indexed, failed)
+        counts
     }
 
     // ------------------------------------------------------------ name search
@@ -658,7 +712,7 @@ impl FileTable {
                     old_state
                 }
             } else {
-                if old_state == ContentState::Indexed {
+                if old_state.has_document() {
                     removed_content.push(self.ids[i]);
                 }
                 ContentState::None
@@ -769,12 +823,31 @@ impl FileTable {
         self.touch();
     }
 
+    /// Have every file of the given kind read again (used when a new
+    /// version reads that kind differently). Returns how many there are.
+    pub fn requeue_kind(&mut self, kind: ContentKind) -> usize {
+        let mut count = 0;
+        for i in 0..self.len() as u32 {
+            if self.is_live(i)
+                && self.kinds[i as usize] == kind as u8
+                && self.content_state(i) != ContentState::Pending
+            {
+                self.set_state_bits(i, ContentState::Pending);
+                count += 1;
+            }
+        }
+        if count > 0 {
+            self.touch();
+        }
+        count
+    }
+
     fn tombstone(&mut self, idx: u32, removed_content: &mut Vec<u64>) {
         let i = idx as usize;
         if self.flags[i] & FLAG_DELETED != 0 {
             return;
         }
-        if self.content_state(idx) == ContentState::Indexed {
+        if self.content_state(idx).has_document() {
             removed_content.push(self.ids[i]);
         }
         let hash = self.hash_entry(self.parents[i], self.name(idx));
@@ -1587,6 +1660,133 @@ mod tests {
         let root = t.dir_index(&sep("/data")).unwrap();
         let up = put(&mut t, root, "later.txt", file(1, 1));
         assert!(t.id(up.index) > budget_id);
+    }
+
+    fn of_kind(kind: ContentKind, size: u64, mtime: i64) -> Meta {
+        Meta {
+            kind: Some(kind),
+            ..file(size, mtime)
+        }
+    }
+
+    #[test]
+    fn scans_and_pictures_wait_for_recognition() {
+        let mut t = FileTable::new();
+        let root = t.ensure_root(&sep("/data"));
+        let typed = put(&mut t, root, "typed.pdf", of_kind(ContentKind::Pdf, 10, 1)).index;
+        let scan = put(&mut t, root, "scan.pdf", of_kind(ContentKind::Pdf, 10, 1)).index;
+        let broken = put(&mut t, root, "broken.pdf", of_kind(ContentKind::Pdf, 10, 1)).index;
+        let note = put(&mut t, root, "note.png", of_kind(ContentKind::Image, 10, 1)).index;
+        let sunset = put(
+            &mut t,
+            root,
+            "sunset.jpg",
+            of_kind(ContentKind::Image, 10, 1),
+        )
+        .index;
+        put(&mut t, root, "movie.mkv", file(10, 1));
+
+        // Documents are read as text first; pictures have none to read.
+        assert_eq!(t.pending_content(), [typed, scan, broken]);
+        assert_eq!(t.awaiting_recognition(), [note, sunset]);
+        assert_eq!(
+            t.content_counts(),
+            ContentCounts {
+                pending: 3,
+                unread: 2,
+                ..Default::default()
+            }
+        );
+
+        t.set_content_state(typed, ContentState::Indexed);
+        t.set_content_state(scan, ContentState::Scanned);
+        t.set_content_state(broken, ContentState::Failed);
+        t.set_content_state(sunset, ContentState::Failed);
+        assert!(t.pending_content().is_empty());
+        assert_eq!(t.awaiting_recognition(), [scan, note]);
+        let counts = ContentCounts {
+            pending: 0,
+            indexed: 1,
+            failed: 1,
+            unread: 2,
+            wordless: 1,
+        };
+        assert_eq!(t.content_counts(), counts);
+
+        // The new state fits into the file as it is.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("table.bin");
+        t.save(&path).unwrap();
+        let mut t = FileTable::load(&path).unwrap();
+        assert_eq!(t.content_state(scan), ContentState::Scanned);
+        assert_eq!(t.content_counts(), counts);
+        assert_eq!(t.awaiting_recognition(), [scan, note]);
+
+        // A scan that changed is read as text again; what the index has of
+        // it stays until then.
+        put(&mut t, root, "scan.pdf", of_kind(ContentKind::Pdf, 11, 2));
+        assert_eq!(t.content_state(scan), ContentState::Pending);
+        assert_eq!(t.awaiting_recognition(), [note]);
+        t.set_content_state(scan, ContentState::Scanned);
+
+        // A scan that is no longer of a kind that is read gives up its
+        // document, as does one that is deleted.
+        let mut dropped = Vec::new();
+        t.upsert(root, "scan.pdf", file(11, 2), &mut dropped);
+        assert_eq!(dropped, [t.id(scan)]);
+        assert_eq!(t.content_state(scan), ContentState::None);
+        put(&mut t, root, "scan.pdf", of_kind(ContentKind::Pdf, 11, 2));
+        t.set_content_state(scan, ContentState::Scanned);
+        dropped.clear();
+        t.sync_dirs(
+            &[(
+                root,
+                vec![
+                    ("typed.pdf".to_string(), of_kind(ContentKind::Pdf, 10, 1)),
+                    ("note.png".to_string(), of_kind(ContentKind::Image, 10, 1)),
+                ],
+            )],
+            &mut dropped,
+        );
+        assert_eq!(dropped, [t.id(scan)]);
+        assert_eq!(t.awaiting_recognition(), [note]);
+        assert_eq!(
+            t.content_counts(),
+            ContentCounts {
+                indexed: 1,
+                unread: 1,
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn one_kind_of_file_can_be_read_again() {
+        let mut t = FileTable::new();
+        let root = t.ensure_root(&sep("/data"));
+        let pdf = put(&mut t, root, "a.pdf", of_kind(ContentKind::Pdf, 10, 1)).index;
+        let scan = put(&mut t, root, "b.pdf", of_kind(ContentKind::Pdf, 10, 1)).index;
+        let failed = put(&mut t, root, "c.pdf", of_kind(ContentKind::Pdf, 10, 1)).index;
+        let waiting = put(&mut t, root, "d.pdf", of_kind(ContentKind::Pdf, 10, 1)).index;
+        let gone = put(&mut t, root, "e.pdf", of_kind(ContentKind::Pdf, 10, 1)).index;
+        let other = put(&mut t, root, "notes.txt", text(20, 2)).index;
+        t.set_content_state(pdf, ContentState::Indexed);
+        t.set_content_state(scan, ContentState::Scanned);
+        t.set_content_state(failed, ContentState::Failed);
+        t.set_content_state(gone, ContentState::Indexed);
+        t.set_content_state(other, ContentState::Indexed);
+        let mut dropped = Vec::new();
+        t.remove(gone, &mut dropped);
+        let changes = t.generation();
+
+        assert_eq!(t.requeue_kind(ContentKind::Pdf), 3);
+        assert_eq!(t.pending_content(), [pdf, scan, failed, waiting]);
+        assert_eq!(t.content_state(other), ContentState::Indexed);
+        assert!(t.generation() > changes);
+        // Nothing left to do the second time.
+        let changes = t.generation();
+        assert_eq!(t.requeue_kind(ContentKind::Pdf), 0);
+        assert_eq!(t.generation(), changes);
     }
 
     #[test]

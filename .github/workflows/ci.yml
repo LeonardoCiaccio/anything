@@ -69,4 +69,25 @@ jobs:
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
       - uses: Swatinem/rust-cache@v2
+      # Scanned documents are read by Tesseract on Linux and by Windows
+      # itself on Windows. Without a recogniser those tests skip themselves.
+      - name: Install Tesseract
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd
+      - name: Windows text recognition language
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ocr = Get-WindowsCapability -Online -Name "Language.OCR~~~en-US~0.0.1.0"
+          $ocr | Format-List Name, State
+          if ($ocr.State -ne "Installed") { Add-WindowsCapability -Online -Name $ocr.Name }
       - run: cargo test --workspace --locked --no-fail-fast --config .github/cargo-ci.toml
+      # For the log: which recogniser the tests found, and what it makes of
+      # a picture.
+      - name: Text recognition on this runner
+        if: always()
+        continue-on-error: true
+        run: cargo run --locked --config .github/cargo-ci.toml -p anything-cli -- extract crates/anything-core/tests/fixtures/ocr/note.png

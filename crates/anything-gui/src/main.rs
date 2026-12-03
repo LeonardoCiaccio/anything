@@ -18,7 +18,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anything_core::config::DataPaths;
-use anything_core::engine::{Engine, EngineOptions};
+use anything_core::engine::{Engine, EngineOptions, Recognition};
 use eframe::egui;
 
 use desktop::ipc::{self, Message};
@@ -267,6 +267,7 @@ fn main() -> ExitCode {
         read_only: false,
         worker_exe: std::env::current_exe().ok(),
         live: true,
+        recognition: Recognition::Detect,
     }) {
         Ok(engine) => Arc::new(engine),
         Err(e) => {

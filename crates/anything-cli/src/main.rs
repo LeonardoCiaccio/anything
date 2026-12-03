@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 use anstyle::{AnsiColor, Style};
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 
-use anything_core::config::DataPaths;
-use anything_core::engine::{Engine, EngineOptions, Status};
-use anything_core::extract::{extract, ExtractOptions};
-use anything_core::filetypes::{content_kind_for_name, ContentKind};
+use anything_core::config::{Config, DataPaths};
+use anything_core::engine::{Engine, EngineOptions, Recognition, Status};
+use anything_core::extract::{extract_document, ExtractError, ExtractOptions};
+use anything_core::filetypes::{content_kind_for_name, is_ocr_image_name, ContentKind};
+use anything_core::ocr::{self, Recognizer};
 use anything_core::query::{SearchMode, SearchOptions};
 use anything_core::search::{highlight_name, SearchRequest, SortKey};
 use anything_core::table::EntryInfo;
@@ -49,6 +50,10 @@ enum Command {
         /// Index file names only, not contents
         #[arg(long)]
         names_only: bool,
+        /// Leave scanned documents and pictures for later: do not run
+        /// text recognition now
+        #[arg(long)]
+        no_ocr: bool,
     },
     /// Search the index
     Search(SearchArgs),
@@ -67,6 +72,9 @@ enum Command {
         /// Maximum number of bytes of text to print
         #[arg(long, default_value_t = 16 << 20)]
         max_bytes: usize,
+        /// Do not read scanned pages and pictures (text recognition)
+        #[arg(long)]
+        no_ocr: bool,
     },
     /// Describe the search syntax
     Syntax,
@@ -214,12 +222,17 @@ fn main() -> ExitCode {
         Command::Index {
             paths: roots,
             names_only,
-        } => cmd_index(paths, roots, names_only),
+            no_ocr,
+        } => cmd_index(paths, roots, names_only, no_ocr),
         Command::Search(args) => cmd_search(paths, args),
         Command::Status => cmd_status(paths),
         Command::Roots { action } => cmd_roots(paths, action),
         Command::Watch => cmd_watch(paths),
-        Command::Extract { file, max_bytes } => cmd_extract(&file, max_bytes),
+        Command::Extract {
+            file,
+            max_bytes,
+            no_ocr,
+        } => cmd_extract(&paths, &file, max_bytes, no_ocr),
         Command::Syntax => {
             print!("{SYNTAX}");
             Ok(ExitCode::SUCCESS)
@@ -237,11 +250,21 @@ fn main() -> ExitCode {
 type CmdResult = Result<ExitCode, String>;
 
 fn open(paths: DataPaths, read_only: bool, live: bool) -> Result<Engine, String> {
+    open_with(paths, read_only, live, Recognition::Detect)
+}
+
+fn open_with(
+    paths: DataPaths,
+    read_only: bool,
+    live: bool,
+    recognition: Recognition,
+) -> Result<Engine, String> {
     Engine::open(EngineOptions {
         paths,
         read_only,
         worker_exe: std::env::current_exe().ok(),
         live,
+        recognition,
     })
     .map_err(|e| format!("cannot open the index: {e}"))
 }
@@ -271,6 +294,19 @@ fn progress_line(status: &Status) -> String {
         );
         if let Some(file) = &status.current_file {
             text.push_str(&format!(" · {file}"));
+        }
+        parts.push(text);
+    }
+    if status.ocr.reading {
+        let mut text = format!(
+            "recognising text, {} to go",
+            format_count(status.ocr.waiting as u64)
+        );
+        if let Some((name, page, pages)) = &status.ocr.current {
+            text.push_str(&format!(" · {name}"));
+            if *pages > 1 {
+                text.push_str(&format!(" (page {page} of {pages})"));
+            }
         }
         parts.push(text);
     }
@@ -312,7 +348,8 @@ fn follow_progress(engine: &Engine, stop: &AtomicBool) {
     }
 }
 
-fn print_summary(status: &Status) {
+/// `ocr_skipped`: text recognition was left out of this run on request.
+fn print_summary(status: &Status, ocr_skipped: bool) {
     println!(
         "{} files and folders indexed; contents of {} files searchable",
         format_count(status.entries as u64),
@@ -320,9 +357,37 @@ fn print_summary(status: &Status) {
     );
     if status.content_failed > 0 {
         println!(
-            "{} files have no extractable text (scanned images, encrypted or damaged documents, binary data)",
+            "{} files have no extractable text (encrypted or damaged documents, binary data, scans without legible writing)",
             format_count(status.content_failed as u64)
         );
+    }
+    if status.ocr.pages_read > 0 {
+        println!(
+            "text recognised on {} pages{}",
+            format_count(status.ocr.pages_read),
+            status
+                .ocr
+                .reader
+                .as_ref()
+                .map(|reader| format!(" with {reader}"))
+                .unwrap_or_default()
+        );
+    }
+    if status.ocr.waiting > 0 {
+        let waiting = format!(
+            "{} scanned documents and pictures",
+            format_count(status.ocr.waiting as u64)
+        );
+        if !status.ocr.enabled {
+            println!("{waiting} are not read: text recognition is turned off");
+        } else if status.ocr.reader.is_none() && !ocr_skipped {
+            println!(
+                "{waiting} cannot be read: no text recognition found. {}",
+                ocr::how_to_get_one()
+            );
+        } else {
+            println!("{waiting} wait for text recognition; run `anything-cli index` to read them");
+        }
     }
     for root in &status.missing_roots {
         println!("warning: folder not available, keeping its previous index: {root}");
@@ -341,8 +406,13 @@ fn install_interrupt_flag() -> Arc<AtomicBool> {
     flag
 }
 
-fn cmd_index(paths: DataPaths, roots: Vec<String>, names_only: bool) -> CmdResult {
-    let engine = open(paths, false, false)?;
+fn cmd_index(paths: DataPaths, roots: Vec<String>, names_only: bool, no_ocr: bool) -> CmdResult {
+    let recognition = if no_ocr {
+        Recognition::Off
+    } else {
+        Recognition::Detect
+    };
+    let engine = open_with(paths, false, false, recognition)?;
     if engine.is_read_only() {
         return Err(OWNED_ELSEWHERE.into());
     }
@@ -372,7 +442,7 @@ fn cmd_index(paths: DataPaths, roots: Vec<String>, names_only: bool) -> CmdResul
     if was_interrupted {
         println!("interrupted; progress so far is saved");
     }
-    print_summary(&status);
+    print_summary(&status, no_ocr);
     println!("done in {:.1} s", started.elapsed().as_secs_f64());
     Ok(if was_interrupted {
         ExitCode::from(130)
@@ -399,7 +469,7 @@ fn cmd_watch(paths: DataPaths) -> CmdResult {
         std::thread::sleep(Duration::from_millis(200));
     }
     engine.shutdown();
-    print_summary(&engine.status());
+    print_summary(&engine.status(), false);
     Ok(ExitCode::SUCCESS)
 }
 
@@ -432,6 +502,28 @@ fn cmd_status(paths: DataPaths) -> CmdResult {
         format_count(status.content_pending as u64),
         format_count(status.content_failed as u64),
     );
+    let waiting = if status.ocr.waiting > 0 {
+        format!(
+            "; {} scanned documents and pictures waiting",
+            format_count(status.ocr.waiting as u64)
+        )
+    } else {
+        String::new()
+    };
+    if !(config.index_contents && config.ocr) {
+        println!("Scans:          text recognition is turned off{waiting}");
+    } else {
+        match Recognizer::detect() {
+            Some(recognizer) => println!(
+                "Scans:          read with {}{waiting}",
+                recognizer.describe(&recognizer.languages(&config.ocr_languages))
+            ),
+            None => println!(
+                "Scans:          no text recognition found{waiting}\n                {}",
+                ocr::how_to_get_one()
+            ),
+        }
+    }
     println!("Index size:     {}", format_size(status.index_bytes));
     Ok(ExitCode::SUCCESS)
 }
@@ -463,7 +555,7 @@ fn cmd_roots(paths: DataPaths, action: Option<RootsAction>) -> CmdResult {
             }
             follow_progress(&engine, &interrupted);
             engine.shutdown();
-            print_summary(&engine.status());
+            print_summary(&engine.status(), false);
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -635,14 +727,20 @@ fn cmd_search(paths: DataPaths, args: SearchArgs) -> CmdResult {
                 continue;
             };
             let path = info.path();
-            let lines = if hit.content_match() && args.max_lines > 0 && !args.paths_only {
-                engine
-                    .preview(&results.plan, hit.id, 8 << 20, 2000)
-                    .map(|p| match_lines(&p.text, &p.highlights, args.max_lines, 240))
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+            // The lines with matches and, for documents that have pages, the
+            // page each is on.
+            let mut lines = Vec::new();
+            let mut pages: Vec<Option<usize>> = Vec::new();
+            if hit.content_match() && args.max_lines > 0 && !args.paths_only {
+                if let Some(p) = engine.preview(&results.plan, hit.id, 8 << 20, 2000) {
+                    lines = match_lines(&p.text, &p.highlights, args.max_lines, 240);
+                    let paged = info.kind == Some(ContentKind::Pdf) || !p.page_starts.is_empty();
+                    pages = lines
+                        .iter()
+                        .map(|line| paged.then(|| p.page_at(line.start)))
+                        .collect();
+                }
+            }
             if args.json {
                 let object = serde_json::json!({
                     "path": path,
@@ -653,10 +751,16 @@ fn cmd_search(paths: DataPaths, args: SearchArgs) -> CmdResult {
                     "score": hit.score,
                     "name_match": hit.name_match(),
                     "content_match": hit.content_match(),
-                    "lines": lines.iter().map(|l| serde_json::json!({
-                        "line": l.number,
-                        "text": l.text,
-                    })).collect::<Vec<_>>(),
+                    "lines": lines.iter().zip(&pages).map(|(l, page)| {
+                        let mut line = serde_json::json!({
+                            "line": l.number,
+                            "text": l.text,
+                        });
+                        if let Some(page) = page {
+                            line["page"] = serde_json::json!(page);
+                        }
+                        line
+                    }).collect::<Vec<_>>(),
                 });
                 writeln!(out, "{object}")?;
                 continue;
@@ -681,11 +785,17 @@ fn cmd_search(paths: DataPaths, args: SearchArgs) -> CmdResult {
             };
             write_marked(out, &info.name, &marks, palette.name, palette.hit)?;
             writeln!(out)?;
-            for line in &lines {
+            for (line, page) in lines.iter().zip(&pages) {
+                // Where in the document: the page for those that have
+                // pages, the line for the rest.
+                let place = match page {
+                    Some(page) => format!("p. {page}"),
+                    None => line.number.to_string(),
+                };
                 write!(
                     out,
-                    "  {}{}{:#}: ",
-                    palette.line_number, line.number, palette.line_number
+                    "  {}{place}{:#}: ",
+                    palette.line_number, palette.line_number
                 )?;
                 write_marked(out, &line.text, &line.highlights, Style::new(), palette.hit)?;
                 writeln!(out)?;
@@ -731,16 +841,58 @@ fn cmd_search(paths: DataPaths, args: SearchArgs) -> CmdResult {
 // extract
 // ---------------------------------------------------------------------------
 
-fn cmd_extract(file: &Path, max_bytes: usize) -> CmdResult {
+fn cmd_extract(paths: &DataPaths, file: &Path, max_bytes: usize, no_ocr: bool) -> CmdResult {
     let name = file
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or("invalid file name")?;
-    let kind = content_kind_for_name(name).unwrap_or(ContentKind::Text);
+    let kind = content_kind_for_name(name)
+        .or_else(|| is_ocr_image_name(name).then_some(ContentKind::Image))
+        .unwrap_or(ContentKind::Text);
     let options = ExtractOptions {
         max_text_bytes: max_bytes,
     };
-    let text = extract(file, kind, &options).map_err(|e| format!("{}: {e}", file.display()))?;
+    let failed = |e: ExtractError| format!("{}: {e}", file.display());
+    let document = extract_document(file, kind, &options).map_err(failed)?;
+    let mut text = document.text;
+    let scans = document.scanned_pages.len();
+    if scans > 0 && !no_ocr {
+        let what = if kind == ContentKind::Image {
+            "a picture".to_string()
+        } else {
+            format!("{scans} scanned page{}", if scans == 1 { "" } else { "s" })
+        };
+        match Recognizer::detect() {
+            None => eprintln!(
+                "note: {what} not read: no text recognition found. {}",
+                ocr::how_to_get_one()
+            ),
+            Some(recognizer) => {
+                // The languages chosen in the settings, as for the index.
+                let wanted = Config::load(&paths.config_file).ocr_languages;
+                let languages = recognizer.languages(&wanted);
+                let tty = std::io::stderr().is_terminal();
+                let progress = |page: u32, pages: u32| {
+                    if tty {
+                        eprint!("\r\x1b[2Krecognising text: page {page} of {pages}");
+                        let _ = std::io::stderr().flush();
+                    }
+                };
+                let read = ocr::read_file(file, kind, &options, &recognizer, &languages, progress);
+                if tty {
+                    eprint!("\r\x1b[2K");
+                    let _ = std::io::stderr().flush();
+                }
+                let (with_scans, pages) = read.map_err(failed)?;
+                text = with_scans;
+                eprintln!(
+                    "note: {what} read with {} ({pages} page{} recognised)",
+                    recognizer.describe(&languages),
+                    if pages == 1 { "" } else { "s" }
+                );
+            }
+        }
+    }
     let mut out = std::io::stdout().lock();
     let _ = out.write_all(text.as_bytes());
     if !text.ends_with('\n') {

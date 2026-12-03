@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use rayon::prelude::*;
 
 use crate::content::{ContentError, ContentIndex, ContentPlan};
+use crate::extract::PAGE_BREAK;
 use crate::fuzzy::{self, Correction};
 use crate::matcher::{EntryExpr, Side};
 use crate::query::{parse, AtomKind, Now, Query, Scope, SearchMode, SearchOptions};
@@ -496,11 +497,45 @@ pub fn snippet(
 /// The text of a document with all query matches located.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Preview {
+    /// Pages are separated by a line break here; where they begin is in
+    /// `page_starts`.
     pub text: String,
     /// Byte ranges of `text` to highlight; sorted and disjoint.
     pub highlights: Vec<(usize, usize)>,
     /// The document was longer than the requested maximum.
     pub truncated: bool,
+    /// Where in `text` the second and every further page begins, for
+    /// documents that have pages (PDF files, faxes). Ascending.
+    pub page_starts: Vec<usize>,
+}
+
+impl Preview {
+    /// The page (counted from 1) that the byte at `offset` is on.
+    pub fn page_at(&self, offset: usize) -> usize {
+        1 + self.page_starts.partition_point(|&start| start <= offset)
+    }
+
+    /// The bytes of `text` that are page `page` (counted from 1).
+    pub fn page_range(&self, page: usize) -> std::ops::Range<usize> {
+        let start = match page {
+            0 | 1 => 0,
+            _ => self
+                .page_starts
+                .get(page - 2)
+                .copied()
+                .unwrap_or(self.text.len()),
+        };
+        let end = self
+            .page_starts
+            .get(page.max(1) - 1)
+            // Without the line break that stands for the page break.
+            .map_or(self.text.len(), |next| next - 1);
+        start..end.max(start)
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.page_starts.len() + 1
+    }
 }
 
 /// Load a document's text (at most `max_bytes`) and locate up to
@@ -524,10 +559,19 @@ pub fn preview(
         text.truncate(cut);
     }
     let highlights = merge_ranges(&plan.matcher.find(&text, max_matches));
+    // Page breaks are kept in the index as form feeds: one byte, as is the
+    // line break put in their place, so the ranges stay where they are.
+    let page_starts: Vec<usize> = memchr::memchr_iter(PAGE_BREAK as u8, text.as_bytes())
+        .map(|at| at + 1)
+        .collect();
+    if !page_starts.is_empty() {
+        text = text.replace(PAGE_BREAK, "\n");
+    }
     Ok(Some(Preview {
         text,
         highlights,
         truncated,
+        page_starts,
     }))
 }
 
@@ -907,6 +951,66 @@ mod tests {
         let png = table.find_path(&sep("/r/Photos/report.png")).unwrap();
         let png = table.id(png);
         assert_eq!(snippet(&f.content, &results.plan, png, 200).unwrap(), None);
+    }
+
+    #[test]
+    fn previews_know_their_pages() {
+        let f = fixture_of(&[
+            (
+                "scan.pdf",
+                100,
+                1,
+                Some("Harbour ledger\nof the Pelican\u{c}\u{c}The lighthouse keeper\u{c}counted the pelican twice"),
+            ),
+            ("plain.txt", 100, 1, Some("one pelican\nand another")),
+        ]);
+        let results = f.run(&SearchRequest {
+            text: "pelican".into(),
+            ..Default::default()
+        });
+        let id_of = |name: &str| {
+            results
+                .hits
+                .iter()
+                .map(|hit| hit.id)
+                .find(|&id| f.table.info(f.table.index_of_id(id).unwrap()).name == name)
+                .unwrap()
+        };
+        let p = preview(&f.content, &results.plan, id_of("scan.pdf"), 1 << 20, 100)
+            .unwrap()
+            .unwrap();
+        // Page breaks read as line breaks; the matches are where they were.
+        assert_eq!(
+            p.text,
+            "Harbour ledger\nof the Pelican\n\nThe lighthouse keeper\ncounted the pelican twice"
+        );
+        let marked: Vec<&str> = p.highlights.iter().map(|&(a, b)| &p.text[a..b]).collect();
+        assert_eq!(marked, ["Pelican", "pelican"]);
+        assert_eq!(p.page_count(), 4);
+        let pages: Vec<usize> = p.highlights.iter().map(|&(a, _)| p.page_at(a)).collect();
+        assert_eq!(pages, [1, 4]);
+        assert_eq!(&p.text[p.page_range(1)], "Harbour ledger\nof the Pelican");
+        assert_eq!(&p.text[p.page_range(2)], "");
+        assert_eq!(&p.text[p.page_range(3)], "The lighthouse keeper");
+        assert_eq!(&p.text[p.page_range(4)], "counted the pelican twice");
+        assert_eq!(&p.text[p.page_range(5)], "");
+        assert_eq!(p.page_at(0), 1);
+        assert_eq!(p.page_at(p.text.len()), 4);
+        // Lines are counted through the pages.
+        let lines = crate::textmatch::match_lines(&p.text, &p.highlights, 10, 200);
+        let numbers: Vec<(usize, usize)> = lines
+            .iter()
+            .map(|line| (line.number, p.page_at(line.start)))
+            .collect();
+        assert_eq!(numbers, [(2, 1), (5, 4)]);
+
+        let p = preview(&f.content, &results.plan, id_of("plain.txt"), 1 << 20, 100)
+            .unwrap()
+            .unwrap();
+        assert!(p.page_starts.is_empty());
+        assert_eq!(p.page_count(), 1);
+        assert_eq!(p.page_at(20), 1);
+        assert_eq!(p.page_range(1), 0..p.text.len());
     }
 
     impl Fixture {

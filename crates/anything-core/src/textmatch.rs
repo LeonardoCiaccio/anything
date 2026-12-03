@@ -460,6 +460,8 @@ pub fn make_snippet(text: &str, matches: &[TextMatch], max_bytes: usize) -> Snip
 pub struct MatchLine {
     /// 1-based line number.
     pub number: usize,
+    /// Where `text` begins in the document, in bytes.
+    pub start: usize,
     pub text: String,
     /// Byte ranges of `text` to highlight.
     pub highlights: Vec<(usize, usize)>,
@@ -527,6 +529,7 @@ pub fn match_lines(
             .collect();
         out.push(MatchLine {
             number: line_number,
+            start: cut_start,
             text: line_text.to_string(),
             highlights,
         });

@@ -156,6 +156,64 @@ file size, and starts a new worker when one crashes or is killed. A file
 that cannot be read is recorded as such and not tried again until it
 changes.
 
+The text of a PDF keeps its pages apart (a form feed between them, as
+`pdftotext` writes it), which is what lets a match say which page it is on.
+
+## Reading scans (`ocr/`)
+
+Some pages have no text to extract: they are pictures of text. Reading them
+is a different kind of work — seconds for a page instead of milliseconds for
+a document — so the engine has a second lane for it.
+
+```text
+  first lane (extraction)                 second lane (recognition)
+  ───────────────────────                 ─────────────────────────
+  PDF ─▶ text of every page ─┬─▶ index    scanned pages ─▶ draw ─▶ recognise ─┐
+         + which pages are   │                  ▲                             │
+           scans ────────────┼──────────────────┘          text of the whole ◀┘
+  picture ───────────────────┘                             document ─▶ index
+```
+
+- **Finding scans** (`extract/pdf.rs`). While a PDF's text is extracted,
+  every page with little or no text is classified by `pdf_oxide` (is the
+  page covered by an image?), and pages whose text is unreadable (fonts
+  without a usable character map) are caught by its quality check. A
+  document with such pages is indexed at once with the text it has, and
+  marked `Scanned` in the file table; pictures (`ContentKind::Image`) go to
+  the second lane directly.
+- **Drawing pages** (`ocr/picture.rs`). A page is rendered at 200 dpi by
+  `pdf_oxide`'s renderer and turned into a grey picture; picture files are
+  decoded with the `image` crate (respecting the EXIF orientation, every
+  page of a multi-page TIFF).
+- **Recognising** (`ocr/tesseract.rs`, `ocr/winrt.rs`). `Recognizer` is one
+  of two back ends found at run time: the recogniser that is part of
+  Windows (`Windows.Media.Ocr`), or the `tesseract` program, which is given
+  the picture on its standard input and answers with words and their
+  boxes. Tesseract is asked a second time, with orientation detection, when
+  a page full of words comes back with little confidence — the sign of a
+  page that is sideways or upside down.
+- **Remembering** (`ocr/cache.rs`). Every page that was read is appended to a
+  small file under `ocr/` in the data directory, named by a hash of the
+  file's size and samples of its content together with the recogniser and
+  its languages. A copy of a document, a restored backup or a rebuilt index
+  therefore costs no second reading, and a long document that was
+  interrupted carries on at the page where it stopped. The words keep their
+  positions on the page.
+- **Scheduling** (`engine.rs`). The second lane has few threads of its own
+  (a quarter of the cores, at most four) and never holds up the first. It
+  takes the newest documents first and draws up its queue anew whenever
+  something arrives, so a scan saved a minute ago does not wait behind an
+  archive of old ones. What it produces replaces the document's entry in
+  the content index (own text and recognised text, page by page), and the
+  row moves from `Scanned` to `Indexed` — after the commit, as always.
+  Commits are spaced out while only this lane is at work.
+- **Isolation.** Drawing and recognising run in the worker process like
+  every other parser, one page per request with its own time limit.
+
+Without a recogniser the lane simply stays empty: scans keep their `Scanned`
+mark, and the engine looks for a recogniser again every two minutes while
+any are waiting.
+
 ## The window (`crates/anything-gui`)
 
 The window is an immediate-mode egui application.
@@ -231,6 +289,11 @@ none, `main` blocks on the queue.
 - `crates/anything-core/tests/engine.rs` drives a whole engine against a
   temporary directory: scanning, incremental updates, live watching,
   crash recovery, read-only followers.
+- `crates/anything-core/tests/ocr.rs` reads scanned fixtures with whatever
+  recogniser the computer has; `tests/reading.rs` drives the engine's second
+  lane, mostly with a stand-in for Tesseract (a shell script) so that the
+  order of work, the cache and the failure cases can be told exactly.
+  Without a recogniser the tests that need one skip themselves.
 - `crates/anything-cli/tests/cli.rs` runs the command line program end to
   end.
 

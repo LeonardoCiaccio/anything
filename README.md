@@ -5,7 +5,8 @@
 Anything is a desktop search tool for Linux and Windows, written in Rust. Like
 [Everything](https://www.voidtools.com/), it lists files as fast as you can
 type. Unlike Everything, it also looks *inside* your files: PDF, Word, Excel,
-PowerPoint, OpenDocument, RTF, e-books, web pages, plain text and source code.
+PowerPoint, OpenDocument, RTF, e-books, web pages, plain text and source code
+— and scanned documents and pictures, which it reads with text recognition.
 
 ![Anything searching a Documents folder](docs/screenshot-dark.png)
 
@@ -24,6 +25,9 @@ PowerPoint, OpenDocument, RTF, e-books, web pages, plain text and source code.
   and document text; each result shows where the words were found.
 - **Reads real documents.** PDF, DOCX, XLSX, PPTX, the older DOC, XLS and PPT,
   OpenDocument, RTF, EPUB, HTML and a few hundred text and code formats.
+- **Reads scans, too.** Scanned PDFs, faxes, photographed letters and
+  screenshots are read by text recognition (OCR) in the background, with
+  what Windows has built in or with Tesseract on Linux.
 - **Fast indexing.** About 80 MB of text per second on a 4-core laptop-class
   machine; a re-scan of an unchanged tree of 40,000 files takes 0.1 s.
 - **Always current.** The index follows changes on disk while the program
@@ -214,6 +218,9 @@ The settings have three pages: **Folders**, **Indexing** and **General**.
   by name (256 MB by default).
 - **Include hidden files and folders** — off by default.
 - **Update the index as files change** — on by default.
+- **Read the text in scanned documents**, **Read pictures as well**,
+  **Languages** and **Read at most … scanned pages of a document** — see
+  [Scanned documents and pictures](#scanned-documents-and-pictures).
 - **Skip files and folders matching** — one pattern per line. A plain name
   such as `node_modules` or `*.tmp` matches anywhere; a pattern with a path
   separator such as `build/output` matches that path.
@@ -238,15 +245,63 @@ The settings have three pages: **Folders**, **Indexing** and **General**.
 | Web pages | `html` `htm` `xhtml` `xht` `shtml` `mht` `mhtml` |
 | Text | `txt` `md` `rst` `log` `csv` `tsv` `json` `xml` `yaml` `toml` `ini` `tex` `srt` `eml` `ics` `svg` and about 60 more |
 | Source code | over 200 extensions: C, C++, C#, Java, Kotlin, Python, Rust, Go, JavaScript, TypeScript, PHP, Ruby, Swift, shell, SQL, … |
+| Scans and pictures | scanned pages of `pdf` files; `jpg` `jpeg` `png` `tif` `tiff` `bmp` `gif` `webp` — see [below](#scanned-documents-and-pictures) |
 | Anything else | found by name; read as text when it turns out to be text |
 
 Text files may be UTF-8, UTF-16 or a legacy encoding such as Windows-1252 or
 Shift-JIS; the encoding is detected. Up to 16 MB of text is indexed per file.
 
-Not read: scanned documents without a text layer (there is no OCR),
-password-protected documents, and the contents of archives. These files are
-still found by name, and the status bar tells you how many files had no
-readable text.
+Not read: password-protected documents, the contents of archives, and
+handwriting. These files are still found by name, and the status bar tells
+you how many files had no readable text.
+
+### Scanned documents and pictures
+
+A scan is a picture of a page: the file holds no letters, only dots.
+Anything notices such pages — whole documents, or single pages inside an
+otherwise ordinary PDF — and reads them with text recognition (OCR).
+Pictures are read the same way, which makes screenshots, photographed
+letters and faxes searchable too.
+
+- **It happens in the background.** Recognising a page takes a few seconds,
+  so scans are read after everything else, the newest first, on a quarter
+  of the processor's cores. The status bar shows what is being read and how
+  much is left. Searching works meanwhile, a document's typed pages are
+  found from the start, and scans join the results as they are done. Quit
+  whenever you like: Anything carries on where it stopped, and no page is
+  read twice.
+- **Windows** reads with the recogniser that is part of Windows 10 and 11.
+  It knows the languages that have *optical character recognition*
+  installed — normally your display language; add others under *Settings ›
+  Time & language › Language & region*, in the options of a language.
+- **Linux** reads with [Tesseract](https://github.com/tesseract-ocr/tesseract)
+  (version 4 or newer) once it is installed:
+
+  ```sh
+  sudo apt install tesseract-ocr                     # Debian, Ubuntu: English included
+  sudo apt install tesseract-ocr-deu                 # … and one package per further language
+  sudo dnf install tesseract tesseract-langpack-deu  # Fedora
+  sudo pacman -S tesseract tesseract-data-eng        # Arch
+  ```
+
+  The `.deb` package recommends `tesseract-ocr`, so `apt` installs it along
+  with Anything unless told otherwise. Tesseract is used on Windows as well
+  when it is installed and Windows itself has no language to read with.
+- **Without a recogniser nothing breaks.** Scans are found by name, the
+  status bar says how many are unread, and they are read once a recogniser
+  is there — Anything looks for one every couple of minutes.
+- **Languages.** Pages are read in the languages your system is set up for.
+  Choose others under **Settings › Indexing** (Tesseract reads up to three
+  at a time, Windows one). A change applies to what is read from then on.
+- **Limits.** The first 200 scanned pages of a document are read; the
+  number can be changed, and `all` lifts the limit. Pictures of less than
+  2 KB — icons — are left alone. A page that is upside down or on its side
+  is read by Tesseract when its orientation data (`tesseract-ocr-osd`) is
+  installed.
+
+What was recognised is kept next to the index, so rebuilding the index, or
+meeting a copy of the same file somewhere else, costs no second reading.
+Like everything else, text recognition happens on your computer only.
 
 ## Command line
 
@@ -262,7 +317,8 @@ anything-cli search budget -p | xargs -d '\n' ls -l   # paths only, for scripts
 anything-cli status                          # what is indexed
 anything-cli roots                           # list, add or remove indexed folders
 anything-cli watch                           # keep the index current until Ctrl-C
-anything-cli extract report.pdf              # print the text Anything reads from a file
+anything-cli index --no-ocr ~/Scans          # the same, leaving text recognition for a later run
+anything-cli extract report.pdf              # print the text Anything reads from a file, scans included
 anything-cli syntax                          # the search syntax
 ```
 
@@ -270,8 +326,10 @@ anything-cli syntax                          # the search syntax
 shell conditions. Useful options: `--limit`,
 `--sort name|path|size|modified|type`, `--reverse`, `--case-sensitive`,
 `--word`, `--regex`, `--exact` (no correction of misspelt words),
-`--max-lines`. Notes about corrected words and suggested spellings go to
-standard error, so they never end up in piped output.
+`--max-lines`. Matches are shown with their line number, or with their page
+(`p. 12`) in documents that have pages. Notes about corrected words and
+suggested spellings go to standard error, so they never end up in piped
+output.
 
 Only one program at a time updates the index. While Anything is running,
 `anything-cli search` simply reads the index it maintains.

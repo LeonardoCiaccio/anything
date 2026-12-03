@@ -11,6 +11,7 @@ pub mod filetypes;
 pub mod fuzzy;
 pub mod logging;
 pub mod matcher;
+pub mod ocr;
 pub mod query;
 pub mod search;
 pub mod table;

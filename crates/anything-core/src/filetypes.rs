@@ -33,6 +33,9 @@ pub enum ContentKind {
     Odf = 10,
     Epub = 11,
     Rtf = 12,
+    /// A picture. It has no text of its own: what is written in it is read
+    /// by text recognition (see [`crate::ocr`]).
+    Image = 13,
 }
 
 impl ContentKind {
@@ -50,6 +53,7 @@ impl ContentKind {
             10 => ContentKind::Odf,
             11 => ContentKind::Epub,
             12 => ContentKind::Rtf,
+            13 => ContentKind::Image,
             _ => return None,
         })
     }
@@ -75,6 +79,7 @@ impl ContentKind {
             ContentKind::Odf => "odf",
             ContentKind::Epub => "epub",
             ContentKind::Rtf => "rtf",
+            ContentKind::Image => "image",
         }
     }
 }
@@ -547,6 +552,21 @@ pub fn content_kind_for_ext(ext: &str) -> Option<ContentKind> {
     })
 }
 
+/// Picture formats whose text can be recognised (lower-case extensions).
+pub const OCR_IMAGE_EXTS: &[&str] = &[
+    "jpg", "jpeg", "jpe", "png", "bmp", "tif", "tiff", "gif", "webp",
+];
+
+/// Is `name` a picture that text recognition can read?
+pub fn is_ocr_image_name(name: &str) -> bool {
+    extension_of(name).is_some_and(|ext| {
+        ext.len() <= 16 && {
+            let mut buf = [0u8; 16];
+            OCR_IMAGE_EXTS.contains(&lower_ascii(ext, &mut buf))
+        }
+    })
+}
+
 /// Well-known extension-less text files.
 pub fn is_known_text_name(name: &str) -> bool {
     const NAMES: &[&str] = &[
@@ -661,6 +681,15 @@ mod tests {
         assert_eq!(content_kind_for_name("index.html"), Some(ContentKind::Html));
         assert_eq!(content_kind_for_name("README"), Some(ContentKind::Text));
         assert_eq!(content_kind_for_name("photo.jpg"), None);
+        assert!(is_ocr_image_name("photo.JPG"));
+        assert!(is_ocr_image_name("scan.tiff"));
+        assert!(!is_ocr_image_name("drawing.svg"));
+        assert!(!is_ocr_image_name("clip.heic"));
+        assert!(!is_ocr_image_name("png"));
+        assert_eq!(
+            ContentKind::from_u8(ContentKind::Image as u8),
+            Some(ContentKind::Image)
+        );
         assert_eq!(content_kind_for_name("noext"), None);
     }
 
