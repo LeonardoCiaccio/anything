@@ -244,8 +244,11 @@ packaging/windows/package.sh <folder with anything.exe and anything-cli.exe> dis
   version running, has been run on Linux and — the Windows programs under
   Wine — with the Windows installer, against a release served from the same
   computer and signed with a key made for the trial.
-- That a Windows computer accepts GitHub's certificate and refuses ones it
-  should not is tested on GitHub's Windows machines with every push.
+- That a Windows computer believes GitHub's certificate through the
+  system's own checking, and takes no answer from servers that show a
+  certificate it should not accept, is tested on GitHub's Windows machines
+  with every push (`the_real_feed_can_be_asked`; the second half only says
+  something while those test servers can be reached).
 - Signing with a certificate from a file has been run with a self-made
   certificate: both programs, the uninstaller inside the installer, and the
   installer, with a timestamp, all verified afterwards.

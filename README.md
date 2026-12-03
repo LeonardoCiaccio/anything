@@ -272,11 +272,12 @@ status bar says so:
 
 - **Install and restart** fetches the new version, checks it, puts it in
   place and starts Anything again. It is offered where Anything was
-  installed by its setup program (Windows) or by its `install.sh` (Linux),
-  and the release is signed.
-- Otherwise — the portable `.zip`, the Debian package, a copy you built
-  yourself — **Open the download page** takes you to the new version, and
-  you install it the way you installed this one.
+  installed by its setup program (Windows) or by its `install.sh` into your
+  own account (Linux), and the release is signed.
+- Otherwise — the portable `.zip`, the Debian package, an installation for
+  all users, a copy you built yourself — **Open the download page** takes
+  you to the new version, and you install it the way you installed this
+  one.
 - **What's new** shows the release's page. **Later** asks again the next
   time Anything starts; **Skip this version** keeps quiet until there is a
   version after that one. Either way the new version stays on offer in the
