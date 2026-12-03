@@ -1,0 +1,13 @@
+# Extra Cargo settings for CI, passed with `--config .github/cargo-ci.toml`.
+#
+# Local dev builds optimise the dependencies so that indexing stays quick in
+# debug runs. In CI the time to compile matters more than the speed of the
+# tests, so nothing is optimised there and no debug information is written.
+[profile.dev]
+debug = 0
+
+[profile.dev.package."*"]
+opt-level = 0
+
+[profile.test]
+debug = 0

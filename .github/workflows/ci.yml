@@ -35,7 +35,9 @@ jobs:
           rustup default "$LINT_TOOLCHAIN"
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # .github/cargo-ci.toml: nothing optimised, no debug information, which
+      # builds several times quicker than the development profile.
+      - run: cargo clippy --workspace --all-targets --locked --config .github/cargo-ci.toml -- -D warnings
 
   test:
     name: Test (${{ matrix.name }})
@@ -55,4 +57,4 @@ jobs:
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast --config .github/cargo-ci.toml

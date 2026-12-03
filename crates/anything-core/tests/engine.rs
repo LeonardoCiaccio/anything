@@ -89,10 +89,13 @@ fn run(engine: &Engine, text: &str, mode: SearchMode) -> SearchResults {
 
 fn names(engine: &Engine, text: &str, mode: SearchMode) -> Vec<String> {
     let results = run(engine, text, mode);
+    // With live updates an entry can disappear between the search and the
+    // lookup; such a hit is simply no longer there.
     let mut names: Vec<String> = results
         .hits
         .iter()
-        .map(|h| engine.entry(h.id).unwrap().name)
+        .filter_map(|h| engine.entry(h.id))
+        .map(|info| info.name)
         .collect();
     names.sort();
     names
