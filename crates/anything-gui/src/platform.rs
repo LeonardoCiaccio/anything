@@ -17,6 +17,18 @@ pub fn open_path(path: &str) -> Result<(), String> {
     })
 }
 
+/// Open a PDF at a page (counted from 1), when its viewer can be told the
+/// page; otherwise as [`open_path`] does.
+pub fn open_at_page(path: &str, page: u32) -> Result<(), String> {
+    if !Path::new(path).exists() {
+        return Err(format!("{path} no longer exists"));
+    }
+    if page > 1 && crate::openpage::start_at_page(path, page) {
+        return Ok(());
+    }
+    open_path(path)
+}
+
 /// Show a file in the system file manager, selected where possible.
 pub fn reveal_path(path: &str) -> Result<(), String> {
     if !Path::new(path).exists() {
@@ -97,7 +109,6 @@ fn reveal_existing(path: &str) -> Result<(), String> {
 }
 
 /// `file://` URI for an absolute path (percent-encoded).
-#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 pub fn file_uri(path: &str) -> String {
     let mut uri = String::from("file://");
     for &byte in path.as_bytes() {

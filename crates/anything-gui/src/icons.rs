@@ -103,6 +103,12 @@ pub enum Symbol {
     Up,
     /// Triangle pointing down.
     Down,
+    /// Triangle pointing left.
+    Left,
+    /// Triangle pointing right.
+    Right,
+    Plus,
+    Minus,
     /// A cross, for "clear" and "close".
     Close,
     /// A cog wheel, for settings.
@@ -126,6 +132,27 @@ pub fn paint_symbol(painter: &Painter, rect: Rect, symbol: Symbol, color: Color3
                 color,
                 Stroke::NONE,
             ));
+        }
+        Symbol::Left | Symbol::Right => {
+            let dir = if symbol == Symbol::Left { -1.0 } else { 1.0 };
+            let (w, h) = (r * 0.55, r * 0.95);
+            painter.add(Shape::convex_polygon(
+                vec![
+                    pos2(c.x - dir * w, c.y - h),
+                    pos2(c.x - dir * w, c.y + h),
+                    pos2(c.x + dir * w, c.y),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        Symbol::Plus | Symbol::Minus => {
+            let d = r * 0.9;
+            let stroke = Stroke::new((r * 0.28).max(1.3), color);
+            painter.line_segment([c - vec2(d, 0.0), c + vec2(d, 0.0)], stroke);
+            if symbol == Symbol::Plus {
+                painter.line_segment([c - vec2(0.0, d), c + vec2(0.0, d)], stroke);
+            }
         }
         Symbol::Close => {
             let d = r * 0.8;

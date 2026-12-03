@@ -35,6 +35,8 @@ pub struct UiState {
     pub regex: bool,
     /// Try similar words when a search finds nothing.
     pub typo_tolerance: bool,
+    /// Preview PDFs and pictures as they look (and not as their text).
+    pub preview_pages: bool,
 }
 
 impl Default for UiState {
@@ -47,6 +49,7 @@ impl Default for UiState {
             whole_word: false,
             regex: false,
             typo_tolerance: true,
+            preview_pages: true,
         }
     }
 }
@@ -542,7 +545,16 @@ impl AnythingApp {
 
     fn open_row(&mut self, row: usize) {
         if let Some(path) = self.path_of_row(row) {
-            self.launch(move || platform::open_path(&path));
+            // A document that is being previewed opens where the preview is.
+            let page = self
+                .results
+                .id_at(row)
+                .filter(|_| self.state.show_preview)
+                .and_then(|id| self.preview.page_to_open(id));
+            self.launch(move || match page {
+                Some(page) => platform::open_at_page(&path, page),
+                None => platform::open_path(&path),
+            });
         }
     }
 
@@ -1404,13 +1416,16 @@ impl eframe::App for AnythingApp {
                     .selected_id()
                     .and_then(|id| self.results.row_info(id));
                 self.preview.show(self.results.set(), selected);
+                self.preview.as_pages = self.state.preview_pages;
                 let width = ui.available_width();
                 egui::Panel::right("preview")
                     .resizable(true)
                     .default_size((width * 0.4).clamp(280.0, 640.0))
                     .min_size(240.0)
                     .show(ui, |ui| {
-                        if let Some(action) = self.preview.ui(ui, &palette) {
+                        let action = self.preview.ui(ui, &palette);
+                        self.state.preview_pages = self.preview.as_pages;
+                        if let Some(action) = action {
                             if let Some(row) = self.results.selected() {
                                 match action {
                                     PreviewAction::Open => self.open_row(row),

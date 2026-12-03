@@ -15,9 +15,11 @@ use crate::extract::ExtractError;
 /// Words the recogniser is less sure of than this (0–100) are noise more
 /// often than not: specks, picture detail, ruled lines.
 const MIN_CONFIDENCE: f32 = 30.0;
-/// A page whose words average below this was probably read the wrong way
-/// up.
+/// A page whose words, the discarded ones included, average below this
+/// was probably read the wrong way up.
 const DOUBTFUL_PAGE: f32 = 60.0;
+/// Fewer words than this say nothing about the page.
+const WORDS_TO_JUDGE: usize = 5;
 /// Pictures narrower and lower than this are enlarged before reading: text
 /// on a screen is far smaller than Tesseract was trained for.
 const ENLARGE_BELOW: u32 = 1800;
@@ -214,18 +216,21 @@ pub fn choose_languages(available: &[String], wanted: &[String], system: &[Strin
 /// What one run of the program made of a page.
 struct Reading {
     lines: Vec<Vec<RawWord>>,
+    /// The words kept, and the sum of their confidences.
     words: usize,
-    /// Sum of the confidences of the words kept.
     confidence: f32,
+    /// The words the program thought it saw, kept or not, and the sum of
+    /// their confidences.
+    seen: usize,
+    seen_confidence: f32,
 }
 
 impl Reading {
-    fn mean_confidence(&self) -> f32 {
-        if self.words == 0 {
-            0.0
-        } else {
-            self.confidence / self.words as f32
-        }
+    /// Plenty of words, most of them guesses. The words that were kept do
+    /// not tell: on a page read upside down they are the few that came out
+    /// convincing by chance.
+    fn doubtful(&self) -> bool {
+        self.seen >= WORDS_TO_JUDGE && self.seen_confidence < DOUBTFUL_PAGE * self.seen as f32
     }
 }
 
@@ -244,9 +249,9 @@ pub fn recognize(
     };
     let image = picture.to_pgm();
     let mut reading = run(exe, &image, languages, false)?;
-    // Plenty of words, none of them convincing: the page is probably on
-    // its side or upside down. Let the program work out which way is up.
-    if orientation && reading.words >= 5 && reading.mean_confidence() < DOUBTFUL_PAGE {
+    // The page is probably on its side or upside down. Let the program
+    // work out which way is up.
+    if orientation && reading.doubtful() {
         if let Ok(second) = run(exe, &image, languages, true) {
             if second.confidence > reading.confidence {
                 reading = second;
@@ -305,6 +310,8 @@ fn parse_tsv(tsv: &str) -> Reading {
         lines: Vec::new(),
         words: 0,
         confidence: 0.0,
+        seen: 0,
+        seen_confidence: 0.0,
     };
     let mut current: Option<(u32, u32, u32)> = None;
     for row in tsv.lines() {
@@ -319,7 +326,12 @@ fn parse_tsv(tsv: &str) -> Reading {
             continue;
         };
         let text = fields[11].trim();
-        if confidence < MIN_CONFIDENCE || !text.chars().any(char::is_alphanumeric) {
+        if confidence < 0.0 || !text.chars().any(char::is_alphanumeric) {
+            continue;
+        }
+        reading.seen += 1;
+        reading.seen_confidence += confidence;
+        if confidence < MIN_CONFIDENCE {
             continue;
         }
         let line = (
@@ -455,12 +467,35 @@ mod tests {
             vec![vec!["Quarterly", "maintenance"], vec!["The"], vec!["§14"]]
         );
         assert_eq!(reading.words, 4);
-        assert!((reading.mean_confidence() - 88.1).abs() < 0.1);
+        assert!((reading.confidence - 352.4).abs() < 0.1);
+        // The smudge was seen too.
+        assert_eq!(reading.seen, 5);
+        assert!((reading.seen_confidence - 364.4).abs() < 0.1);
+        assert!(!reading.doubtful());
         assert_eq!(reading.lines[0][0].left, 112.0);
         assert_eq!(reading.lines[0][0].height, 49.0);
 
         let nothing = parse_tsv("level\tpage_num\n");
         assert_eq!(nothing.words, 0);
-        assert_eq!(nothing.mean_confidence(), 0.0);
+        assert!(!nothing.doubtful());
+    }
+
+    #[test]
+    fn a_page_of_guesses_is_doubted() {
+        let reading = |seen: usize, seen_confidence: f32, words: usize, confidence: f32| Reading {
+            lines: Vec::new(),
+            words,
+            confidence,
+            seen,
+            seen_confidence,
+        };
+        // A dense page read upside down: half of its words were discarded,
+        // and the rest came out convincing enough by chance.
+        assert!(reading(250, 7725.0, 114, 6950.0).doubtful());
+        // The same page the right way up.
+        assert!(!reading(246, 23470.0, 244, 23400.0).doubtful());
+        // Too little to tell: a logo, a page number.
+        assert!(!reading(4, 60.0, 0, 0.0).doubtful());
+        assert!(reading(5, 100.0, 0, 0.0).doubtful());
     }
 }

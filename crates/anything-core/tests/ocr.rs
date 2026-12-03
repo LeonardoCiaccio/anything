@@ -211,11 +211,28 @@ fn a_page_the_wrong_way_up_is_read() {
         return;
     }
     let (_, page) = read("upside-down.png", 0).unwrap();
-    if page.text().to_lowercase().contains("porcupine") {
-        assert_reads(&page, &["scanner", "porcupine quartet", "Valparaiso"]);
-    } else {
+    if !page.text().to_lowercase().contains("porcupine") {
         eprintln!("orientation data is not installed: the page stays unread");
+        return;
     }
+    assert_reads(&page, &["scanner", "porcupine quartet", "Valparaiso"]);
+    // A page full of writing: read the wrong way up, enough of it looks
+    // like words for the reading to pass as a poor one.
+    let (_, page) = read("upside-down-page.png", 0).unwrap();
+    assert_reads(
+        &page,
+        &[
+            "allotment society",
+            "hedgehog sanctuary",
+            "railway embankment",
+            "quarter past nine",
+        ],
+    );
+    // The words are where they are written: the heading, first in the
+    // text, is at the bottom of the picture.
+    let heading = &page.lines[0][0];
+    assert_eq!(heading.text, "Minutes");
+    assert!(heading.rect[1] > (UNITS / 2) as u16, "{:?}", heading.rect);
 }
 
 #[test]

@@ -14,7 +14,7 @@
 //! The worker also does the text recognition (see [`crate::ocr`]): drawing
 //! a page of an arbitrary PDF and decoding an arbitrary picture are no
 //! safer than parsing one, and a page that takes forever is cut short the
-//! same way.
+//! same way. So is drawing a page for the preview (see [`crate::pageview`]).
 
 use std::ffi::OsString;
 use std::io::{self, BufReader, BufWriter, Read, Write};
@@ -27,6 +27,7 @@ use crossbeam_channel::{bounded, Receiver, RecvTimeoutError};
 use crate::extract::{extract_document, panic_message, ExtractError, ExtractOptions, Extracted};
 use crate::filetypes::ContentKind;
 use crate::ocr::{picture, PageText, RecognizedPage, Recognizer};
+use crate::pageview::{self, PageView};
 
 /// First command-line argument that turns the executable into a worker.
 pub const WORKER_ARG: &str = "--anything-worker";
@@ -45,6 +46,8 @@ const MAX_REQUEST: usize = 1 << 20;
 /// Operation code for recognising a page; smaller codes are the
 /// [`ContentKind`] of a document to extract.
 const OP_RECOGNIZE: u8 = 0x80;
+/// Operation code for drawing a page.
+const OP_VIEW: u8 = 0x81;
 
 /// Fixed part of a request: operation, a number, length of the extra data.
 const REQUEST_HEAD: usize = 1 + 8 + 4;
@@ -152,6 +155,8 @@ fn serve(input: &mut impl Read, output: &mut impl Write) -> io::Result<()> {
 
         let result = if op == OP_RECOGNIZE {
             recognize_request(path, number as u32, extra).map(|page| encode_page(&page))
+        } else if op == OP_VIEW {
+            view_request(path, number as u32, extra).map(|view| view.encode())
         } else {
             // A document kept open for its pages is in the way now.
             picture::forget_pdf();
@@ -199,6 +204,16 @@ fn recognize_request(path: &Path, page: u32, extra: &[u8]) -> Result<RecognizedP
     let (recognizer, languages) =
         decode_reader(extra).ok_or_else(|| ExtractError::Parse("unknown recogniser".into()))?;
     recognize_guarded(&recognizer, path, page, &languages)
+}
+
+fn view_request(path: &Path, page: u32, extra: &[u8]) -> Result<PageView, ExtractError> {
+    let side = |at: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(extra.get(at..at + 4)?.try_into().ok()?))
+    };
+    let fit = side(0)
+        .zip(side(4))
+        .ok_or_else(|| ExtractError::Parse("no size to draw the page at".into()))?;
+    pageview::draw_guarded(path, page, fit)
 }
 
 /// Recognise a page in this process; a panic in a decoder or the renderer
@@ -415,6 +430,22 @@ impl WorkerClient {
         decode_page(&body).ok_or(ExtractError::Crashed)
     }
 
+    /// Draw one page of a PDF or a picture, no wider and no higher than
+    /// `fit`.
+    pub fn view(
+        &mut self,
+        path: &Path,
+        page: u32,
+        fit: (u32, u32),
+        timeout: Duration,
+    ) -> Result<PageView, ExtractError> {
+        let mut size = fit.0.to_le_bytes().to_vec();
+        size.extend_from_slice(&fit.1.to_le_bytes());
+        let request = encode_request(OP_VIEW, page as u64, &size, path);
+        let body = self.call(&request, timeout)?;
+        PageView::decode(&body).ok_or(ExtractError::Crashed)
+    }
+
     /// Send a request and wait for the answer: its body, or the error it
     /// reports.
     fn call(&mut self, request: &[u8], timeout: Duration) -> Result<Vec<u8>, ExtractError> {
@@ -588,6 +619,59 @@ mod tests {
             ExtractError::Parse(message) if message.contains("recogniser")
         ));
         assert!(read_response(&mut stream).is_err());
+    }
+
+    #[test]
+    fn pages_are_drawn_on_request() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let document = fixtures.join("pages/turned.pdf");
+        let size = |width: u32, height: u32| {
+            let mut size = width.to_le_bytes().to_vec();
+            size.extend_from_slice(&height.to_le_bytes());
+            size
+        };
+        let mut requests = Vec::new();
+        requests.extend(encode_request(OP_VIEW, 0, &size(300, 500), &document));
+        // The document stays open for its next page.
+        requests.extend(encode_request(OP_VIEW, 4, &size(300, 500), &document));
+        requests.extend(encode_request(OP_VIEW, 5, &size(300, 500), &document));
+        requests.extend(encode_request(OP_VIEW, 0, &[1, 2, 3], &document));
+        requests.extend(encode_request(
+            OP_VIEW,
+            0,
+            &size(300, 500),
+            &fixtures.join("utf8.txt"),
+        ));
+        let mut responses = Vec::new();
+        serve(&mut Cursor::new(requests), &mut responses).unwrap();
+        let mut stream = Cursor::new(responses);
+
+        let (code, body) = read_response(&mut stream).unwrap();
+        assert_eq!(code, 0);
+        let first = PageView::decode(&body).unwrap();
+        assert_eq!(first.pages, 5);
+        assert!(first.width <= 300 && first.height <= 500);
+        assert!(first.width > 250, "{}x{}", first.width, first.height);
+        assert_eq!(
+            first.rgb.len(),
+            first.width as usize * first.height as usize * 3
+        );
+        assert!(first.words.text().contains("kingfisher census"));
+
+        let (code, body) = read_response(&mut stream).unwrap();
+        assert_eq!(code, 0);
+        let cropped = PageView::decode(&body).unwrap();
+        assert!(cropped.words.text().contains("puffin register"));
+
+        for _ in 0..3 {
+            let (code, body) = read_response(&mut stream).unwrap();
+            assert!(matches!(
+                ExtractError::from_code(code, String::from_utf8(body).unwrap()),
+                ExtractError::Parse(_)
+            ));
+        }
+        assert!(read_response(&mut stream).is_err());
+        picture::forget_pdf();
     }
 
     #[test]

@@ -190,8 +190,10 @@ a document — so the engine has a second lane for it.
   Windows (`Windows.Media.Ocr`), or the `tesseract` program, which is given
   the picture on its standard input and answers with words and their
   boxes. Tesseract is asked a second time, with orientation detection, when
-  a page full of words comes back with little confidence — the sign of a
-  page that is sideways or upside down.
+  the words it saw on a page — the ones it discarded included — come back
+  with little confidence: the sign of a page that is sideways or upside
+  down. (The words it kept do not tell: on a full page read upside down,
+  enough of them come out convincing by chance.)
 - **Remembering** (`ocr/cache.rs`). Every page that was read is appended to a
   small file under `ocr/` in the data directory, named by a hash of the
   file's size and samples of its content together with the recogniser and
@@ -214,6 +216,45 @@ Without a recogniser the lane simply stays empty: scans keep their `Scanned`
 mark, and the engine looks for a recogniser again every two minutes while
 any are waiting.
 
+## Showing pages (`pageview.rs`)
+
+The preview shows a PDF or a picture as it looks, and marks the matches on
+it. Three things come together for that, and none of them knows where on a
+page a match of the *text* is:
+
+- **The picture of the page.** `pageview::draw` renders one page with
+  `pdf_oxide` at the size the pane needs (at most 4096 pixels a side and
+  12 million in all), or decodes a picture file and shrinks it to fit. It
+  runs in the worker process (`PageViewer`), so a page that crashes the
+  renderer costs a worker and not the window.
+- **The words on the page and where they are.** For typed pages they are
+  put together from single letters and their boxes (`typed_words`): the
+  letters are the one thing `pdf_oxide` reports in the page's own
+  coordinates whichever way the page is turned. `Frame` then does what the
+  renderer does with the crop box and `/Rotate`, so that the boxes land on
+  the ink. For scanned pages and pictures the words are the ones the
+  recogniser found, taken from the recognition cache
+  (`Engine::recognized_page`; the cache keeps a list of the recognisers
+  that have written to it, so that a page read last week in another
+  language is still found).
+- **The matches.** The preview knows the matches as ranges of the document's
+  text, and which page each is on (`Preview::page_at`). `pageview::locate`
+  finds them on the page by their letters, not by counting: the text of a
+  page and its words rarely agree on order, on hyphenation at line ends or
+  on where one word stops and the next begins. A match becomes a `Needle`
+  (its letters, and whether it begins and ends a word), and every place the
+  needle is written becomes a `Spot` with one box per line. The n-th match
+  of a word on a page is shown at its n-th place.
+
+All positions are fractions of the page (`UNITS`), so one drawing serves
+any size on screen, and a page is only drawn again when the pane has become
+noticeably wider or narrower.
+
+`scripts/make_page_fixtures.py` writes the test document for this: pages
+turned by 90, 180 and 270 degrees and a cropped one, each with words in
+known places (`tests/pageview.rs` checks that there is ink under every word
+box).
+
 ## The window (`crates/anything-gui`)
 
 The window is an immediate-mode egui application.
@@ -223,8 +264,15 @@ The window is an immediate-mode egui application.
 - `results.rs` — the result table. Rows are virtual: only visible rows are
   laid out, and their snippets are fetched by a small pool that always
   serves the most recently requested rows first.
-- `preview.rs` — the preview pane, paged so that very large documents stay
-  responsive.
+- `preview.rs` — the preview pane: the page with its matches marked for
+  PDFs and pictures (drawn on a thread of its own, see above), the text in
+  parts for everything else, so that very large documents stay responsive.
+- `openpage.rs` — opening a PDF at a page. There is no common way to ask
+  for that, so the module finds the viewer the desktop would start (the
+  default desktop entry on Linux, the associated program on Windows) and,
+  for the viewers whose command line it knows, starts it with the page;
+  everything else is opened the ordinary way. The table of viewers and the
+  building of command lines are plain functions with tests.
 - `settings.rs` — the settings dialog and the first-run screen.
 - `workers.rs` — two tiny primitives: `Latest` (a worker that only ever runs
   the newest job; used for searches and previews, so typing never waits for
@@ -289,6 +337,8 @@ none, `main` blocks on the queue.
 - `crates/anything-core/tests/engine.rs` drives a whole engine against a
   temporary directory: scanning, incremental updates, live watching,
   crash recovery, read-only followers.
+- `crates/anything-core/tests/pageview.rs` draws pages that are upright,
+  turned and cropped, and checks that the words are where the ink is.
 - `crates/anything-core/tests/ocr.rs` reads scanned fixtures with whatever
   recogniser the computer has; `tests/reading.rs` drives the engine's second
   lane, mostly with a stand-in for Tesseract (a shell script) so that the

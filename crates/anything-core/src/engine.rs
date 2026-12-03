@@ -54,7 +54,7 @@ use crate::content::{ContentError, ContentIndex, ContentPlan};
 use crate::extract::{ExtractError, ExtractOptions, Extracted};
 use crate::filetypes::ContentKind;
 use crate::ocr::cache::{Cache, Key};
-use crate::ocr::{Pages, Recognizer};
+use crate::ocr::{PageText, Pages, Recognizer};
 use crate::query::Now;
 use crate::search::{self, Preview, SearchError, SearchRequest, SearchResults, Suggestion};
 use crate::table::{split_path, ContentState, EntryInfo, FileTable, Meta};
@@ -567,6 +567,13 @@ impl Engine {
         search::preview(&self.shared.content, plan, id, max_bytes, max_matches)
             .ok()
             .flatten()
+    }
+
+    /// The words that were recognised on a scanned page (counted from 0)
+    /// of a file, and where on the page they are. `None` for a page that
+    /// has not been read.
+    pub fn recognized_page(&self, path: &Path, page: u32) -> Option<PageText> {
+        Cache::new(self.shared.paths.reading_cache_dir()).find_page(path, page)
     }
 
     /// Pick up changes written by the instance that owns the index
@@ -1401,12 +1408,16 @@ impl Coordinator {
             return;
         }
         self.stop_readers();
+        let cache = Cache::new(self.shared.paths.reading_cache_dir());
+        if let Err(e) = cache.note_reader(&id) {
+            log::warn!("text recognition cache: {e}");
+        }
         let reader = Arc::new(Reader {
             recognizer,
             languages,
             id,
             max_pages,
-            cache: Cache::new(self.shared.paths.reading_cache_dir()),
+            cache,
             called_off: AtomicBool::new(false),
             progress: self.progress.clone(),
         });

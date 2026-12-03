@@ -6,6 +6,7 @@ mod app;
 mod desktop;
 mod icon_art;
 mod icons;
+mod openpage;
 mod platform;
 mod preview;
 mod results;

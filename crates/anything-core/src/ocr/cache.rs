@@ -23,9 +23,12 @@ use sha2::{Digest, Sha256};
 use super::PageText;
 
 const HEADING: &str = "anything-ocr 1";
+/// The list of those who have read into the cache, one to a line.
+const READERS: &str = "readers.txt";
+const MAX_READERS: usize = 12;
 /// Change when pages are prepared differently (resolution, clean-up): what
 /// was read before is then no longer what would be read now.
-const RECIPE: &str = "recipe 1";
+const RECIPE: &str = "recipe 2";
 /// This much of the beginning, the middle and the end of a file goes into
 /// its name.
 const SAMPLE: u64 = 64 << 10;
@@ -37,14 +40,21 @@ pub struct Key(String);
 impl Key {
     /// `reader` says who reads (see [`super::Recognizer::id`]).
     pub fn for_file(path: &Path, reader: &str) -> io::Result<Key> {
+        Ok(Samples::of(path)?.key(reader))
+    }
+}
+
+/// What of a file goes into its name.
+struct Samples {
+    len: u64,
+    bytes: Vec<u8>,
+}
+
+impl Samples {
+    fn of(path: &Path) -> io::Result<Samples> {
         let mut file = File::open(path)?;
         let len = file.metadata()?.len();
-        let mut hash = Sha256::new();
-        hash.update(RECIPE.as_bytes());
-        hash.update([0]);
-        hash.update(reader.as_bytes());
-        hash.update([0]);
-        hash.update(len.to_le_bytes());
+        let mut bytes = Vec::new();
         let mut buffer = vec![0u8; SAMPLE as usize];
         let mut sample = |file: &mut File, from: u64| -> io::Result<()> {
             file.seek(SeekFrom::Start(from))?;
@@ -55,7 +65,7 @@ impl Key {
                     n => filled += n,
                 }
             }
-            hash.update(&buffer[..filled]);
+            bytes.extend_from_slice(&buffer[..filled]);
             Ok(())
         };
         sample(&mut file, 0)?;
@@ -65,13 +75,24 @@ impl Key {
         if len > 3 * SAMPLE {
             sample(&mut file, (len - SAMPLE) / 2)?;
         }
+        Ok(Samples { len, bytes })
+    }
+
+    fn key(&self, reader: &str) -> Key {
+        let mut hash = Sha256::new();
+        hash.update(RECIPE.as_bytes());
+        hash.update([0]);
+        hash.update(reader.as_bytes());
+        hash.update([0]);
+        hash.update(self.len.to_le_bytes());
+        hash.update(&self.bytes);
         let digest = hash.finalize();
         let mut name = String::with_capacity(32);
         for byte in &digest[..16] {
             use std::fmt::Write;
             let _ = write!(name, "{byte:02x}");
         }
-        Ok(Key(name))
+        Key(name)
     }
 }
 
@@ -125,6 +146,46 @@ impl Cache {
             .open(&path)?;
         // One write: a record is either there or cut off, never interleaved.
         file.write_all(record.as_bytes())
+    }
+
+    /// Remember that `reader` (see [`super::Recognizer::id`]) reads into
+    /// this cache from now on.
+    pub fn note_reader(&self, reader: &str) -> io::Result<()> {
+        let mut readers = self.readers();
+        if readers.first().map(String::as_str) == Some(reader) {
+            return Ok(());
+        }
+        readers.retain(|known| known != reader);
+        readers.insert(0, reader.to_string());
+        readers.truncate(MAX_READERS);
+        fs::create_dir_all(&self.dir)?;
+        fs::write(self.dir.join(READERS), readers.join("\n") + "\n")
+    }
+
+    /// Who has read into this cache, the latest first.
+    pub fn readers(&self) -> Vec<String> {
+        fs::read_to_string(self.dir.join(READERS))
+            .map(|text| {
+                text.lines()
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The words of page `page` (counted from 0) of a file, whoever read
+    /// them: the languages may have been changed since, and what was read
+    /// before is still what is in the index.
+    pub fn find_page(&self, path: &Path, page: u32) -> Option<PageText> {
+        let readers = self.readers();
+        if readers.is_empty() {
+            return None;
+        }
+        let samples = Samples::of(path).ok()?;
+        readers
+            .iter()
+            .find_map(|reader| self.load(&samples.key(reader)).pages.remove(&page))
     }
 
     /// Total size of everything kept.
@@ -230,6 +291,45 @@ mod tests {
                 })
                 .collect()],
         }
+    }
+
+    #[test]
+    fn a_page_is_found_whoever_read_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = Cache::new(tmp.path().join("ocr"));
+        let file = tmp.path().join("scan.pdf");
+        fs::write(&file, b"%PDF-1.4 pretend").unwrap();
+        // Nobody has read anything yet.
+        assert_eq!(cache.readers(), Vec::<String>::new());
+        assert_eq!(cache.find_page(&file, 0), None);
+
+        cache.note_reader("tesseract 5/eng").unwrap();
+        let english = Key::for_file(&file, "tesseract 5/eng").unwrap();
+        cache.add_page(&english, 0, 2, &page(&["first"])).unwrap();
+        assert_eq!(cache.find_page(&file, 0), Some(page(&["first"])));
+        assert_eq!(cache.find_page(&file, 1), None);
+
+        // Another language is chosen: what was read before is still found,
+        // and what is read now comes first.
+        cache.note_reader("tesseract 5/deu").unwrap();
+        cache.note_reader("tesseract 5/deu").unwrap();
+        assert_eq!(cache.readers(), ["tesseract 5/deu", "tesseract 5/eng"]);
+        assert_eq!(cache.find_page(&file, 0), Some(page(&["first"])));
+        let german = Key::for_file(&file, "tesseract 5/deu").unwrap();
+        cache.add_page(&german, 0, 2, &page(&["erste"])).unwrap();
+        cache.add_page(&german, 1, 2, &page(&["zweite"])).unwrap();
+        assert_eq!(cache.find_page(&file, 0), Some(page(&["erste"])));
+        assert_eq!(cache.find_page(&file, 1), Some(page(&["zweite"])));
+        // Back again: the list is turned round, nothing is lost.
+        cache.note_reader("tesseract 5/eng").unwrap();
+        assert_eq!(cache.readers(), ["tesseract 5/eng", "tesseract 5/deu"]);
+        assert_eq!(cache.find_page(&file, 0), Some(page(&["first"])));
+        assert_eq!(cache.find_page(&file, 1), Some(page(&["zweite"])));
+
+        // The list is not one of the documents.
+        assert_eq!(cache.prune(0), 2);
+        assert_eq!(cache.readers().len(), 2);
+        assert_eq!(cache.find_page(&tmp.path().join("gone.pdf"), 0), None);
     }
 
     #[test]

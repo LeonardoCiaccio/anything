@@ -108,7 +108,7 @@ pub fn load(path: &Path, page: u32) -> Result<(u32, Option<Gray>), ExtractError>
     }
 }
 
-fn is_pdf(path: &Path) -> io::Result<bool> {
+pub(crate) fn is_pdf(path: &Path) -> io::Result<bool> {
     // The marker is allowed to sit a little way into the file.
     let mut head = [0u8; 1024];
     let mut file = File::open(path)?;
@@ -129,12 +129,12 @@ fn is_pdf(path: &Path) -> io::Result<bool> {
 /// The document most recently asked for. Its pages are read one request at
 /// a time, and opening a large scan anew for each of them would cost more
 /// than reading it.
-struct OpenPdf {
+pub(crate) struct OpenPdf {
     path: PathBuf,
     len: u64,
     modified: Option<SystemTime>,
-    document: PdfDocument,
-    pages: u32,
+    pub(crate) document: PdfDocument,
+    pub(crate) pages: u32,
 }
 
 thread_local! {
@@ -146,7 +146,7 @@ pub fn forget_pdf() {
     OPEN.with(|open| open.borrow_mut().take());
 }
 
-fn with_pdf<T>(
+pub(crate) fn with_pdf<T>(
     path: &Path,
     run: impl FnOnce(&OpenPdf) -> Result<T, ExtractError>,
 ) -> Result<T, ExtractError> {
@@ -218,6 +218,18 @@ fn image_error(e: image::ImageError) -> ExtractError {
 }
 
 fn load_image(path: &Path, page: u32) -> Result<(u32, Option<Gray>), ExtractError> {
+    let (pages, image) = decode_image(path, page, (MIN_WIDTH, MIN_HEIGHT))?;
+    Ok((pages, image.map(|image| on_white(image).fitted(MAX_SIDE))))
+}
+
+/// Page `page` (counted from 0) of an image file, the way up it is meant
+/// to be looked at, and the number of pages in the file. `None` for a
+/// picture narrower or lower than `least`.
+pub(crate) fn decode_image(
+    path: &Path,
+    page: u32,
+    least: (u32, u32),
+) -> Result<(u32, Option<DynamicImage>), ExtractError> {
     let mut file = BufReader::new(File::open(path)?);
     // A TIFF can hold many pages: a fax, a scan of a whole letter.
     let tiff = tiff_pages(&mut file);
@@ -243,7 +255,7 @@ fn load_image(path: &Path, page: u32) -> Result<(u32, Option<Gray>), ExtractErro
     reader.limits(limits);
     let mut decoder = reader.into_decoder().map_err(image_error)?;
     let (width, height) = decoder.dimensions();
-    if width < MIN_WIDTH || height < MIN_HEIGHT {
+    if width < least.0 || height < least.1 {
         return Ok((pages, None));
     }
     // Photos say which way up the camera was held.
@@ -252,7 +264,7 @@ fn load_image(path: &Path, page: u32) -> Result<(u32, Option<Gray>), ExtractErro
     if let Some(orientation) = orientation {
         image.apply_orientation(orientation);
     }
-    Ok((pages, Some(on_white(image).fitted(MAX_SIDE))))
+    Ok((pages, Some(image)))
 }
 
 /// The picture in grey; see-through parts become white paper (they are

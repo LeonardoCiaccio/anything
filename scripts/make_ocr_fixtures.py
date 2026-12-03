@@ -98,6 +98,22 @@ turned = page([
 ], size=(1000, 480), font=SERIF, points=36, margin=60)
 bilevel(turned.rotate(180)).save(os.path.join(out, "upside-down.png"), optimize=True)
 
+# ------------- upside-down-page.png: a full page, turned. So much is written on
+# it that a good many words come out convincing even when read the wrong way up.
+minutes = page([
+    "Minutes of the allotment society, autumn meeting",
+    "The treasurer reported that the water rates had risen again and that",
+    "nine plots were behind with their rent. It was agreed to write to the",
+    "tenants before the frost and to ask the council for a second standpipe.",
+    "Mrs Abernathy showed the marrow that had taken the prize at Dunmore,",
+    "and the secretary read a letter about the hedgehog sanctuary beside",
+    "the railway embankment. The shed roof is to be mended with tarred felt",
+    "as soon as the ladders come back from the bowling club.",
+    "A vote of thanks was given to the caretaker for clearing the brambles",
+    "from the footpath, and the meeting closed at a quarter past nine.",
+], size=(1240, 660), points=30, margin=70)
+bilevel(minutes.rotate(180)).save(os.path.join(out, "upside-down-page.png"), optimize=True)
+
 # ----------------------------------- screenshot.png: small text, as on a screen
 shot = Image.new("RGB", (640, 200), (245, 246, 248))
 draw = ImageDraw.Draw(shot)
