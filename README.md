@@ -39,7 +39,10 @@ PowerPoint, OpenDocument, RTF, e-books, web pages, plain text and source code.
 ## Install
 
 Downloads are attached to each
-[release](https://github.com/prash-p/anything/releases).
+[release](https://github.com/prash-p/anything/releases). Between releases,
+the same files are in the `downloads` artifact of the latest *Release* run
+under [Actions](https://github.com/prash-p/anything/actions/workflows/release.yml);
+[Building the downloads](#building-the-downloads) explains both.
 
 ### Windows
 
