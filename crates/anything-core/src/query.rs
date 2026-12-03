@@ -5,7 +5,7 @@
 //! "annual report"          exact phrase
 //! invoice | receipt        either (OR)
 //! report -draft            exclude
-//! *.pdf  rep?rt*           wildcards (whole file name)
+//! *.pdf  rep?rt*           wildcards (a whole word, or the whole file name)
 //! ext:pdf,docx             extension filter
 //! type:doc|image|video…    category filter
 //! name:foo  path:src  content:foo    restrict where a term matches
@@ -85,7 +85,8 @@ pub enum AtomKind {
         /// The closing quote has not been typed yet.
         open_quote: bool,
     },
-    /// `*` and `?` wildcards, matched against the whole file name.
+    /// `*` and `?` wildcards, matched against a whole word or the whole
+    /// file name.
     Glob {
         pattern: String,
         scope: Scope,

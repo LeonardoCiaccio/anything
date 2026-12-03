@@ -119,9 +119,9 @@ Then just type.
 | --- | --- |
 | `report 2023` | files with both words in their name, folder or text |
 | `"annual report"` | the exact phrase |
-| `budget \| forecast` | either word (`OR` works too) |
+| `budget \| forecast` | either word (`OR` works too); a filter can be one of the two: `invoice \| ext:xlsx` |
 | `report -draft` | "report" but not "draft" (`!draft` works too) |
-| `rep*t` `b?dget` | wildcards: `*` any characters, `?` one character |
+| `rep*t` `b?dget` `*.pdf` | wildcards: `*` any characters, `?` one character; they match a whole word or a whole file name |
 | `src/main` | a term with a path separator matches the full path |
 | `ext:pdf` `ext:doc;docx` | only these file extensions |
 | `type:spreadsheet` | a kind of file: `folder`, `document`, `pdf`, `spreadsheet`, `presentation`, `text`, `code`, `image`, `audio`, `video`, `archive`, `executable`, `ebook` |

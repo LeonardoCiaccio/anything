@@ -112,7 +112,8 @@ struct SearchArgs {
     ///
     /// An argument of several words — quoted in the shell — is searched for
     /// as a phrase, unless it uses search syntax itself: quotes, a filter
-    /// such as `ext:pdf`, `|`, or an excluded word (`-draft`, `!draft`).
+    /// such as `ext:pdf`, `|` or `OR`, an excluded word (`-draft`, `!draft`)
+    /// or a wildcard (`rep*t`, `b?dget`).
     #[arg(required = true)]
     query: Vec<String>,
 
@@ -175,10 +176,12 @@ SEARCH SYNTAX
 
   report 2023            both terms, anywhere in the name, folder or text
   \"annual report\"        exact phrase
-  budget | forecast      either term (also: budget OR forecast)
+  budget | forecast      either term (also: budget OR forecast); a filter
+                         can be an alternative too: invoice | ext:xlsx
   report -draft          exclude a term (also: !draft); on the command line
                          write `--` first: anything-cli search -- report -draft
-  rep*t  b?dget          wildcards: * any characters, ? one character
+  rep*t  b?dget  *.pdf   wildcards: * any characters, ? one character;
+                         matched against a whole word or a whole file name
   src/main               a term with a path separator matches the full path
 
 FILTERS
@@ -635,13 +638,22 @@ fn write_marked(
 }
 
 /// Does an argument of several words use search syntax of its own: quotes,
-/// a filter, alternatives, or an excluded word (`-draft`, `!draft`)?
+/// a filter, alternatives (`|`, `OR`), an excluded word (`-draft`, `!draft`)
+/// or a wildcard (`rep*t`, `b?dget`)?
 fn uses_search_syntax(arg: &str) -> bool {
+    // A question mark that ends the argument ends a question; anywhere else
+    // it stands for a character.
+    let arg = arg.trim_end();
+    let before_last = arg.strip_suffix('?').unwrap_or(arg);
     arg.contains(['"', ':', '|'])
-        || arg
-            .split_whitespace()
-            // As the query parser has it: a lone `-` or `!` excludes nothing.
-            .any(|word| word.starts_with(['-', '!']) && word.chars().nth(1).is_some())
+        || before_last.contains('?')
+        || arg.split_whitespace().any(|word| {
+            word == "OR"
+                // As the query parser has it: a lone `-` or `!` excludes
+                // nothing, and a lone `*` stands for nothing.
+                || (word.starts_with(['-', '!']) && word.chars().nth(1).is_some())
+                || (word.contains('*') && word.chars().any(|c| c != '*'))
+        })
 }
 
 fn build_query(args: &[String]) -> String {
@@ -806,7 +818,12 @@ fn cmd_search(paths: DataPaths, args: SearchArgs) -> CmdResult {
                 palette.path
             )?;
             let marks = if hit.name_match() {
-                highlight_name(&info.name, &results.name_terms, options.match_case)
+                highlight_name(
+                    &info.name,
+                    &results.name_terms,
+                    &results.name_globs,
+                    options.match_case,
+                )
             } else {
                 Vec::new()
             };
@@ -956,12 +973,29 @@ mod tests {
             build_query(&args(&["quick brown", "-fox"])),
             "\"quick brown\" -fox"
         );
-        // A hyphen or an exclamation mark anywhere else is punctuation.
+        // So are `OR` and wildcards.
+        for typed in [
+            "budget OR invoice",
+            "bud* OR inv*",
+            "kitchen ren*tion",
+            "b?dget 2026",
+            "holiday IMG_44??",
+            "kitchen *.xlsx",
+        ] {
+            assert_eq!(build_query(&args(&[typed])), typed);
+        }
+        // A hyphen or an exclamation mark anywhere else is punctuation, as
+        // are a lowercase "or", the question mark that ends a question and
+        // an asterisk that stands alone.
         for phrase in [
             "well-known fact",
             "hello world!",
             "this - that",
             "oh ! well",
+            "now or never",
+            "is it ready?",
+            "is it ready? ",
+            "five * three",
         ] {
             assert_eq!(build_query(&args(&[phrase])), format!("\"{phrase}\""));
         }

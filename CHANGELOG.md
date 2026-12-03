@@ -10,6 +10,29 @@
   in the window; arguments of plain words are a phrase as before. Searches
   typed in the window, and words given as separate arguments, were not
   affected.
+- **`OR` and wildcards on the command line.** The same happened to a quoted
+  argument with `OR` or a wildcard in it: `anything-cli search "budget OR
+  invoice"` and `anything-cli search "b?dget 2026"` were taken as phrases
+  and found nothing. Both are now searched for as they are typed in the
+  window. (A question mark at the very end of an argument is still
+  punctuation, so a quoted question stays a phrase.)
+- **Alternatives of different kinds.** `report | ext:jpg` and
+  `invoice | *.xlsx` found only the files with the word and left out the
+  ones that met the other alternative. With a further word, as in
+  `kitchen invoice | *.xlsx`, the spreadsheets with "kitchen" in their text
+  were missing as well. An alternative can now be a word, a wildcard or any
+  filter, in the window and on the command line.
+- **Wildcards with other words.** `kitchen *.xlsx` found nothing, although
+  `kitchen ext:xlsx` found the spreadsheets that mention a kitchen. A
+  wildcard on file names now works together with words that are in the
+  text.
+- **Wildcards match words of file names.** A wildcard had to match a whole
+  file name, extension included, so `b?dget` did not find
+  `Budget 2026.xlsx` and `IMG_44??` did not find `IMG_4417.jpg`. A wildcard
+  now matches a whole word of a name, the name without its extension, or the
+  whole name — the way it already matched words in the text — and the
+  matching word is marked in the list. It still does not match a part of a
+  word: for that, type the part itself.
 
 ## 0.2.0
 

@@ -67,6 +67,19 @@ against tantivy, applies the query's filters to both, and merges the
 results: name matches rank above content-only matches; within each group
 results are ordered by match quality and then by modification time.
 
+Alternatives (`a | b`) may be of different kinds: a word, which the content
+index can look for, next to a filter or a file-name pattern, which only the
+entry itself answers (`invoice | *.xlsx`). The name side evaluates such a
+group as it is. The content side enforces a group through its words, so a
+document that meets the group by its extension and the rest of the query by
+its text would be missed; for each such group the query is therefore asked
+a second time with the group reduced to its other alternatives, which are
+checked against the entries of what the index finds (`content_variants`).
+The number of groups split this way is capped.
+
+A wildcard pattern matches a whole word (in a name or in the text), a whole
+file name, or a file name without its extension — never a part of a word.
+
 `textmatch.rs` answers "where in this text": it produces the snippets in the
 result list and the highlight ranges in the preview.
 

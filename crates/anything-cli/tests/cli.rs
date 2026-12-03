@@ -263,6 +263,87 @@ fn a_quoted_argument_with_an_excluded_word_is_no_phrase() {
 }
 
 #[test]
+fn a_quoted_argument_with_alternatives_or_wildcards_is_no_phrase() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let sandbox = Sandbox {
+        _tmp: tmp,
+        data: root.join("data"),
+        docs: root.join("docs"),
+    };
+    std::fs::create_dir_all(&sandbox.docs).unwrap();
+    for (name, text) in [
+        ("Budget 2026.txt", "figures for the year"),
+        ("forecast.txt", "the budget of next year"),
+        ("invoice 14.txt", "cabinets for the kitchen"),
+        ("costs.csv", "kitchen renovation costs"),
+        ("notes.md", "kitchen invoice paid"),
+        ("IMG_4417.txt", "a picture"),
+        ("IMG_4521.txt", "another picture"),
+    ] {
+        std::fs::write(sandbox.docs.join(name), text).unwrap();
+    }
+    sandbox.index();
+
+    // Alternatives, in one argument as one would type them in the window
+    // and word by word.
+    let either: &[&[&str]] = &[
+        &["budget OR invoice"],
+        &["budget | invoice"],
+        &["budget", "OR", "invoice"],
+        &["budget", "|", "invoice"],
+        &["bud* OR inv*"],
+        &["bud*", "|", "inv*"],
+    ];
+    for args in either {
+        assert_eq!(
+            sandbox.names(args),
+            [
+                "Budget 2026.txt",
+                "forecast.txt",
+                "invoice 14.txt",
+                "notes.md"
+            ],
+            "{args:?}"
+        );
+    }
+    // A word or a filter, alone and with a word that all have to have.
+    for args in [&["invoice | *.csv"], &["invoice OR ext:csv"]] {
+        assert_eq!(
+            sandbox.names(args),
+            ["costs.csv", "invoice 14.txt", "notes.md"],
+            "{args:?}"
+        );
+    }
+    for args in [&["kitchen invoice | *.csv"], &["kitchen paid OR ext:csv"]] {
+        let expected: &[&str] = if args[0].contains("paid") {
+            &["costs.csv", "notes.md"]
+        } else {
+            &["costs.csv", "invoice 14.txt", "notes.md"]
+        };
+        assert_eq!(sandbox.names(args), expected, "{args:?}");
+    }
+    assert_eq!(sandbox.names(&["kitchen *.csv"]), ["costs.csv"]);
+    // Wildcards: a word of the name or of the text, or the name without
+    // its extension.
+    assert_eq!(
+        sandbox.names(&["b?dget"]),
+        ["Budget 2026.txt", "forecast.txt"]
+    );
+    assert_eq!(sandbox.names(&["b?dget 2026"]), ["Budget 2026.txt"]);
+    assert_eq!(sandbox.names(&["name:b?dget"]), ["Budget 2026.txt"]);
+    assert_eq!(sandbox.names(&["kitchen ren*tion"]), ["costs.csv"]);
+    assert_eq!(sandbox.names(&["IMG_44??"]), ["IMG_4417.txt"]);
+    assert_eq!(sandbox.names(&["picture IMG_45??"]), ["IMG_4521.txt"]);
+    // Words alone are still a phrase, a lowercase "or" is a word, and a
+    // question is no wildcard.
+    assert_eq!(sandbox.names(&["budget of next"]), ["forecast.txt"]);
+    assert!(sandbox.names(&["budget or invoice"]).is_empty());
+    assert!(sandbox.names(&["invoice kitchen?"]).is_empty());
+    assert_eq!(sandbox.names(&["kitchen invoice paid?"]), ["notes.md"]);
+}
+
+#[test]
 fn misspelt_words_find_their_neighbours() {
     let sandbox = Sandbox::new();
     sandbox.index();

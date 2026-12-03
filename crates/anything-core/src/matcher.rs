@@ -20,6 +20,11 @@
 //!   term matches the name itself.
 //! * A term that contains a path separator, or is written as `path:term`,
 //!   is matched against the full path.
+//! * A wildcard pattern has to match the whole name, the name without its
+//!   extension, or one whole word of the name (`b?dget` finds
+//!   `Budget 2026.xlsx`, as it finds the word in a document's text).
+//! * Alternatives (`a | b`) are satisfied by any one of them, whatever its
+//!   kind: `report | *.jpg` lists the reports and the pictures.
 
 use std::path::MAIN_SEPARATOR;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,6 +36,7 @@ use crate::filetypes::Category;
 use crate::query::{Atom, AtomKind, Query, Range, Scope, SearchMode, SearchOptions};
 use crate::table::FileTable;
 use crate::text::fold;
+use crate::textmatch::TokenGlob;
 
 /// Entries per parallel work unit.
 const CHUNK: u32 = 1 << 15;
@@ -65,11 +71,15 @@ enum Pred {
     Name(NameNeedle),
     /// Substring anywhere in the full path.
     Path(NameNeedle),
-    /// Anchored wildcard pattern over the name (folded unless `exact`).
+    /// Wildcard pattern (folded unless `exact`). It has to match the whole
+    /// name, the name without its extension, or one whole word of the name;
+    /// with `full_path`, the whole path.
     Glob {
         regex: regex::bytes::Regex,
         exact: bool,
         full_path: bool,
+        /// The pattern for single words, if it is made of word characters.
+        words: Option<TokenGlob>,
     },
     Regex {
         regex: regex::Regex,
@@ -93,8 +103,10 @@ struct EntryAtom {
 /// was compiled against (it caches per-directory results).
 pub struct EntryExpr {
     groups: Vec<Vec<EntryAtom>>,
-    /// At least one positive name term must match the name itself.
-    require_name_hit: bool,
+    /// There are positive name terms. Their matches in the name itself are
+    /// counted: for ranking, and because a term may be found in a parent
+    /// folder only if some term is found in the name.
+    has_name_terms: bool,
     now_ns: i64,
     pub warnings: Vec<String>,
 }
@@ -134,6 +146,13 @@ pub fn glob_to_regex(pattern: &str) -> String {
     re.push_str(&regex::escape(&literal));
     re.push('$');
     re
+}
+
+/// A name without its extension, if it has one.
+#[inline]
+fn without_extension(name: &[u8]) -> Option<&[u8]> {
+    let dot = name.iter().rposition(|&b| b == b'.')?;
+    (dot > 0).then(|| &name[..dot])
 }
 
 /// `*.ext` → `ext` (when the pattern is exactly that simple).
@@ -271,7 +290,7 @@ impl EntryExpr {
         let allow_dir_match = side == Side::Names && positive_name_terms >= 2;
 
         let mut groups: Vec<Vec<EntryAtom>> = Vec::new();
-        let mut require_name_hit = false;
+        let mut has_name_terms = false;
         for group in &query.groups {
             if side == Side::ContentFilter && group_is_content_enforced(&group.alts, default_scope)
             {
@@ -289,7 +308,7 @@ impl EntryExpr {
                     &mut warnings,
                 );
                 if side == Side::Names && !atom.negated && matches!(pred, Pred::Name(_)) {
-                    require_name_hit = true;
+                    has_name_terms = true;
                 }
                 alts.push(EntryAtom {
                     negated: atom.negated,
@@ -300,7 +319,7 @@ impl EntryExpr {
         }
         EntryExpr {
             groups,
-            require_name_hit,
+            has_name_terms,
             now_ns,
             warnings,
         }
@@ -324,34 +343,50 @@ impl EntryExpr {
     pub fn eval(&self, table: &FileTable, idx: u32) -> Option<f32> {
         let mut best_quality = 0f32;
         let mut name_hits = 0u32;
+        // Some group is satisfied by nothing but a parent folder.
+        let mut folder_only = false;
         for group in &self.groups {
-            let mut group_ok = false;
+            // Satisfied by the entry itself: its name, or what else it is.
+            let mut by_entry = false;
+            // Satisfied by a term found in a parent folder.
+            let mut by_folder = false;
             for atom in group {
                 let (matched, name_pos) = self.eval_pred(&atom.pred, table, idx);
                 if atom.negated {
-                    if !matched {
-                        group_ok = true;
-                    }
+                    by_entry |= !matched;
                     continue;
                 }
-                if matched {
-                    group_ok = true;
-                    if let (Some(pos), Pred::Name(n)) = (name_pos, &atom.pred) {
+                if !matched {
+                    continue;
+                }
+                match (&atom.pred, name_pos) {
+                    (Pred::Name(n), Some(pos)) => {
+                        by_entry = true;
                         name_hits += 1;
                         let q = match_quality(n.haystack(table, idx), pos, n.needle.len());
                         if q > best_quality {
                             best_quality = q;
                         }
-                    } else if !self.require_name_hit {
-                        break;
+                    }
+                    (Pred::Name(_), None) => by_folder = true,
+                    _ => {
+                        by_entry = true;
+                        if !self.has_name_terms {
+                            break;
+                        }
                     }
                 }
             }
-            if !group_ok {
-                return None;
+            if !by_entry {
+                if !by_folder {
+                    return None;
+                }
+                folder_only = true;
             }
         }
-        if self.require_name_hit && name_hits == 0 {
+        // A folder may stand in for a term, but not for all of them:
+        // otherwise everything inside a matching folder would be listed.
+        if folder_only && name_hits == 0 {
             return None;
         }
         let mut score = best_quality;
@@ -386,16 +421,23 @@ impl EntryExpr {
                 regex,
                 exact,
                 full_path,
+                words,
             } => {
-                let ok = if *full_path {
+                if *full_path {
                     let path = table.path(idx);
                     let hay = if *exact { path } else { fold(&path) };
-                    regex.is_match(hay.as_bytes())
-                } else if *exact {
-                    regex.is_match(table.name(idx).as_bytes())
+                    return (regex.is_match(hay.as_bytes()), None);
+                }
+                let hay = if *exact {
+                    table.name(idx).as_bytes()
                 } else {
-                    regex.is_match(table.key(idx))
+                    table.key(idx)
                 };
+                let ok = regex.is_match(hay)
+                    || without_extension(hay).is_some_and(|stem| regex.is_match(stem))
+                    || words
+                        .as_ref()
+                        .is_some_and(|words| words.matches_word_of(table.name(idx)));
                 (ok, None)
             }
             Pred::Regex { regex, full_path } => {
@@ -419,7 +461,17 @@ impl EntryExpr {
     /// set of entries containing at least one of them is guaranteed to be a
     /// superset of all matches.
     fn scan_plan(&self) -> Option<(Vec<&NameNeedle>, bool)> {
-        if !self.require_name_hit {
+        // The scan finds the entries with a term in their name. That is every
+        // match only if some group has nothing but name terms: such a group
+        // is satisfied by a name, or by a parent folder, and a folder asks
+        // for a term in the name elsewhere. Any other group can be satisfied
+        // by an entry that has none of the terms (`report | *.jpg`).
+        let needs_name_hit = self.groups.iter().any(|group| {
+            group
+                .iter()
+                .all(|atom| !atom.negated && matches!(atom.pred, Pred::Name(_)))
+        });
+        if !needs_name_hit {
             return None;
         }
         let mut needles = Vec::new();
@@ -440,8 +492,8 @@ impl EntryExpr {
                 }
             }
         }
-        // `require_name_hit` means: some positive Name atom matched in the
-        // name. Scanning for each of them therefore covers all matches.
+        // Every match has some positive name term in its name, so scanning
+        // for each of them covers all matches.
         (!needles.is_empty()).then(|| (needles, folded.unwrap_or(true)))
     }
 
@@ -524,8 +576,7 @@ pub fn atom_is_content_evaluable(atom: &Atom, default_scope: Scope) -> bool {
                 && !crate::tokenizer::tokenize(text).is_empty()
         }
         AtomKind::Glob { pattern, scope } => {
-            matches!(resolve(*scope), Scope::Any | Scope::Content)
-                && crate::textmatch::TokenGlob::applies_to(pattern)
+            matches!(resolve(*scope), Scope::Any | Scope::Content) && TokenGlob::applies_to(pattern)
         }
         AtomKind::Regex { scope, .. } => matches!(resolve(*scope), Scope::Any | Scope::Content),
         _ => false,
@@ -573,9 +624,6 @@ fn compile_atom(
             if scope == Scope::Content {
                 return Pred::Never;
             }
-            if side == Side::ContentFilter && scope == Scope::Any && !atom.negated {
-                return Pred::Never;
-            }
             if let (Some(ext), false) = (simple_extension_glob(pattern), options.match_case) {
                 return match table.lookup_ext(&ext.to_lowercase()) {
                     Some(id) => Pred::Ext(vec![id]),
@@ -594,11 +642,17 @@ fn compile_atom(
             } else {
                 source
             };
+            let words = if full_path {
+                None
+            } else {
+                TokenGlob::new(pattern, exact)
+            };
             match regex::bytes::Regex::new(&glob_to_regex(&source)) {
                 Ok(regex) => Pred::Glob {
                     regex,
                     exact,
                     full_path,
+                    words,
                 },
                 Err(e) => {
                     warnings.push(format!("Invalid wildcard pattern: {e}"));
@@ -884,6 +938,61 @@ mod tests {
             sorted(search(&t, "report !ext:docx")),
             ["holiday report.png", "report_gen.rs"]
         );
+        assert_eq!(
+            sorted(search(&t, "budget OR notes")),
+            ["Budget.XLSX", "notes.txt"]
+        );
+    }
+
+    #[test]
+    fn alternatives_of_different_kinds() {
+        let t = sample();
+        // A word or a filter: either is enough.
+        assert_eq!(
+            sorted(search(&t, "budget | ext:jpg")),
+            ["Budget.XLSX", "IMG_0001.JPG", "IMG_0002.jpg"]
+        );
+        assert_eq!(
+            sorted(search(&t, "ext:jpg | budget")),
+            ["Budget.XLSX", "IMG_0001.JPG", "IMG_0002.jpg"]
+        );
+        assert_eq!(
+            sorted(search(&t, "notes | *.xlsx | r?sum?")),
+            ["Budget.XLSX", "Résumé.pdf", "notes.txt"]
+        );
+        assert_eq!(
+            sorted(search(&t, "budget | type:image")),
+            [
+                "Budget.XLSX",
+                "IMG_0001.JPG",
+                "IMG_0002.jpg",
+                "holiday report.png"
+            ]
+        );
+        assert_eq!(
+            sorted(search(&t, "budget | size:>3500kb")),
+            ["Budget.XLSX", "IMG_0002.jpg"]
+        );
+        // Wildcards as alternatives.
+        assert_eq!(
+            sorted(search(&t, "bud* | not*")),
+            ["Budget.XLSX", "notes.txt"]
+        );
+        // With a further term, which every result has to meet.
+        assert_eq!(
+            sorted(search(&t, "report draft | ext:png")),
+            ["holiday report.png", "report-draft.docx"]
+        );
+        assert_eq!(
+            sorted(search(&t, "work report | ext:xlsx")),
+            ["Report Final.docx", "report-draft.docx"]
+        );
+        // A folder's name alone still does not list what is in the folder.
+        assert_eq!(search(&t, "photos ext:jpg"), Vec::<String>::new());
+        assert_eq!(
+            sorted(search(&t, "path:photos ext:jpg")),
+            ["IMG_0001.JPG", "IMG_0002.jpg"]
+        );
     }
 
     #[test]
@@ -934,9 +1043,44 @@ mod tests {
             sorted(search(&t, "re*.docx")),
             ["Report Final.docx", "report-draft.docx"]
         );
-        // Wildcards match the whole name.
+        // A wildcard matches a whole name or a whole word, not a part of one.
         assert_eq!(search(&t, "eport*"), Vec::<String>::new());
         assert_eq!(search(&t, "r?sum?.pdf"), ["Résumé.pdf"]);
+        // The name without its extension.
+        assert_eq!(
+            sorted(search(&t, "img_000?")),
+            ["IMG_0001.JPG", "IMG_0002.jpg"]
+        );
+        assert_eq!(search(&t, "r?sum?"), ["Résumé.pdf"]);
+        assert_eq!(search(&t, "name:b?dget"), ["Budget.XLSX"]);
+        // One word of the name.
+        assert_eq!(
+            sorted(search(&t, "rep?rt")),
+            [
+                "Report Final.docx",
+                "holiday report.png",
+                "report-draft.docx",
+                "report_gen.rs"
+            ]
+        );
+        assert_eq!(search(&t, "hol*"), ["holiday report.png"]);
+        assert_eq!(search(&t, "dr?ft"), ["report-draft.docx"]);
+        assert_eq!(search(&t, "ho?day"), Vec::<String>::new());
+        // With another term, and excluded.
+        assert_eq!(search(&t, "rep*t fin*"), ["Report Final.docx"]);
+        assert_eq!(
+            sorted(search(&t, "report -dr?ft -*.rs")),
+            ["Report Final.docx", "holiday report.png"]
+        );
+        // Exact case.
+        let exact = SearchOptions {
+            match_case: true,
+            ..names_mode()
+        };
+        assert_eq!(
+            sorted(search_with(&t, "Rep?rt", exact)),
+            ["Report Final.docx"]
+        );
     }
 
     #[test]

@@ -16,14 +16,14 @@ use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 
-use crate::content::{ContentError, ContentIndex, ContentPlan};
+use crate::content::{ContentError, ContentHit, ContentIndex, ContentPlan};
 use crate::extract::PAGE_BREAK;
 use crate::fuzzy::{self, Correction};
-use crate::matcher::{EntryExpr, Side};
-use crate::query::{parse, AtomKind, Now, Query, Scope, SearchMode, SearchOptions};
+use crate::matcher::{atom_is_content_evaluable, EntryExpr, Side};
+use crate::query::{parse, Atom, AtomKind, Now, Query, Scope, SearchMode, SearchOptions};
 use crate::table::FileTable;
 use crate::text::fold_char;
-use crate::textmatch::{make_snippet, merge_ranges, Snippet};
+use crate::textmatch::{make_snippet, merge_ranges, Snippet, TokenGlob};
 
 /// Result ordering.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default, Hash)]
@@ -86,6 +86,8 @@ pub struct SearchResults {
     pub plan: Arc<ContentPlan>,
     /// Terms matched against file names, for highlighting.
     pub name_terms: Vec<String>,
+    /// Wildcards matched against the words of file names, for highlighting.
+    pub name_globs: Vec<TokenGlob>,
     /// Misspelt words that were replaced because the query as typed found
     /// nothing. The other fields describe the corrected search.
     pub corrections: Vec<Correction>,
@@ -259,19 +261,27 @@ fn run_query(
     warn(&plan.warnings);
     let mut content_hits = Vec::new();
     if let Some(content) = content {
-        if plan.has_positive() {
-            let filter = EntryExpr::compile(query, options, table, Side::ContentFilter, now_ns);
-            if !filter.is_impossible() {
-                let trivial = filter.is_trivial();
-                content_hits = content.search(
-                    &plan,
-                    |id| {
-                        let index = table.index_of_id(id)?;
-                        (trivial || filter.eval(table, index).is_some()).then_some(index)
-                    },
-                    cancel,
-                )?;
+        let ask = |query: &Query, plan: &ContentPlan| -> Result<Vec<ContentHit>, SearchError> {
+            if !plan.has_positive() {
+                return Ok(Vec::new());
             }
+            let filter = EntryExpr::compile(query, options, table, Side::ContentFilter, now_ns);
+            if filter.is_impossible() {
+                return Ok(Vec::new());
+            }
+            let trivial = filter.is_trivial();
+            Ok(content.search(
+                plan,
+                |id| {
+                    let index = table.index_of_id(id)?;
+                    (trivial || filter.eval(table, index).is_some()).then_some(index)
+                },
+                cancel,
+            )?)
+        };
+        content_hits = ask(query, &plan)?;
+        for other in content_variants(query, options) {
+            content_hits.append(&mut ask(&other, &ContentPlan::compile(&other, options))?);
         }
         if !plan.excluded.is_empty() && !name_hits.is_empty() {
             // `-term` also hides files whose *content* has the term.
@@ -286,8 +296,13 @@ fn run_query(
         return Err(SearchError::Cancelled);
     }
 
-    // Merge both sides by table index.
-    content_hits.par_sort_unstable_by_key(|hit| hit.index);
+    // Merge both sides by table index. A document found in more than one
+    // way keeps its best score.
+    content_hits.par_sort_unstable_by(|a, b| {
+        a.index
+            .cmp(&b.index)
+            .then_with(|| b.score.total_cmp(&a.score))
+    });
     content_hits.dedup_by_key(|hit| hit.index);
     let name_count = name_hits.len();
     let content_count = content_hits.len();
@@ -354,9 +369,65 @@ fn run_query(
         warnings,
         plan: Arc::new(plan),
         name_terms: name_terms(query, options),
+        name_globs: name_globs(query, options),
         corrections: Vec::new(),
         elapsed: Duration::ZERO,
     })
+}
+
+/// Groups of alternatives that are split up for the content side, at most.
+const MAX_SPLIT_GROUPS: usize = 3;
+
+/// The further searches the content side makes for a query.
+///
+/// A group of alternatives may mix what the content index can look for
+/// (`invoice`) with what only the entry itself tells (`*.xlsx`, `ext:pdf`,
+/// `name:plan`). The index enforces such a group through its own
+/// alternatives. A file may satisfy the group by one of the others, though,
+/// while its text satisfies the rest of the query: for those, the query is
+/// asked again with only the other alternatives in that group, which then
+/// are checked against the entries of what the index finds.
+///
+/// `kitchen invoice | *.xlsx` is asked as it is (the documents with
+/// "kitchen" and "invoice") and as `kitchen *.xlsx` (the spreadsheets with
+/// "kitchen").
+fn content_variants(query: &Query, options: &SearchOptions) -> Vec<Query> {
+    let default_scope = match options.mode {
+        SearchMode::All => Scope::Any,
+        SearchMode::Names => return Vec::new(),
+        SearchMode::Contents => Scope::Content,
+    };
+    let in_text = |atom: &Atom| !atom.negated && atom_is_content_evaluable(atom, default_scope);
+    let mixed: Vec<usize> = query
+        .groups
+        .iter()
+        .enumerate()
+        .filter(|(_, group)| {
+            group.alts.iter().any(in_text)
+                && group
+                    .alts
+                    .iter()
+                    .any(|atom| !atom.negated && !in_text(atom))
+        })
+        .map(|(at, _)| at)
+        .take(MAX_SPLIT_GROUPS)
+        .collect();
+    // Each choice of groups in which the index's alternatives are left out;
+    // none at all is the query as it is.
+    (1u32..1 << mixed.len())
+        .map(|choice| {
+            let mut other = Query {
+                groups: query.groups.clone(),
+                warnings: Vec::new(),
+            };
+            for (bit, &at) in mixed.iter().enumerate() {
+                if choice & (1 << bit) != 0 {
+                    other.groups[at].alts.retain(|atom| !in_text(atom));
+                }
+            }
+            other
+        })
+        .collect()
 }
 
 fn sort_hits(table: &FileTable, hits: &mut [Merged], key: SortKey, reverse: bool) {
@@ -427,11 +498,37 @@ fn name_terms(query: &Query, options: &SearchOptions) -> Vec<String> {
     terms
 }
 
+/// The wildcards of a query that are matched against the words of file
+/// names.
+fn name_globs(query: &Query, options: &SearchOptions) -> Vec<TokenGlob> {
+    let mut globs = Vec::new();
+    if options.mode == SearchMode::Contents {
+        return globs;
+    }
+    for atom in query.atoms().filter(|a| !a.negated) {
+        if let AtomKind::Glob { pattern, scope } = &atom.kind {
+            if matches!(scope, Scope::Any | Scope::Name) {
+                globs.extend(TokenGlob::new(pattern, options.match_case));
+            }
+        }
+    }
+    globs
+}
+
 /// Byte ranges of `name` matching any of `terms`, ignoring case and accents
-/// (or exactly, with `match_case`). Sorted and disjoint.
-pub fn highlight_name(name: &str, terms: &[String], match_case: bool) -> Vec<(usize, usize)> {
+/// (or exactly, with `match_case`), and of its words matching any of
+/// `globs`. Sorted and disjoint.
+pub fn highlight_name(
+    name: &str,
+    terms: &[String],
+    globs: &[TokenGlob],
+    match_case: bool,
+) -> Vec<(usize, usize)> {
     let mut ranges: Vec<(usize, usize)> = Vec::new();
-    if terms.is_empty() {
+    for glob in globs {
+        ranges.extend(glob.find_words(name));
+    }
+    if terms.is_empty() && ranges.is_empty() {
         return ranges;
     }
     if match_case {
@@ -1459,21 +1556,197 @@ mod tests {
     fn name_highlighting() {
         let terms = vec!["resume".to_string(), "2023".to_string()];
         let name = "Résumé-2023 (resume).PDF";
-        let ranges = highlight_name(name, &terms, false);
+        let ranges = highlight_name(name, &terms, &[], false);
         let marked: Vec<&str> = ranges.iter().map(|&(a, b)| &name[a..b]).collect();
         assert_eq!(marked, ["Résumé", "2023", "resume"]);
-        let ranges = highlight_name(name, &terms, true);
+        let ranges = highlight_name(name, &terms, &[], true);
         let marked: Vec<&str> = ranges.iter().map(|&(a, b)| &name[a..b]).collect();
         assert_eq!(marked, ["2023", "resume"]);
         // Folding that changes lengths: ß → ss.
         let name = "Straße.txt";
-        let ranges = highlight_name(name, &["strasse".to_string()], false);
+        let ranges = highlight_name(name, &["strasse".to_string()], &[], false);
         assert_eq!(&name[ranges[0].0..ranges[0].1], "Straße");
-        let ranges = highlight_name(name, &["ss".to_string()], false);
+        let ranges = highlight_name(name, &["ss".to_string()], &[], false);
         assert_eq!(&name[ranges[0].0..ranges[0].1], "ß");
-        assert!(highlight_name(name, &[], false).is_empty());
+        assert!(highlight_name(name, &[], &[], false).is_empty());
         // Overlapping terms merge.
-        let ranges = highlight_name("abcdef", &["abcd".to_string(), "cdef".to_string()], false);
+        let ranges = highlight_name(
+            "abcdef",
+            &["abcd".to_string(), "cdef".to_string()],
+            &[],
+            false,
+        );
         assert_eq!(ranges, [(0, 6)]);
+        // Words that a wildcard matches, with and without a term.
+        let globs: Vec<TokenGlob> = TokenGlob::new("r?sum*", false).into_iter().collect();
+        let name = "Résumé-2023 (resumes).PDF";
+        let marked = |ranges: Vec<(usize, usize)>| -> Vec<&str> {
+            ranges.iter().map(|&(a, b)| &name[a..b]).collect()
+        };
+        assert_eq!(
+            marked(highlight_name(name, &[], &globs, false)),
+            ["Résumé", "resumes"]
+        );
+        assert_eq!(
+            marked(highlight_name(name, &["2023".to_string()], &globs, false)),
+            ["Résumé", "2023", "resumes"]
+        );
+    }
+
+    /// The names found, sorted; nothing may be found by way of a similar
+    /// word.
+    fn found(f: &Fixture, text: &str, options: SearchOptions) -> Vec<String> {
+        let (names, corrections) = f.corrected(text, options);
+        assert!(corrections.is_empty(), "{text}: {corrections:?}");
+        names
+    }
+
+    const OFFICE: &[(&str, u64, i64, Option<&str>)] = &[
+        ("Budget 2026.txt", 30, 1, Some("figures for the year")),
+        ("forecast.txt", 30, 1, Some("the budget of next year")),
+        ("invoice 14.txt", 30, 1, Some("cabinets for the kitchen")),
+        ("costs.xlsx", 30, 1, Some("kitchen renovation costs")),
+        ("empty.xlsx", 0, 1, None),
+        ("notes.md", 30, 1, Some("kitchen invoice paid")),
+        ("IMG_4417.jpg", 30, 1, None),
+        ("IMG_4521.jpg", 10, 1, None),
+    ];
+
+    #[test]
+    fn alternatives_of_different_kinds() {
+        let f = fixture_of(OFFICE);
+        let all = SearchOptions::default();
+        let names_only = SearchOptions {
+            mode: SearchMode::Names,
+            ..all
+        };
+        assert_eq!(
+            found(&f, "budget | forecast", all),
+            ["Budget 2026.txt", "forecast.txt"]
+        );
+        assert_eq!(
+            found(&f, "budget OR invoice", all),
+            [
+                "Budget 2026.txt",
+                "forecast.txt",
+                "invoice 14.txt",
+                "notes.md"
+            ]
+        );
+        // A word, or a filter that only the entry itself answers.
+        for text in [
+            "invoice | *.xlsx",
+            "invoice | ext:xlsx",
+            "*.xlsx | invoice",
+            "invoice OR type:spreadsheet",
+        ] {
+            assert_eq!(
+                found(&f, text, all),
+                ["costs.xlsx", "empty.xlsx", "invoice 14.txt", "notes.md"],
+                "{text}"
+            );
+        }
+        assert_eq!(
+            found(&f, "invoice | *.xlsx", names_only),
+            ["costs.xlsx", "empty.xlsx", "invoice 14.txt"]
+        );
+        assert_eq!(
+            found(&f, "budget | ext:jpg", all),
+            [
+                "Budget 2026.txt",
+                "IMG_4417.jpg",
+                "IMG_4521.jpg",
+                "forecast.txt"
+            ]
+        );
+        // With a word that every result has to have, wherever it is: in
+        // the text of the spreadsheet, the name or the text of the others.
+        for text in [
+            "kitchen invoice | *.xlsx",
+            "kitchen invoice | ext:xlsx",
+            "invoice | *.xlsx kitchen",
+        ] {
+            assert_eq!(
+                found(&f, text, all),
+                ["costs.xlsx", "invoice 14.txt", "notes.md"],
+                "{text}"
+            );
+        }
+        assert_eq!(
+            found(&f, "kitchen paid | ext:xlsx -renovation", all),
+            ["notes.md"]
+        );
+        // Two such groups.
+        assert_eq!(
+            found(&f, "kitchen | ext:jpg  invoice | size:<25", all),
+            ["IMG_4521.jpg", "invoice 14.txt", "notes.md"]
+        );
+        assert_eq!(
+            found(&f, "year | ext:jpg  budget | *.jpg", all),
+            [
+                "Budget 2026.txt",
+                "IMG_4417.jpg",
+                "IMG_4521.jpg",
+                "forecast.txt"
+            ]
+        );
+        // Nothing is counted twice.
+        let results = f.run(&SearchRequest {
+            text: "kitchen invoice | *.xlsx".into(),
+            ..Default::default()
+        });
+        assert_eq!(results.hits.len(), 3);
+        assert_eq!(results.content_hits, 3);
+    }
+
+    #[test]
+    fn wildcards_in_names_and_text() {
+        let f = fixture_of(OFFICE);
+        let all = SearchOptions::default();
+        // A word of the name, or of the text.
+        assert_eq!(
+            found(&f, "b?dget", all),
+            ["Budget 2026.txt", "forecast.txt"]
+        );
+        assert_eq!(found(&f, "name:b?dget", all), ["Budget 2026.txt"]);
+        assert_eq!(found(&f, "content:b?dget", all), ["forecast.txt"]);
+        assert_eq!(found(&f, "b?dget 2026", all), ["Budget 2026.txt"]);
+        assert_eq!(found(&f, "for?cast", all), ["forecast.txt"]);
+        assert_eq!(
+            found(&f, "bud* | inv*", all),
+            [
+                "Budget 2026.txt",
+                "forecast.txt",
+                "invoice 14.txt",
+                "notes.md"
+            ]
+        );
+        // The name without its extension, and the whole name.
+        assert_eq!(found(&f, "IMG_44??", all), ["IMG_4417.jpg"]);
+        assert_eq!(found(&f, "img_*", all), ["IMG_4417.jpg", "IMG_4521.jpg"]);
+        assert_eq!(found(&f, "*.md", all), ["notes.md"]);
+        // A wildcard on names with a word of the text.
+        assert_eq!(found(&f, "kitchen *.xlsx", all), ["costs.xlsx"]);
+        assert_eq!(found(&f, "kitchen ext:xlsx", all), ["costs.xlsx"]);
+        assert_eq!(
+            found(&f, "kitchen inv*", all),
+            ["invoice 14.txt", "notes.md"]
+        );
+        assert_eq!(
+            found(&f, "kitchen -*.xlsx -inv*", all),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            found(&f, "kitchen -*.xlsx", all),
+            ["invoice 14.txt", "notes.md"]
+        );
+        // What is marked in a name.
+        let results = f.run(&SearchRequest {
+            text: "b?dget".into(),
+            ..Default::default()
+        });
+        let name = "Budget 2026.txt";
+        let marks = highlight_name(name, &results.name_terms, &results.name_globs, false);
+        assert_eq!(marks, [(0, 6)]);
     }
 }

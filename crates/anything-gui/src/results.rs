@@ -389,7 +389,12 @@ impl ResultsView {
                         icons::paint_category(ui.painter(), icon_rect, info.info.category);
                         let text_left = icon_rect.right() + 7.0;
                         let marks = if hit.name_match() {
-                            highlight_name(&info.info.name, &set.results.name_terms, match_case)
+                            highlight_name(
+                                &info.info.name,
+                                &set.results.name_terms,
+                                &set.results.name_globs,
+                                match_case,
+                            )
                         } else {
                             Vec::new()
                         };

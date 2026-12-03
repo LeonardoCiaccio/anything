@@ -119,6 +119,41 @@ impl TokenGlob {
             index_pattern: translate(true, false),
         })
     }
+
+    /// Does one word match? `folded` is the word as the tokenizer gives it,
+    /// `original` the same word as it is written.
+    #[inline]
+    pub fn matches(&self, folded: &str, original: &str) -> bool {
+        match &self.exact {
+            Some(exact) => exact.is_match(original),
+            None => self.folded.is_match(folded),
+        }
+    }
+
+    /// Byte ranges of the words of `text` that match, in order.
+    pub fn find_words(&self, text: &str) -> Vec<(usize, usize)> {
+        let mut found = Vec::new();
+        let mut cursor = TokenCursor::new(text);
+        let mut word = String::new();
+        while let Some((start, end)) = cursor.next_into(&mut word) {
+            if self.matches(&word, &text[start..end]) {
+                found.push((start, end));
+            }
+        }
+        found
+    }
+
+    /// Does any word of `text` match?
+    pub fn matches_word_of(&self, text: &str) -> bool {
+        let mut cursor = TokenCursor::new(text);
+        let mut word = String::new();
+        while let Some((start, end)) = cursor.next_into(&mut word) {
+            if self.matches(&word, &text[start..end]) {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -239,11 +274,7 @@ impl TextMatcher {
                         (ring[(count - n) % k].1, current.2)
                     }
                     TextPattern::Glob(g) => {
-                        let matched = match &g.exact {
-                            Some(exact) => exact.is_match(&text[current.1..current.2]),
-                            None => g.folded.is_match(&current.0),
-                        };
-                        if !matched {
+                        if !g.matches(&current.0, &text[current.1..current.2]) {
                             continue;
                         }
                         (current.1, current.2)
