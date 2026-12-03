@@ -53,6 +53,7 @@ use crate::config::{normalize_root, path_is_within, Config, DataPaths, Excluder}
 use crate::content::{ContentError, ContentIndex, ContentPlan};
 use crate::extract::{ExtractError, ExtractOptions, Extracted};
 use crate::filetypes::ContentKind;
+use crate::ntfs::{FileTableUse, TableScans, Volumes};
 use crate::ocr::cache::{Cache, Key};
 use crate::ocr::{PageText, Pages, Recognizer};
 use crate::query::Now;
@@ -134,6 +135,40 @@ pub struct EngineOptions {
     pub live: bool,
     /// What reads scans and pictures.
     pub recognition: Recognition,
+    /// Where the file tables of volumes come from, for the folders that
+    /// the configuration wants listed from them.
+    pub file_tables: FileTables,
+}
+
+/// Where the file tables of volumes come from.
+#[derive(Clone, Debug, Default)]
+pub enum FileTables {
+    /// Nowhere: folders are always gone through one by one.
+    #[default]
+    Off,
+    /// From the volumes of this computer (Windows; nowhere elsewhere).
+    /// When this program may not read a volume and a scan was asked for by
+    /// the person using it, `helper` is started with the rights of an
+    /// administrator, for which Windows asks; `None` never asks. See
+    /// [`crate::ntfs`].
+    System { helper: Option<PathBuf> },
+    /// From here.
+    With(Arc<dyn Volumes>),
+}
+
+impl FileTables {
+    fn volumes(&self) -> Option<Arc<dyn Volumes>> {
+        match self {
+            FileTables::Off => None,
+            #[cfg(windows)]
+            FileTables::System { helper } => Some(Arc::new(crate::ntfs::windows::SystemVolumes {
+                helper: helper.clone(),
+            })),
+            #[cfg(not(windows))]
+            FileTables::System { .. } => None,
+            FileTables::With(volumes) => Some(volumes.clone()),
+        }
+    }
 }
 
 /// Where text recognition comes from.
@@ -158,6 +193,9 @@ impl EngineOptions {
             worker_exe: std::env::current_exe().ok(),
             live: true,
             recognition: Recognition::Detect,
+            file_tables: FileTables::System {
+                helper: std::env::current_exe().ok(),
+            },
         }
     }
 }
@@ -203,6 +241,9 @@ pub struct Status {
     pub index_bytes: u64,
     /// Text recognition.
     pub ocr: OcrStatus,
+    /// Whether the most recent scan of a folder could take its list from
+    /// the file table of the drive, when that is wanted.
+    pub file_table: FileTableUse,
 }
 
 /// What text recognition is doing.
@@ -664,7 +705,12 @@ fn publish_counts(shared: &Shared) {
 #[derive(Debug, PartialEq, Eq)]
 enum ScanTask {
     /// Full scan of a root; entries that are gone are removed at the end.
-    Root(String),
+    Root {
+        path: String,
+        /// The person using the program asked for it, and may be asked
+        /// for what it takes.
+        may_ask: bool,
+    },
     /// Scan of directories that are new to the table.
     Subtrees(Vec<String>),
 }
@@ -787,6 +833,13 @@ struct Coordinator {
     watcher: Option<Arc<Mutex<FsWatcher>>>,
     dirty: HashSet<String>,
     dirty_since: Option<Instant>,
+
+    /// File tables to list folders from, where there are any.
+    tables: Option<Arc<TableScans>>,
+    /// Folders in which something changed while a file table was in use.
+    /// A table shows a volume as it was when it was read; what has changed
+    /// since is looked at once more when the scans are over.
+    changed_meanwhile: HashSet<String>,
 
     pool: Option<Pool>,
     queue: VecDeque<Job>,
@@ -1049,6 +1102,11 @@ impl Coordinator {
             watcher: None,
             dirty: HashSet::new(),
             dirty_since: None,
+            tables: options
+                .file_tables
+                .volumes()
+                .map(|volumes| Arc::new(TableScans::new(volumes))),
+            changed_meanwhile: HashSet::new(),
             pool: None,
             queue: VecDeque::new(),
             in_flight: HashSet::new(),
@@ -1179,7 +1237,7 @@ impl Coordinator {
             self.saved_next_id = Some(self.shared.table.read().next_id());
         }
         self.reconcile_content();
-        self.apply_config();
+        self.apply_config(false);
         // What was read long ago of files that no longer exist is thrown
         // out once the cache has grown large.
         let cache = Cache::new(self.shared.paths.reading_cache_dir());
@@ -1250,7 +1308,9 @@ impl Coordinator {
 
     // -- configuration --------------------------------------------------------
 
-    fn apply_config(&mut self) {
+    /// `asked`: the person using the program changed the configuration
+    /// just now.
+    fn apply_config(&mut self, asked: bool) {
         let new = self.shared.config.read().clone();
         let old = std::mem::replace(&mut self.config, new.clone());
         let config_dir = self
@@ -1337,7 +1397,12 @@ impl Coordinator {
                 }
             }
             if is_new || policy_changed || roots_removed {
-                self.queue_scan(ScanTask::Root(root.clone()));
+                self.queue_root(root.clone(), asked);
+            }
+        }
+        if !new.ntfs_fast_scan {
+            if let Some(tables) = &self.tables {
+                tables.forget();
             }
         }
 
@@ -1472,6 +1537,24 @@ impl Coordinator {
         }
     }
 
+    /// Queue a full scan of a root. A scan of it that waits already is not
+    /// queued twice, but may ask if either may.
+    fn queue_root(&mut self, path: String, may_ask: bool) {
+        for task in &mut self.scan_queue {
+            if let ScanTask::Root {
+                path: queued,
+                may_ask: queued_may_ask,
+            } = task
+            {
+                if *queued == path {
+                    *queued_may_ask |= may_ask;
+                    return;
+                }
+            }
+        }
+        self.scan_queue.push_back(ScanTask::Root { path, may_ask });
+    }
+
     /// Returns true when a shutdown was requested.
     fn handle_commands(&mut self, first: Command) -> bool {
         let mut next = Some(first);
@@ -1480,7 +1563,7 @@ impl Coordinator {
             match command {
                 Command::Shutdown => return true,
                 Command::Reconfigure => {
-                    self.apply_config();
+                    self.apply_config(true);
                     self.command_applied();
                 }
                 Command::Rescan(root) => {
@@ -1489,7 +1572,7 @@ impl Coordinator {
                         None => self.config.roots.clone(),
                     };
                     for root in roots {
-                        self.queue_scan(ScanTask::Root(root));
+                        self.queue_root(root, true);
                     }
                     self.command_applied();
                 }
@@ -1517,8 +1600,9 @@ impl Coordinator {
             let Some(task) = self.scan_queue.pop_front() else {
                 return;
             };
+            let mut table_scan = None;
             let (label, root, start) = match task {
-                ScanTask::Root(path) => {
+                ScanTask::Root { path, may_ask } => {
                     if !self.config.roots.contains(&path) {
                         continue;
                     }
@@ -1537,6 +1621,9 @@ impl Coordinator {
                         table.begin_scan(root);
                         root
                     };
+                    if self.config.ntfs_fast_scan {
+                        table_scan = self.tables.clone().map(|tables| (tables, may_ask));
+                    }
                     (path.clone(), Some(root), vec![path])
                 }
                 ScanTask::Subtrees(paths) => {
@@ -1558,6 +1645,29 @@ impl Coordinator {
                             watcher.lock().watch_dir(dir);
                         }
                     };
+                    // From the file table of the drive where that is wanted
+                    // and can be had; otherwise, folder by folder.
+                    if let Some((tables, may_ask)) = table_scan {
+                        let listed = tables.list(
+                            &start[0],
+                            may_ask,
+                            &excluder,
+                            &options,
+                            &tx,
+                            &thread_cancel,
+                            &before_read,
+                        );
+                        match listed {
+                            Ok(_) => return,
+                            Err(why) => log::info!(
+                                "{}: not from the file table ({why}), going through the folders",
+                                start[0]
+                            ),
+                        }
+                        if thread_cancel.load(Ordering::Relaxed) {
+                            return;
+                        }
+                    }
                     walk(
                         start,
                         &excluder,
@@ -1652,8 +1762,36 @@ impl Coordinator {
         self.work_arrived();
         self.status_dirty = true;
         self.shared.changed();
+        self.settle_table_scans();
         if self.scan_queue.is_empty() {
             self.save_table();
+        }
+    }
+
+    /// A file table shows its volume as it was when the table was read,
+    /// and the listings made from it arrive long after. Folders in which
+    /// something has changed in between are therefore looked at once more
+    /// after every scan that a table may have served; and when no scan of
+    /// a root waits any longer, the tables are let go.
+    fn settle_table_scans(&mut self) {
+        let Some(tables) = &self.tables else {
+            return;
+        };
+        if !tables.in_use() {
+            return;
+        }
+        if !self.changed_meanwhile.is_empty() {
+            self.dirty.extend(self.changed_meanwhile.iter().cloned());
+            self.dirty_since.get_or_insert_with(Instant::now);
+        }
+        let more = self.scan.is_some()
+            || self
+                .scan_queue
+                .iter()
+                .any(|task| matches!(task, ScanTask::Root { .. }));
+        if !more {
+            tables.end();
+            self.changed_meanwhile.clear();
         }
     }
 
@@ -1662,15 +1800,19 @@ impl Coordinator {
     fn note_fs_events(&mut self, events: FsEvents) {
         if events.rescan {
             for root in self.config.roots.clone() {
-                self.queue_scan(ScanTask::Root(root));
+                self.queue_root(root, false);
             }
         }
+        let table_in_use = self.tables.as_ref().is_some_and(|tables| tables.in_use());
         for path in events.paths {
             let Some(parent) = path.parent().and_then(Path::to_str) else {
                 continue;
             };
             if !self.config.roots.iter().any(|r| path_is_within(parent, r)) {
                 continue;
+            }
+            if table_in_use {
+                self.changed_meanwhile.insert(parent.to_string());
             }
             if self.dirty.insert(parent.to_string()) && self.dirty_since.is_none() {
                 self.dirty_since = Some(Instant::now());
@@ -2238,7 +2380,7 @@ impl Coordinator {
             if self.live && self.last_full_scan.elapsed() >= self.rescan_interval() {
                 self.last_full_scan = Instant::now();
                 for root in self.config.roots.clone() {
-                    self.queue_scan(ScanTask::Root(root));
+                    self.queue_root(root, false);
                 }
             }
             let (dead, live) = {
@@ -2348,6 +2490,10 @@ impl Coordinator {
                     None
                 },
                 pages_read: self.progress.pages_read.load(Ordering::Relaxed),
+            },
+            file_table: match &self.tables {
+                Some(tables) if self.config.ntfs_fast_scan => tables.latest(),
+                _ => FileTableUse::Off,
             },
         };
         *self.shared.status.lock() = status;

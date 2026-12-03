@@ -11,9 +11,10 @@ use anstyle::{AnsiColor, Style};
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 
 use anything_core::config::{Config, DataPaths};
-use anything_core::engine::{Engine, EngineOptions, Recognition, Status};
+use anything_core::engine::{Engine, EngineOptions, FileTables, Recognition, Status};
 use anything_core::extract::{extract_document, ExtractError, ExtractOptions};
 use anything_core::filetypes::{content_kind_for_name, is_ocr_image_name, ContentKind};
+use anything_core::ntfs::FileTableUse;
 use anything_core::ocr::{self, Recognizer};
 use anything_core::query::{SearchMode, SearchOptions};
 use anything_core::search::{highlight_name, SearchRequest, SortKey};
@@ -203,7 +204,9 @@ says so. Words in quotes are never replaced, and --exact switches this off.
 ";
 
 fn main() -> ExitCode {
-    // Must come first: the same executable serves as extraction worker.
+    // Must come first: the same executable serves as the helper that
+    // reads the file table of a drive, and as extraction worker.
+    anything_core::ntfs::run_if_helper();
     anything_core::worker::run_if_worker();
 
     let cli = Cli::parse();
@@ -265,6 +268,9 @@ fn open_with(
         worker_exe: std::env::current_exe().ok(),
         live,
         recognition,
+        // Read when this is run by an administrator; a command never asks
+        // to become one.
+        file_tables: FileTables::System { helper: None },
     })
     .map_err(|e| format!("cannot open the index: {e}"))
 }
@@ -387,6 +393,13 @@ fn print_summary(status: &Status, ocr_skipped: bool) {
             );
         } else {
             println!("{waiting} wait for text recognition; run `anything-cli index` to read them");
+        }
+    }
+    match &status.file_table {
+        FileTableUse::Off => {}
+        FileTableUse::Used => println!("the list of files came from the file table of the drive"),
+        FileTableUse::Unavailable(why) => {
+            println!("the folders were gone through one by one: {why}")
         }
     }
     for root in &status.missing_roots {

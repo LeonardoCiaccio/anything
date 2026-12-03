@@ -1,8 +1,9 @@
 //! Reading directories: the parallel tree walker and the per-entry policy
 //! (what is listed, what is content-indexed).
 
-use std::fs::{DirEntry, Metadata};
+use std::fs::Metadata;
 use std::io;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -141,26 +142,76 @@ pub fn content_kind(name: &str, size: u64, options: &WalkOptions) -> Option<Cont
     }
 }
 
-fn classify(
+/// What the scanner needs to know of an entry, wherever it was learnt:
+/// from the folder it is listed in, or from the file table of its volume.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Seen {
+    pub is_dir: bool,
+    pub size: u64,
+    /// Nanoseconds since the Unix epoch.
+    pub mtime: i64,
+    /// Marked hidden or as a system file (Windows).
+    pub hidden: bool,
+    /// A junction or another reparse point (Windows).
+    pub reparse: bool,
+    /// A placeholder whose contents are not on this computer (Windows).
+    pub offline: bool,
+}
+
+/// May something with this name, in this folder, be listed at all?
+pub(crate) fn name_is_listed(
     dir: &str,
-    entry: &DirEntry,
     name: &str,
     excluder: &Excluder,
     options: &WalkOptions,
+) -> bool {
+    (options.index_hidden || !is_hidden_name(name)) && !excluder.is_excluded(dir, name)
+}
+
+/// The policy for a file or folder whose name is listed.
+pub(crate) fn admit(name: &str, seen: Seen, options: &WalkOptions) -> Option<Meta> {
+    if !options.index_hidden && seen.hidden {
+        return None;
+    }
+    if seen.is_dir {
+        // Junctions and the like are not followed: they create duplicates
+        // and loops.
+        (!seen.reparse).then_some(Meta {
+            is_dir: true,
+            size: 0,
+            mtime: seen.mtime,
+            kind: None,
+        })
+    } else {
+        let kind = if seen.offline {
+            None
+        } else {
+            content_kind(name, seen.size, options)
+        };
+        Some(Meta {
+            is_dir: false,
+            size: seen.size,
+            mtime: seen.mtime,
+            kind,
+        })
+    }
+}
+
+/// The policy for one entry, given what the file system says about it
+/// (without following a link).
+fn classify(
+    path: &Path,
+    name: &str,
+    file_type: std::fs::FileType,
+    metadata: impl FnOnce() -> io::Result<Metadata>,
+    options: &WalkOptions,
 ) -> Option<Meta> {
-    if !options.index_hidden && is_hidden_name(name) {
-        return None;
-    }
-    if excluder.is_excluded(dir, name) {
-        return None;
-    }
-    let file_type = entry.file_type().ok()?;
     if file_type.is_symlink() {
         // Symbolic links to files are listed (with the target's size and
         // date) but their content is indexed only at the real location.
         // Links to directories are not followed: they create duplicates and
         // loops.
-        let target = std::fs::metadata(entry.path()).ok()?;
+        let target = std::fs::metadata(path).ok()?;
         if !target.is_file() {
             return None;
         }
@@ -171,37 +222,34 @@ fn classify(
             kind: None,
         });
     }
-    let metadata = entry.metadata().ok()?;
-    if !options.index_hidden && attrs::hidden(&metadata) {
+    if !file_type.is_dir() && !file_type.is_file() {
+        // Sockets, pipes, devices.
         return None;
     }
-    if file_type.is_dir() {
-        if attrs::reparse(&metadata) {
-            return None;
-        }
-        Some(Meta {
-            is_dir: true,
-            size: 0,
-            mtime: mtime_of(&metadata),
-            kind: None,
-        })
-    } else if file_type.is_file() {
-        let size = metadata.len();
-        let kind = if attrs::offline(&metadata) {
-            None
-        } else {
-            content_kind(name, size, options)
-        };
-        Some(Meta {
-            is_dir: false,
-            size,
-            mtime: mtime_of(&metadata),
-            kind,
-        })
-    } else {
-        // Sockets, pipes, devices.
-        None
-    }
+    let metadata = metadata().ok()?;
+    let seen = Seen {
+        is_dir: file_type.is_dir(),
+        size: metadata.len(),
+        mtime: mtime_of(&metadata),
+        hidden: attrs::hidden(&metadata),
+        reparse: attrs::reparse(&metadata),
+        offline: attrs::offline(&metadata),
+    };
+    admit(name, seen, options)
+}
+
+/// The policy for the entry `name` of the folder `dir`, asking the file
+/// system about it. For entries that a listing from elsewhere cannot judge.
+pub(crate) fn classify_path(dir: &str, name: &str, options: &WalkOptions) -> Option<Meta> {
+    let path = join_path(dir, name);
+    let metadata = std::fs::symlink_metadata(&path).ok()?;
+    classify(
+        Path::new(&path),
+        name,
+        metadata.file_type(),
+        || Ok(metadata.clone()),
+        options,
+    )
 }
 
 /// List one directory, applying the exclusion rules and indexing policy.
@@ -222,7 +270,14 @@ pub fn read_listing(dir: &str, excluder: &Excluder, options: &WalkOptions) -> Li
         // Names that are not valid Unicode cannot be searched for (or even
         // typed); they are skipped.
         let Some(name) = name.to_str() else { continue };
-        if let Some(meta) = classify(dir, &entry, name, excluder, options) {
+        if !name_is_listed(dir, name, excluder, options) {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let meta = classify(&entry.path(), name, file_type, || entry.metadata(), options);
+        if let Some(meta) = meta {
             entries.push((name.to_string(), meta));
         }
     }

@@ -116,6 +116,87 @@ One coordinator thread owns all index changes and is driven by channels.
 A file is considered changed when its size or modification time differs, so
 a re-scan of an unchanged tree does no reading at all.
 
+### Listing a drive from its file table (`ntfs/`)
+
+On Windows, step 1 can take the listings of a whole NTFS drive from the
+master file table instead of opening every folder (the setting
+`ntfs_fast_scan`, off by default). What comes out is the same stream of
+listings the walk produces, a folder before the folders in it, so nothing
+after step 1 knows the difference.
+
+**Reading the table (`ntfs/mod.rs`).** This part is plain parsing over
+anything that can be read and sought, on any system, which is what makes it
+testable: the boot sector says how the volume is laid out; the first record
+of the table says where the table itself lies, if need be through further
+records (a table that has grown in very many steps lists its pieces in an
+attribute list); then the table is read in large pieces. Each record gives
+a file or folder its dates, attributes and size, and one name for every
+folder it is in. A few things need care:
+
+- Every record carries a check on each of its sectors. A record that was
+  being written while it was read fails that check and is read again; one
+  that stays damaged means nobody can say what is missing, so there is no
+  snapshot at all and the folders are gone through instead.
+- A file with too many attributes for one record continues in others, which
+  are folded into it. Names kept only for old programs (`PROGRA~1`) are
+  dropped. A file with several hard links is listed under each name.
+- A name refers to its folder by record number and by how often that record
+  has been reused. Both must match, or a name read before a folder was
+  deleted could end up in whatever got the record next.
+- Links, junctions and placeholders for files kept elsewhere are not judged
+  from the table: for those, and only those, the file system is asked, with
+  the same code the walk uses. Files that Windows keeps compressed look like
+  links in the table and are recognised as the ordinary files they are.
+- Nothing read from the disk is trusted: lengths and offsets are checked
+  against the record, the record against the table, the table against the
+  volume. The tests feed it records with every byte of the header changed.
+
+**A snapshot of a volume that keeps changing (`ntfs/scans.rs`,
+`engine.rs`).** The table is read in seconds, but the listings made from it
+are applied over a longer time, and all of them show the volume as it was
+at the start. Three things keep the index right all the same. Windows is
+asked to write out what it still holds in memory before the table is read.
+The folders are watched before the table is read (on Windows one watch
+covers a whole tree), so every later change is reported. And every folder
+in which something changed while a table was in use is listed once more
+from the file system when the scan is over — otherwise a listing from the
+table could arrive after the news of a deletion and bring the file back.
+One reading of a volume serves all the folders on it that are scanned in a
+row.
+
+**Who may read it (`ntfs/windows.rs`).** Only an administrator can open a
+volume. If Anything is run by one, it reads the table itself. If not, and
+the scan was asked for by the person at the computer (a folder was added,
+*Rescan now*), it starts its own executable once more as a helper with the
+rights of an administrator, for which Windows asks. Scans that the engine
+starts itself never ask, and neither does `anything-cli`; they go through
+the folders. A refusal is remembered for the folders scanned in the same
+row, so the question comes once.
+
+The helper is the only code of the project that ever runs with more rights
+than its user, and it is kept correspondingly small:
+
+- It accepts a drive letter and the name of a pipe (thirty-two hexadecimal
+  digits), and exits on anything else. It reads no settings, writes no
+  files and no logs.
+- It opens the volume for reading, and a second time only to have Windows
+  flush it. It never writes to a volume.
+- It sends names, sizes, dates and attributes in a format that can hold
+  nothing else. The raw table, which contains the contents of small files,
+  never leaves the helper.
+- It connects to the pipe with a security level that does not let the
+  other end act in its name.
+
+The program that asked creates the pipe with a name nobody can guess, for
+one local connection; takes the list only from the very process it started;
+checks every length in it; and takes no more memory than has arrived. If
+the helper ends without connecting, the wait ends too.
+
+What this does not prevent, by its nature: whoever is allowed to start the
+helper learns the names of all files on the volume. That takes an
+administrator's consent, which is why it is asked for and why the setting
+is off by default.
+
 ### Crash consistency
 
 Row ids tie the two stores together, so the order of writes matters:
@@ -344,6 +425,20 @@ none, `main` blocks on the queue.
   lane, mostly with a stand-in for Tesseract (a shell script) so that the
   order of work, the cache and the failure cases can be told exactly.
   Without a recogniser the tests that need one skip themselves.
+- The reader of NTFS file tables (`ntfs/tests.rs`) is tested three ways:
+  with records and whole small volumes built byte by byte, including the
+  damaged and the absurd; with images of real volumes made by another
+  implementation of NTFS (ntfs-3g; `tests/fixtures/ntfs`), each with a list
+  of what that implementation says is on it; and, on Windows
+  (`tests/file_table.rs`), by indexing a folder of the drive the tests run
+  on both ways and comparing the results. `tests/file_table.rs` also drives
+  the engine with a stand-in for the drives of the computer, to pin down
+  when it asks and what it does with a table that is out of date.
+  `crates/anything-cli/tests/file_table.rs` runs the helper as a second
+  process over a real pipe. The Windows tests that need a real drive need
+  the rights of an administrator, which the CI machines have; elsewhere
+  they say that they were skipped. What no test can do is answer the
+  question Windows asks: the helper is started there without it.
 - `crates/anything-cli/tests/cli.rs` runs the command line program end to
   end.
 

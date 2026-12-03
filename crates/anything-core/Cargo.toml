@@ -20,6 +20,10 @@ name = "extract_fixtures"
 path = "tests/extract_fixtures.rs"
 
 [[test]]
+name = "file_table"
+path = "tests/file_table.rs"
+
+[[test]]
 name = "ocr"
 path = "tests/ocr.rs"
 
@@ -67,6 +71,20 @@ libc = "0.2"
 # The recogniser that is part of Windows (the version the GUI's
 # dependencies use as well).
 windows = { version = "0.62", features = ["Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams"] }
+# Reading the file table of a volume, and the helper that does it with the
+# rights of an administrator (the version the GUI uses as well).
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 tempfile = "3"

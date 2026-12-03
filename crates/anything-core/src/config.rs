@@ -46,6 +46,10 @@ pub struct Config {
     /// Number of documents recognised at the same time; 0 picks
     /// automatically.
     pub ocr_threads: usize,
+    /// Windows: list the folders on NTFS drives from the file table of the
+    /// drive, which takes seconds where going through the folders takes
+    /// minutes. Reading it takes the rights of an administrator.
+    pub ntfs_fast_scan: bool,
 }
 
 impl Default for Config {
@@ -65,6 +69,7 @@ impl Default for Config {
             ocr_languages: Vec::new(),
             ocr_max_pages: 200,
             ocr_threads: 0,
+            ntfs_fast_scan: false,
         }
     }
 }

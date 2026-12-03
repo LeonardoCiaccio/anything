@@ -19,7 +19,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anything_core::config::DataPaths;
-use anything_core::engine::{Engine, EngineOptions, Recognition};
+use anything_core::engine::{Engine, EngineOptions, FileTables, Recognition};
 use eframe::egui;
 
 use desktop::ipc::{self, Message};
@@ -186,7 +186,9 @@ fn fatal(message: &str) {
 }
 
 fn main() -> ExitCode {
-    // Must come first: the same executable serves as extraction worker.
+    // Must come first: the same executable serves as the helper that
+    // reads the file table of a drive, and as extraction worker.
+    anything_core::ntfs::run_if_helper();
     anything_core::worker::run_if_worker();
 
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
@@ -269,6 +271,9 @@ fn main() -> ExitCode {
         worker_exe: std::env::current_exe().ok(),
         live: true,
         recognition: Recognition::Detect,
+        file_tables: FileTables::System {
+            helper: std::env::current_exe().ok(),
+        },
     }) {
         Ok(engine) => Arc::new(engine),
         Err(e) => {

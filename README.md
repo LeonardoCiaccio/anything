@@ -32,6 +32,9 @@ PowerPoint, OpenDocument, RTF, e-books, web pages, plain text and source code
   machine; a re-scan of an unchanged tree of 40,000 files takes 0.1 s.
 - **Always current.** The index follows changes on disk while the program
   runs and catches up with a quick scan when it starts.
+- **Whole drives in seconds on Windows.** With one setting Anything takes
+  the list of an NTFS drive from the drive's own file table instead of
+  going through every folder.
 - **One keystroke away.** Anything can stay in the background, with an icon
   in the notification area: press `Alt+Shift+Space` anywhere and the search
   box is there. While hidden it uses no processor time.
@@ -239,6 +242,8 @@ The settings have three pages: **Folders**, **Indexing** and **General**.
   by name (256 MB by default).
 - **Include hidden files and folders** — off by default.
 - **Update the index as files change** — on by default.
+- **List drives from their file table (NTFS)** — Windows only, off by
+  default; see [Whole drives on Windows](#whole-drives-on-windows).
 - **Read the text in scanned documents**, **Read pictures as well**,
   **Languages** and **Read at most … scanned pages of a document** — see
   [Scanned documents and pictures](#scanned-documents-and-pictures).
@@ -324,6 +329,40 @@ What was recognised is kept next to the index, so rebuilding the index, or
 meeting a copy of the same file somewhere else, costs no second reading.
 Like everything else, text recognition happens on your computer only.
 
+### Whole drives on Windows
+
+Finding out what is on a drive normally means opening every folder on it,
+which for a whole drive takes minutes. An NTFS drive — which is what
+Windows itself is installed on — also keeps one table of all its files, and
+reading that table from beginning to end takes seconds.
+**Settings → Indexing → List drives from their file table (NTFS)** makes
+Anything use it. The setting is off unless you switch it on.
+
+- **Windows asks first.** Only an administrator may read the file table, so
+  when you add a folder or press **Rescan now**, Windows asks whether
+  Anything may. Say yes and the list comes from the table; say no, and the
+  folders are gone through as before. Nothing is lost either way.
+- **Only when you asked for the scan.** The check at start-up and the
+  periodic re-scans never bring up that question: they go through the
+  folders. (If Anything itself was started as administrator, every scan
+  uses the table, and nobody is asked.) The same goes for `anything-cli`,
+  which uses the table when it is run as administrator and never asks; the
+  setting is `"ntfs_fast_scan": true` in `config.json`.
+- **The same results.** What is listed, skipped and hidden follows the same
+  rules as always, and links and junctions are still not followed. Files
+  whose contents are kept in the cloud are listed without being fetched.
+- **It is the list that is quick.** The text inside the files still has to
+  be read, at the same speed as before; names are searchable at once.
+- **Where it applies.** Folders on NTFS drives of this computer that have a
+  drive letter, the whole drive or any part of it. Network drives, memory
+  sticks formatted as FAT or exFAT, and anything else are gone through
+  folder by folder, as before. So is a drive whose file table is damaged.
+- **What runs as administrator.** Not Anything: it starts a helper that
+  reads the table, hands over names, sizes and dates — never anything of
+  what is in the files — and ends. Saying yes does let Anything see the
+  names of all files on the drive, including those of other people who use
+  the computer; it lists the folders you chose and nothing else.
+
 ## Command line
 
 `anything-cli` works with the same index as the window.
@@ -389,6 +428,13 @@ documentation — 880 MB on disk, of which 29,400 files have text to index.
 
 Regular expressions and case-sensitive searches over contents are checked
 against the stored text, which is why they take longer than word searches.
+
+Listing a drive from its file table ([Whole drives on
+Windows](#whole-drives-on-windows)) was measured on the same machine with
+the image of an NTFS volume holding 300,000 files in 1,230 folders: the
+table, 300 MB of it, is read and made into the list in 0.26 s. On a real
+drive the time is what it takes to read the table from the disk, about
+1 GB for every million files.
 
 ## How it works
 
@@ -473,8 +519,9 @@ The workspace has three crates:
 
 The documents used by the tests are in `crates/anything-core/tests/fixtures`
 and can be regenerated with `scripts/make_fixtures.py` (documents),
-`scripts/make_ocr_fixtures.py` (scans and pictures) and
-`scripts/make_page_fixtures.py` (turned and cropped pages). The icon files under
+`scripts/make_ocr_fixtures.py` (scans and pictures),
+`scripts/make_page_fixtures.py` (turned and cropped pages) and
+`scripts/make_ntfs_fixtures.py` (NTFS volumes). The icon files under
 `assets/` are generated by `cargo run -p anything --example make_icons`.
 
 ### Building the downloads

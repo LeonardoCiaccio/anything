@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use anything_core::config::{normalize_root, Config};
 use anything_core::engine::{Engine, Status};
+use anything_core::ntfs::FileTableUse;
 use anything_core::ocr::{self, Recognizer};
 use anything_core::text::{format_count, format_size};
 use eframe::egui::{self, RichText, Ui};
@@ -291,7 +292,7 @@ impl SettingsDialog {
                         }
                         Page::Indexing => {
                             ui.add_enabled_ui(!read_only, |ui| {
-                                self.options_section(ui);
+                                self.options_section(ui, status, palette);
                                 ui.add_space(12.0);
                                 self.scans_section(ui, status, palette);
                                 ui.add_space(12.0);
@@ -578,7 +579,7 @@ impl SettingsDialog {
         });
     }
 
-    fn options_section(&mut self, ui: &mut Ui) {
+    fn options_section(&mut self, ui: &mut Ui, status: &Status, palette: &Palette) {
         section_title(ui, "What to index");
         ui.checkbox(
             &mut self.draft.index_contents,
@@ -609,6 +610,44 @@ impl SettingsDialog {
         );
         ui.checkbox(&mut self.draft.watch, "Update the index as files change")
             .on_hover_text("Changes are picked up within seconds while Anything is running.");
+        if cfg!(windows) {
+            self.file_table_option(ui, status, palette);
+        }
+    }
+
+    /// Windows: taking the list of a drive from its file table.
+    fn file_table_option(&mut self, ui: &mut Ui, status: &Status, palette: &Palette) {
+        ui.checkbox(
+            &mut self.draft.ntfs_fast_scan,
+            "List drives from their file table (NTFS)",
+        )
+        .on_hover_text(
+            "Every NTFS drive keeps a table of all its files. Reading that table \
+             lists a whole drive in seconds, where going through its folders \
+             takes minutes.\n\n\
+             Only an administrator may read it. When you add a folder or rescan, \
+             Windows therefore asks whether Anything may; say no and the folders \
+             are gone through as before. Scans that Anything starts by itself \
+             never ask.",
+        );
+        if !self.draft.ntfs_fast_scan {
+            return;
+        }
+        match &status.file_table {
+            FileTableUse::Off => {}
+            FileTableUse::Used => {
+                ui.label(small_note(
+                    "The last scan took its list from the file table.",
+                    palette.faint,
+                ));
+            }
+            FileTableUse::Unavailable(why) => {
+                ui.label(small_note(
+                    &format!("The last scan went through the folders: {why}."),
+                    palette.dim,
+                ));
+            }
+        }
     }
 
     fn exclusions_section(&mut self, ui: &mut Ui, palette: &Palette) {

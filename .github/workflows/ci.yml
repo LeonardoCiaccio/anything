@@ -89,6 +89,11 @@ jobs:
           $ocr | Format-List Name, State
           if ($ocr.State -ne "Installed") { Add-WindowsCapability -Online -Name $ocr.Name }
       - run: cargo test --workspace --locked --no-fail-fast --config .github/cargo-ci.toml
+        env:
+          # The Windows machines run as administrator, which reading the
+          # file table of a drive takes: there, the tests that do so must
+          # not skip themselves.
+          ANYTHING_REQUIRE_FILE_TABLE: ${{ runner.os == 'Windows' && '1' || '' }}
       # The tests above built the program; it has to read a picture here,
       # or the recognition tests have tested nothing.
       - name: Text recognition on this runner

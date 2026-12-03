@@ -12,7 +12,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime};
 
 use anything_core::config::DataPaths;
-use anything_core::engine::{Engine, EngineOptions, Recognition};
+use anything_core::engine::{Engine, EngineOptions, FileTables, Recognition};
 use anything_core::ocr::Recognizer;
 use anything_core::query::SearchOptions;
 use anything_core::search::SearchRequest;
@@ -84,6 +84,7 @@ fn open(env: &Env, recognition: Recognition) -> Engine {
         worker_exe: None,
         live: false,
         recognition,
+        file_tables: FileTables::Off,
     })
     .unwrap()
 }
