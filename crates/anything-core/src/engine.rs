@@ -180,21 +180,103 @@ struct Shared {
     content: ContentIndex,
     writable: bool,
     status: Mutex<Status>,
-    busy: Mutex<bool>,
-    busy_changed: Condvar,
+    activity: Activity,
     /// Bumped whenever search results may have changed.
     changes: AtomicU64,
 }
 
-impl Shared {
-    fn set_busy(&self, busy: bool) {
-        let mut guard = self.busy.lock();
-        if *guard != busy {
-            *guard = busy;
-            self.busy_changed.notify_all();
+/// Whether the engine is busy: what `Engine::wait_idle` waits for.
+struct Activity {
+    state: Mutex<ActivityState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct ActivityState {
+    /// The coordinator has work in progress, or a command is on its way to
+    /// it.
+    busy: bool,
+    /// Commands that were sent to the coordinator and that it has not
+    /// applied yet. Its own view of being busy cannot include them, so
+    /// without this count it could report "idle" over a queued command.
+    pending: usize,
+    /// The coordinator has stopped: nothing is going to happen any more.
+    stopped: bool,
+}
+
+impl Activity {
+    fn new(busy: bool) -> Activity {
+        Activity {
+            state: Mutex::new(ActivityState {
+                busy,
+                ..Default::default()
+            }),
+            changed: Condvar::new(),
         }
     }
 
+    /// Announces a command for the coordinator, before it is sent. Returns
+    /// false when the coordinator has stopped and nobody would handle it.
+    fn command_sent(&self) -> bool {
+        let mut state = self.state.lock();
+        if state.stopped {
+            return false;
+        }
+        state.pending += 1;
+        if !state.busy {
+            state.busy = true;
+            self.changed.notify_all();
+        }
+        true
+    }
+
+    /// The coordinator has applied a command: from now on its own state
+    /// shows the work that the command caused.
+    fn command_applied(&self) {
+        let mut state = self.state.lock();
+        state.pending = state.pending.saturating_sub(1);
+    }
+
+    /// Called by the coordinator with whether it has work in progress.
+    fn set_working(&self, working: bool) {
+        let mut state = self.state.lock();
+        let busy = !state.stopped && (working || state.pending > 0);
+        if state.busy != busy {
+            state.busy = busy;
+            self.changed.notify_all();
+        }
+    }
+
+    /// The coordinator has stopped, or is about to.
+    fn stopped(&self) {
+        let mut state = self.state.lock();
+        state.stopped = true;
+        state.pending = 0;
+        if state.busy {
+            state.busy = false;
+            self.changed.notify_all();
+        }
+    }
+
+    /// Blocks while busy. Returns `false` on timeout.
+    fn wait_idle(&self, timeout: Option<Duration>) -> bool {
+        let deadline = timeout.map(|t| Instant::now() + t);
+        let mut state = self.state.lock();
+        while state.busy {
+            match deadline {
+                Some(deadline) => {
+                    if self.changed.wait_until(&mut state, deadline).timed_out() {
+                        return !state.busy;
+                    }
+                }
+                None => self.changed.wait(&mut state),
+            }
+        }
+        true
+    }
+}
+
+impl Shared {
     fn changed(&self) {
         self.changes.fetch_add(1, Ordering::Relaxed);
     }
@@ -254,8 +336,7 @@ impl Engine {
                 busy: writable,
                 ..Default::default()
             }),
-            busy: Mutex::new(writable),
-            busy_changed: Condvar::new(),
+            activity: Activity::new(writable),
             changes: AtomicU64::new(0),
         });
         let mut engine = Engine {
@@ -291,8 +372,10 @@ impl Engine {
 
     fn send(&self, command: Command) {
         if let Some(tx) = &self.commands {
-            self.shared.set_busy(true);
-            let _ = tx.send(command);
+            if self.shared.activity.command_sent() && tx.send(command).is_err() {
+                // The coordinator is gone without having said so.
+                self.shared.activity.stopped();
+            }
         }
     }
 
@@ -353,24 +436,7 @@ impl Engine {
     /// Block until scanning and indexing are finished. Returns `false` on
     /// timeout.
     pub fn wait_idle(&self, timeout: Option<Duration>) -> bool {
-        let deadline = timeout.map(|t| Instant::now() + t);
-        let mut busy = self.shared.busy.lock();
-        while *busy {
-            match deadline {
-                Some(deadline) => {
-                    if self
-                        .shared
-                        .busy_changed
-                        .wait_until(&mut busy, deadline)
-                        .timed_out()
-                    {
-                        return !*busy;
-                    }
-                }
-                None => self.shared.busy_changed.wait(&mut busy),
-            }
-        }
-        true
+        self.shared.activity.wait_idle(timeout)
     }
 
     pub fn search(
@@ -570,6 +636,8 @@ struct Coordinator {
     recent_errors: VecDeque<(String, String)>,
     last_status: Instant,
     status_dirty: bool,
+    /// Publish the status in this round, however recent the last one is.
+    publish_now: bool,
     was_busy: bool,
 }
 
@@ -665,11 +733,21 @@ impl Coordinator {
             recent_errors: VecDeque::new(),
             last_status: now - STATUS_INTERVAL,
             status_dirty: true,
+            publish_now: false,
             was_busy: true,
         }
     }
 
     fn run(mut self) {
+        // However this thread ends, nobody may be left waiting for it.
+        struct Stopped(Arc<Shared>);
+        impl Drop for Stopped {
+            fn drop(&mut self) {
+                self.0.activity.stopped();
+            }
+        }
+        let _stopped = Stopped(self.shared.clone());
+
         self.startup();
         loop {
             let never_listing = never();
@@ -899,7 +977,10 @@ impl Coordinator {
         while let Some(command) = next.take() {
             match command {
                 Command::Shutdown => return true,
-                Command::Reconfigure => self.apply_config(),
+                Command::Reconfigure => {
+                    self.apply_config();
+                    self.command_applied();
+                }
                 Command::Rescan(root) => {
                     let roots = match root {
                         Some(root) => vec![root],
@@ -908,6 +989,7 @@ impl Coordinator {
                     for root in roots {
                         self.queue_scan(ScanTask::Root(root));
                     }
+                    self.command_applied();
                 }
                 Command::Fs(events) => self.note_fs_events(events),
             }
@@ -917,6 +999,13 @@ impl Coordinator {
             }
         }
         false
+    }
+
+    /// A command from `Engine::send` has been dealt with. Whoever waits for
+    /// it gets a fresh status together with the news.
+    fn command_applied(&mut self) {
+        self.shared.activity.command_applied();
+        self.publish_now = true;
     }
 
     // -- scanning -------------------------------------------------------------
@@ -1467,9 +1556,13 @@ impl Coordinator {
 
     fn publish_status(&mut self, busy: bool) {
         let settle = busy != self.was_busy;
-        if !settle && (!self.status_dirty || self.last_status.elapsed() < STATUS_INTERVAL) {
+        if !settle
+            && !self.publish_now
+            && (!self.status_dirty || self.last_status.elapsed() < STATUS_INTERVAL)
+        {
             return;
         }
+        self.publish_now = false;
         self.status_dirty = false;
         self.last_status = Instant::now();
         let (entries, folders, counts) = {
@@ -1521,7 +1614,7 @@ impl Coordinator {
         };
         *self.shared.status.lock() = status;
         // Published last so that `wait_idle` callers see the final status.
-        self.shared.set_busy(busy);
+        self.shared.activity.set_working(busy);
     }
 
     fn shutdown(&mut self) {
@@ -1539,6 +1632,73 @@ impl Coordinator {
         if let Err(e) = self.shared.content.end_write() {
             log::warn!("closing the content index: {e}");
         }
-        self.shared.set_busy(false);
+        self.shared.activity.stopped();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn is_busy(activity: &Activity) -> bool {
+        !activity.wait_idle(Some(Duration::ZERO))
+    }
+
+    #[test]
+    fn a_queued_command_keeps_the_engine_busy() {
+        let activity = Activity::new(false);
+        assert!(!is_busy(&activity));
+
+        // Sent, but the coordinator has not looked at it: its own state
+        // says "nothing to do", which must not count as idle.
+        assert!(activity.command_sent());
+        assert!(is_busy(&activity));
+        activity.set_working(false);
+        assert!(is_busy(&activity));
+
+        // Applied: from here on the coordinator's word is enough.
+        activity.command_applied();
+        activity.set_working(true);
+        assert!(is_busy(&activity));
+        activity.set_working(false);
+        assert!(!is_busy(&activity));
+    }
+
+    #[test]
+    fn every_queued_command_counts() {
+        let activity = Activity::new(false);
+        assert!(activity.command_sent());
+        assert!(activity.command_sent());
+        activity.command_applied();
+        activity.set_working(false);
+        assert!(is_busy(&activity));
+        activity.command_applied();
+        activity.set_working(false);
+        assert!(!is_busy(&activity));
+    }
+
+    #[test]
+    fn nothing_is_busy_after_the_coordinator_stopped() {
+        let activity = Activity::new(true);
+        assert!(activity.command_sent());
+        activity.stopped();
+        assert!(!is_busy(&activity));
+        // Later commands have nobody to handle them.
+        assert!(!activity.command_sent());
+        activity.set_working(true);
+        assert!(!is_busy(&activity));
+    }
+
+    #[test]
+    fn waiting_ends_when_the_work_does() {
+        let activity = Arc::new(Activity::new(true));
+        assert!(!activity.wait_idle(Some(Duration::from_millis(10))));
+        let worker = activity.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            worker.set_working(false);
+        });
+        assert!(activity.wait_idle(Some(Duration::from_secs(30))));
+        thread.join().unwrap();
     }
 }

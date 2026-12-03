@@ -361,6 +361,31 @@ fn live_updates_follow_the_file_system() {
 }
 
 #[test]
+fn idle_is_not_reported_while_commands_are_queued() {
+    // Two commands sent back to back: `wait_idle` must not return in
+    // between, when the first is done and the second not yet looked at.
+    for round in 0..20 {
+        let env = env();
+        let engine = open(&env, false);
+        if round % 2 == 0 {
+            assert!(engine.wait_idle(WAIT));
+        }
+        let mut config = engine.config();
+        config.index_contents = false;
+        engine.set_config(config).unwrap();
+        // A different gap each time, to meet the engine at different points.
+        std::thread::sleep(Duration::from_micros(round * 150));
+        engine.add_root(&root_of(&env)).unwrap();
+        assert!(engine.wait_idle(WAIT));
+        assert_eq!(engine.status().entries, 10, "round {round}");
+        engine.rescan();
+        engine.rescan();
+        assert!(engine.wait_idle(WAIT));
+        assert_eq!(engine.status().entries, 10, "round {round}");
+    }
+}
+
+#[test]
 fn second_instance_opens_read_only() {
     let env = env();
     let first = open(&env, false);
