@@ -4,7 +4,47 @@
 
 /// Render the icon as `size` x `size` straight-alpha RGBA, anti-aliased by
 /// supersampling.
+// (On a Mac the program itself only uses the other one.)
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn render(size: u32) -> Vec<u8> {
+    render_with(size, |x, y| icon_sample(x, y, size <= 32))
+}
+
+/// The icon as macOS shows programs: the tile takes up the part of the
+/// picture that the tiles of other programs take up (824 of 1024 points),
+/// and has a soft shadow below it.
+// (One of the two programs that include this file does not use it.)
+#[allow(dead_code)]
+pub fn render_for_mac(size: u32) -> Vec<u8> {
+    // Half the side of the tile, and the roundness of its corners.
+    const HALF: f32 = 412.0 / 1024.0;
+    const RADIUS: f32 = 0.185;
+    let bold = size <= 40;
+    // The tile as it is drawn fills the picture (when bold) or nearly so.
+    let scale = HALF / if bold { 0.5 } else { 0.5 - 0.04 };
+    render_with(size, |x, y| {
+        let (tx, ty) = ((x - 0.5) / scale + 0.5, (y - 0.5) / scale + 0.5);
+        let tile = if (0.0..=1.0).contains(&tx) && (0.0..=1.0).contains(&ty) {
+            icon_sample(tx, ty, bold)
+        } else {
+            [0.0; 4]
+        };
+        if tile[3] > 0.0 {
+            return tile;
+        }
+        // The shadow: darkest at the edge of the tile, a little lower
+        // than the tile itself.
+        let (drop, spread) = (0.012, 0.03);
+        let dx = (x - 0.5).abs() - (HALF - RADIUS);
+        let dy = (y - 0.5 - drop).abs() - (HALF - RADIUS);
+        let outside =
+            (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() + dx.max(dy).min(0.0) - RADIUS;
+        let strength = (1.0 - outside.max(0.0) / spread).clamp(0.0, 1.0);
+        [0.0, 0.0, 0.0, 0.3 * strength * strength]
+    })
+}
+
+fn render_with(size: u32, sample: impl Fn(f32, f32) -> [f32; 4]) -> Vec<u8> {
     let n = size as usize;
     let mut rgba = vec![0u8; n * n * 4];
     const SAMPLES: usize = 4;
@@ -16,7 +56,7 @@ pub fn render(size: u32) -> Vec<u8> {
                 for sx in 0..SAMPLES {
                     let px = (x as f32 + (sx as f32 + 0.5) / SAMPLES as f32) / s;
                     let py = (y as f32 + (sy as f32 + 0.5) / SAMPLES as f32) / s;
-                    let c = icon_sample(px, py, size <= 32);
+                    let c = sample(px, py);
                     for (a, v) in acc.iter_mut().zip(c) {
                         *a += v;
                     }

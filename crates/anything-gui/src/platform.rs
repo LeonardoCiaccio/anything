@@ -6,6 +6,20 @@
 use std::path::Path;
 use std::process::Command;
 
+/// The key that makes a shortcut inside the window, as it is called here.
+pub const CMD: &str = if cfg!(target_os = "macos") {
+    "Cmd"
+} else {
+    "Ctrl"
+};
+
+/// What showing a file where it is kept is called here.
+pub const SHOW_IN_FOLDER: &str = if cfg!(target_os = "macos") {
+    "Show in Finder"
+} else {
+    "Show in folder"
+};
+
 /// Open a file or folder with the application registered for it.
 pub fn open_path(path: &str) -> Result<(), String> {
     if !Path::new(path).exists() {

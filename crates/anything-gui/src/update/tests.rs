@@ -219,7 +219,18 @@ fn each_installation_is_offered_its_own_download() {
         .as_deref(),
         Some("https://downloads.example/anything-0.3.0.tar.gz")
     );
+    for mac in ["macos-aarch64", "macos-x86_64"] {
+        assert_eq!(
+            offered(
+                mac,
+                Installation::MacBundle("/Applications/Anything.app".into())
+            )
+            .as_deref(),
+            Some("https://downloads.example/anything-0.3.0-macos.tar.gz")
+        );
+    }
     // A copy that does not replace itself gets the news and no download,
+    assert_eq!(offered("macos-aarch64", Installation::Other), None);
     assert_eq!(offered("linux-x86_64", Installation::Other), None);
     assert_eq!(offered("windows-x86_64", Installation::Other), None);
     // as does a system that the release has nothing for.

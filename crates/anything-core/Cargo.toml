@@ -67,6 +67,15 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The recogniser that is part of macOS (the Vision framework), in the
+# versions of these crates that the GUI's dependencies use as well.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSLocale", "NSRange", "NSString", "NSDictionary", "NSEnumerator"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFData"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColorSpace", "CGDataProvider", "CGImage", "objc2"] }
+objc2-vision = { version = "0.3", default-features = false, features = ["std", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes", "objc2-core-foundation", "objc2-core-graphics"] }
+
 [target.'cfg(windows)'.dependencies]
 # The recogniser that is part of Windows (the version the GUI's
 # dependencies use as well).

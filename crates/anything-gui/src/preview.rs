@@ -24,6 +24,7 @@ use eframe::egui::{
 };
 
 use crate::icons::{self, Symbol};
+use crate::platform;
 use crate::results::{ResultSet, RowInfo};
 use crate::theme::Palette;
 use crate::workers::Latest;
@@ -475,15 +476,15 @@ impl PreviewPane {
                 action = Some(PreviewAction::Open);
             }
             if ui
-                .button("Show in folder")
-                .on_hover_text("Ctrl+Enter")
+                .button(platform::SHOW_IN_FOLDER)
+                .on_hover_text(format!("{}+Enter", platform::CMD))
                 .clicked()
             {
                 action = Some(PreviewAction::Reveal);
             }
             if ui
                 .button("Copy path")
-                .on_hover_text("Ctrl+Shift+C")
+                .on_hover_text(format!("{}+Shift+C", platform::CMD))
                 .clicked()
             {
                 action = Some(PreviewAction::CopyPath);
@@ -569,7 +570,7 @@ impl PreviewPane {
                     zoom = Some(paged.zoom / ZOOM_STEP);
                 }
                 if icons::symbol_button(ui, Symbol::Plus, 22.0, true)
-                    .on_hover_text("Larger (or Ctrl and the mouse wheel)")
+                    .on_hover_text(format!("Larger (or {} and the mouse wheel)", platform::CMD))
                     .clicked()
                 {
                     zoom = Some(paged.zoom * ZOOM_STEP);

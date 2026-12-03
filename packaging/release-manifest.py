@@ -22,6 +22,9 @@ import sys
 DOWNLOADS = [
     ("anything-{version}-windows-x64-setup.exe", "windows-x86_64", "installer"),
     ("anything-{version}-linux-x86_64.tar.gz", "linux-x86_64", "archive"),
+    # One download for both kinds of Mac.
+    ("anything-{version}-macos-universal.tar.gz", "macos-aarch64", "archive"),
+    ("anything-{version}-macos-universal.tar.gz", "macos-x86_64", "archive"),
 ]
 
 

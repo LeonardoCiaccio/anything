@@ -152,6 +152,11 @@ pub fn extract_document(
     options: &ExtractOptions,
 ) -> Result<Extracted, ExtractError> {
     let limit = options.max_text_bytes;
+    // A file may have been moved to cloud storage since it was listed;
+    // reading it would bring it back.
+    if crate::walk::is_offline(path) {
+        return Err(std::io::Error::other("the contents are not on this computer").into());
+    }
     // Surface missing/unreadable files as I/O errors regardless of how the
     // individual parser libraries would report them.
     drop(std::fs::File::open(path)?);

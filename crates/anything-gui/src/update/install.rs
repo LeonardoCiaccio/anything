@@ -10,6 +10,11 @@
 //!   program in it is asked for its version, and its `install.sh` is run
 //!   for the same prefix by a small script that then waits for this
 //!   program to end and starts the new one.
+//! * **An application bundle on a Mac, in a folder that can be written**
+//!   (such as Applications). The new archive is unpacked, the program in
+//!   the bundle in it is asked for its version, and a small script waits
+//!   for this program to end, puts the new bundle in the place of the old
+//!   one and opens it.
 //! * **Anything else** — a package of the distribution, an unpacked
 //!   archive, a build from the source — is not touched: whoever put the
 //!   program there knows how to replace it. The new version is announced,
@@ -27,8 +32,11 @@ pub enum Installation {
     #[cfg_attr(not(windows), allow(dead_code))]
     WindowsSetup,
     /// Installed by `install.sh` under this prefix, which can be written.
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
     LinuxPrefix(PathBuf),
+    /// This application bundle on a Mac, which can be replaced.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    MacBundle(PathBuf),
     /// Something this program does not replace by itself.
     Other,
 }
@@ -47,6 +55,10 @@ impl Installation {
         if let Some(prefix) = linux_prefix(&exe) {
             return Installation::LinuxPrefix(prefix);
         }
+        #[cfg(target_os = "macos")]
+        if let Some(bundle) = mac_bundle(&exe) {
+            return Installation::MacBundle(bundle);
+        }
         let _ = exe;
         Installation::Other
     }
@@ -55,7 +67,7 @@ impl Installation {
     pub fn kind(&self) -> Option<Kind> {
         match self {
             Installation::WindowsSetup => Some(Kind::Installer),
-            Installation::LinuxPrefix(_) => Some(Kind::Archive),
+            Installation::LinuxPrefix(_) | Installation::MacBundle(_) => Some(Kind::Archive),
             Installation::Other => None,
         }
     }
@@ -137,6 +149,33 @@ pub fn linux_prefix(exe: &Path) -> Option<PathBuf> {
     // manager's to replace, even for somebody who may write there.
     let packaged = prefix == Path::new("/usr");
     (layout && !packaged && can_write(bin) && can_write(exe)).then(|| prefix.to_path_buf())
+}
+
+/// The name of the application bundle in the archive of a release.
+pub const BUNDLE: &str = "Anything.app";
+
+/// The application bundle that the program at `exe` is in, if it is in one
+/// and this user can replace it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn mac_bundle(exe: &Path) -> Option<PathBuf> {
+    let programs = exe.parent()?;
+    let contents = programs.parent()?;
+    let bundle = contents.parent()?;
+    let folder = bundle.parent()?;
+    let layout = exe.file_name()? == "anything"
+        && programs.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && bundle.extension()? == "app"
+        && programs.join("anything-cli").is_file()
+        && contents.join("Info.plist").is_file();
+    // A downloaded program that was started without having been moved
+    // runs from a copy that the system keeps somewhere else, and that is
+    // gone afterwards.
+    let translocated = bundle
+        .components()
+        .any(|part| part.as_os_str() == "AppTranslocation");
+    (layout && !translocated && can_write(folder) && can_write(bundle))
+        .then(|| bundle.to_path_buf())
 }
 
 #[cfg(unix)]
@@ -243,7 +282,23 @@ pub fn check_unpacked(folder: &Path, version: Version) -> Result<(), String> {
             return Err(format!("the download has no {name}"));
         }
     }
-    let output = Command::new(folder.join("anything"))
+    says_version(&folder.join("anything"), version)
+}
+
+/// The same question for the archive of an application bundle.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub fn check_unpacked_bundle(folder: &Path, version: Version) -> Result<(), String> {
+    let contents = folder.join(BUNDLE).join("Contents");
+    for name in ["Info.plist", "MacOS/anything", "MacOS/anything-cli"] {
+        if !contents.join(name).is_file() {
+            return Err(format!("the download has no {BUNDLE}/Contents/{name}"));
+        }
+    }
+    says_version(&contents.join("MacOS/anything"), version)
+}
+
+fn says_version(program: &Path, version: Version) -> Result<(), String> {
+    let output = Command::new(program)
         .arg("--version")
         .stdin(Stdio::null())
         .output()
@@ -286,13 +341,82 @@ done
 exec "$prefix/bin/anything" "$@"
 "#;
 
+/// Waits for the old program to end, puts the application bundle of the
+/// new version in the place of the old one, and opens it. Its arguments:
+/// the folder the new version was unpacked into, the bundle to replace,
+/// the process to wait for, where to write what happened; and after
+/// those, the arguments for the new program.
+///
+/// If the new bundle cannot be put there, the old one is put back and
+/// opened: better the old version again than none.
+#[cfg_attr(not(unix), allow(dead_code))]
+const BUNDLE_SCRIPT: &str = r#"
+new=$1; app=$2; old=$3; log=$4
+shift 4
+running() {
+    kill -0 "$old" 2>/dev/null || return 1
+    # Ended, though whoever started it has not taken note of that yet?
+    case $(ps -o stat= -p "$old" 2>/dev/null) in
+        Z*) return 1 ;;
+    esac
+    return 0
+}
+n=0
+while running && [ "$n" -lt 150 ]; do
+    sleep 0.2 2>/dev/null || sleep 1
+    n=$((n + 1))
+done
+{
+    aside="$app.replaced"
+    rm -rf "$aside" &&
+    mv "$app" "$aside" &&
+    if mv "$new/Anything.app" "$app"; then
+        rm -rf "$aside"
+        echo "Anything is replaced in $app"
+    else
+        rm -rf "$app"
+        mv "$aside" "$app"
+    fi
+} >"$log" 2>&1
+# Opened the way the Finder opens it, where there is a Finder.
+if [ "$(uname)" = Darwin ] && /usr/bin/open "$app" --args "$@" 2>>"$log"; then
+    exit 0
+fi
+exec "$app/Contents/MacOS/anything" "$@"
+"#;
+
 /// Start replacing the program under `prefix` with the unpacked version in
 /// `folder`. The replacing goes on after this program has ended; it must
 /// end soon.
-#[cfg(unix)]
 pub fn run_replace(
     folder: &Path,
     prefix: &Path,
+    log: &Path,
+    restart_args: &[String],
+) -> Result<(), String> {
+    run_script(REPLACE_SCRIPT, folder, prefix, log, restart_args)
+}
+
+/// Start replacing the application bundle at `bundle` with the one that
+/// was unpacked into `folder`. The replacing goes on after this program
+/// has ended; it must end soon.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn run_replace_bundle(
+    folder: &Path,
+    bundle: &Path,
+    log: &Path,
+    restart_args: &[String],
+) -> Result<(), String> {
+    run_script(BUNDLE_SCRIPT, folder, bundle, log, restart_args)
+}
+
+/// Run one of the scripts above for this process, in a way that lets it
+/// go on when this process has ended.
+#[cfg(unix)]
+fn run_script(
+    script: &str,
+    folder: &Path,
+    place: &Path,
     log: &Path,
     restart_args: &[String],
 ) -> Result<(), String> {
@@ -300,10 +424,10 @@ pub fn run_replace(
     let mut command = Command::new("sh");
     command
         .arg("-c")
-        .arg(REPLACE_SCRIPT)
+        .arg(script)
         .arg("anything-update")
         .arg(folder)
-        .arg(prefix)
+        .arg(place)
         .arg(std::process::id().to_string())
         .arg(log)
         .args(restart_args)
@@ -326,9 +450,10 @@ pub fn run_replace(
 }
 
 #[cfg(not(unix))]
-pub fn run_replace(
+fn run_script(
+    _script: &str,
     _folder: &Path,
-    _prefix: &Path,
+    _place: &Path,
     _log: &Path,
     _restart_args: &[String],
 ) -> Result<(), String> {
@@ -354,6 +479,10 @@ mod tests {
         assert_eq!(platform(), "linux-x86_64");
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         assert_eq!(platform(), "windows-x86_64");
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        assert_eq!(platform(), "macos-aarch64");
+        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+        assert_eq!(platform(), "macos-x86_64");
     }
 
     #[test]
@@ -644,6 +773,253 @@ mod tests {
                 );
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
+        }
+    }
+
+    /// Application bundles are folders and their programs are files: what
+    /// is done with them can be tried on any Unix, with scripts for
+    /// programs.
+    #[cfg(unix)]
+    mod bundle {
+        use super::super::*;
+        use std::os::unix::fs::PermissionsExt;
+
+        fn executable(path: &Path, script: &str) {
+            std::fs::write(path, script).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        /// A bundle as `packaging/macos/package.sh` makes it, with a
+        /// "program" that says its version, and notes how it was started
+        /// in the file `started` next to the bundle.
+        fn bundle(folder: &Path, says: &str) -> PathBuf {
+            let bundle = folder.join(BUNDLE);
+            let programs = bundle.join("Contents/MacOS");
+            std::fs::create_dir_all(&programs).unwrap();
+            std::fs::create_dir_all(bundle.join("Contents/Resources")).unwrap();
+            let packaging = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/macos");
+            let plist = std::fs::read_to_string(packaging.join("Info.plist")).unwrap();
+            std::fs::write(
+                bundle.join("Contents/Info.plist"),
+                plist.replace("@VERSION@", says),
+            )
+            .unwrap();
+            executable(
+                &programs.join("anything"),
+                &format!(
+                    "#!/bin/sh\nif [ \"$1\" = --version ]; then echo anything {says}; exit 0; fi\n\
+                     echo \"{says} started $*\" >> \"$(dirname \"$0\")/../../../started\"\n"
+                ),
+            );
+            executable(&programs.join("anything-cli"), "#!/bin/sh\n");
+            bundle
+        }
+
+        /// The archive of a release with such a bundle in it.
+        fn archive(into: &Path, version: &str, says: &str) -> PathBuf {
+            let name = format!("anything-{version}-macos-universal");
+            let stage = into.join("stage").join(&name);
+            bundle(&stage, says);
+            let file = into.join(format!("{name}.tar.gz"));
+            let status = Command::new("tar")
+                .arg("-C")
+                .arg(into.join("stage"))
+                .arg("-czf")
+                .arg(&file)
+                .arg(&name)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            file
+        }
+
+        fn wait_for(file: &Path) -> String {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                if let Ok(text) = std::fs::read_to_string(file) {
+                    if text.ends_with('\n') {
+                        return text;
+                    }
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{} was not written",
+                    file.display()
+                );
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+
+        fn version_of(bundle: &Path) -> String {
+            let output = Command::new(bundle.join("Contents/MacOS/anything"))
+                .arg("--version")
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        }
+
+        #[test]
+        fn a_bundle_that_can_be_replaced() {
+            let tmp = tempfile::tempdir().unwrap();
+            let folder = tmp.path().join("Applications");
+            let app = bundle(&folder, "1.0.0");
+            let exe = app.join("Contents/MacOS/anything");
+            assert_eq!(mac_bundle(&exe), Some(app.clone()));
+            // Another program in it, or the program outside of a bundle.
+            assert_eq!(mac_bundle(&app.join("Contents/MacOS/anything-cli")), None);
+            let loose = tmp.path().join("target/release");
+            std::fs::create_dir_all(&loose).unwrap();
+            executable(&loose.join("anything"), "#!/bin/sh\n");
+            executable(&loose.join("anything-cli"), "#!/bin/sh\n");
+            assert_eq!(mac_bundle(&loose.join("anything")), None);
+            // A copy that the system runs from a place of its own.
+            let elsewhere = tmp.path().join("AppTranslocation/1234/d");
+            let moved = bundle(&elsewhere, "1.0.0");
+            assert_eq!(mac_bundle(&moved.join("Contents/MacOS/anything")), None);
+            // Half a bundle.
+            std::fs::remove_file(app.join("Contents/Info.plist")).unwrap();
+            assert_eq!(mac_bundle(&exe), None);
+        }
+
+        #[test]
+        fn a_bundle_that_cannot_be_written_is_left_alone() {
+            let tmp = tempfile::tempdir().unwrap();
+            let folder = tmp.path().join("Applications");
+            let app = bundle(&folder, "1.0.0");
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let writable_anyway = can_write(&folder);
+            let found = mac_bundle(&app.join("Contents/MacOS/anything"));
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // The administrator may write anywhere; the tests may run as
+            // one.
+            if !writable_anyway {
+                assert_eq!(found, None);
+            }
+        }
+
+        #[test]
+        fn the_archive_of_a_bundle_is_unpacked_and_looked_at() {
+            let tmp = tempfile::tempdir().unwrap();
+            let file = archive(tmp.path(), "2.0.0", "2.0.0");
+            let folder = tmp.path().join("new");
+            unpack(&file, &folder).unwrap();
+            assert!(folder.join(BUNDLE).join("Contents/Info.plist").is_file());
+            check_unpacked_bundle(&folder, Version(2, 0, 0)).unwrap();
+            // Another version than was announced.
+            let error = check_unpacked_bundle(&folder, Version(2, 0, 1)).unwrap_err();
+            assert!(error.contains("2.0.1"), "{error}");
+            // Something missing.
+            std::fs::remove_file(folder.join(BUNDLE).join("Contents/MacOS/anything-cli")).unwrap();
+            let error = check_unpacked_bundle(&folder, Version(2, 0, 0)).unwrap_err();
+            assert!(error.contains("anything-cli"), "{error}");
+            // The archive of another system.
+            assert!(check_unpacked(&folder, Version(2, 0, 0)).is_err());
+        }
+
+        #[test]
+        fn the_new_bundle_takes_the_place_of_the_old_and_is_opened() {
+            let tmp = tempfile::tempdir().unwrap();
+            let folder = tmp.path().join("Applications");
+            let app = bundle(&folder, "1.0.0");
+            // Something of the old version that the new one does not have.
+            std::fs::write(app.join("Contents/Resources/old.txt"), "").unwrap();
+            let file = archive(tmp.path(), "2.0.0", "2.0.0");
+            let new = tmp.path().join("new");
+            unpack(&file, &new).unwrap();
+            check_unpacked_bundle(&new, Version(2, 0, 0)).unwrap();
+
+            // A process that ends after a second stands for the old
+            // program. Nobody takes note of its end here, which must not
+            // keep the script waiting either.
+            let mut old = Command::new("sleep").arg("1").spawn().unwrap();
+            let begun = std::time::Instant::now();
+            let log = tmp.path().join("install.log");
+            let status = Command::new("sh")
+                .arg("-c")
+                .arg(BUNDLE_SCRIPT)
+                .arg("anything-update")
+                .arg(&new)
+                .arg(&app)
+                .arg(old.id().to_string())
+                .arg(&log)
+                .args(["--data-dir", "some where"])
+                .status()
+                .unwrap();
+            assert!(status.success());
+            // The script came back after the old program had ended, and
+            // not much later.
+            let took = begun.elapsed();
+            assert!(took >= std::time::Duration::from_millis(900), "{took:?}");
+            assert!(took < std::time::Duration::from_secs(25), "{took:?}");
+            assert!(old.try_wait().unwrap().is_some());
+            let said = std::fs::read_to_string(&log).unwrap();
+            assert!(said.contains("Anything is replaced in"), "{said}");
+            // The new version is in place, nothing of the old one is left,
+            // and it was started with the arguments of the old one.
+            assert_eq!(version_of(&app), "anything 2.0.0");
+            assert!(!app.join("Contents/Resources/old.txt").exists());
+            assert!(!folder.join("Anything.app.replaced").exists());
+            assert!(!new.join(BUNDLE).exists());
+            assert_eq!(
+                wait_for(&folder.join("started")),
+                "2.0.0 started --data-dir some where\n"
+            );
+        }
+
+        #[test]
+        fn when_replacing_fails_the_old_bundle_is_opened_again() {
+            let tmp = tempfile::tempdir().unwrap();
+            let folder = tmp.path().join("Applications");
+            let app = bundle(&folder, "1.0.0");
+            // Nothing was unpacked.
+            let new = tmp.path().join("new");
+            std::fs::create_dir_all(&new).unwrap();
+            let log = tmp.path().join("install.log");
+            let status = Command::new("sh")
+                .arg("-c")
+                .arg(BUNDLE_SCRIPT)
+                .arg("anything-update")
+                .arg(&new)
+                .arg(&app)
+                // No such process: nothing to wait for.
+                .arg("999999999")
+                .arg(&log)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert_eq!(version_of(&app), "anything 1.0.0");
+            assert!(!folder.join("Anything.app.replaced").exists());
+            assert_eq!(wait_for(&folder.join("started")), "1.0.0 started \n");
+            let said = std::fs::read_to_string(&log).unwrap();
+            assert!(!said.contains("Anything is replaced"), "{said}");
+        }
+
+        #[test]
+        fn replacing_a_bundle_goes_on_after_this_program() {
+            // Started the way the program starts it, waiting for a process
+            // that is this test: the script gives up waiting only after
+            // half a minute, so the test stands in for the end of the
+            // program by looking at a script that waits for nothing.
+            let tmp = tempfile::tempdir().unwrap();
+            let folder = tmp.path().join("Applications");
+            let app = bundle(&folder, "1.0.0");
+            let file = archive(tmp.path(), "2.0.0", "2.0.0");
+            let new = tmp.path().join("new");
+            unpack(&file, &new).unwrap();
+            let log = tmp.path().join("install.log");
+            run_replace_bundle(&new, &app, &log, &["--background".to_string()]).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while version_of(&app) != "anything 2.0.0" {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the new version did not arrive"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            assert_eq!(
+                wait_for(&folder.join("started")),
+                "2.0.0 started --background\n"
+            );
         }
     }
 }

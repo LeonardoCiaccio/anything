@@ -20,7 +20,8 @@ pub struct Config {
     /// with a separator is compared with full paths (`/home/me/tmp`,
     /// `C:\Users\me\Videos\*.mkv`). `*` and `?` are wildcards.
     pub exclude: Vec<String>,
-    /// Index hidden files and folders (dot-files; hidden/system on Windows).
+    /// Index hidden files and folders (dot-files; hidden/system on Windows;
+    /// hidden from the Finder on macOS).
     pub index_hidden: bool,
     /// Index file contents (otherwise only names).
     pub index_contents: bool,
@@ -84,6 +85,13 @@ pub fn default_excludes() -> Vec<String> {
         "~$*",
         "Thumbs.db",
         "desktop.ini",
+        // What macOS leaves on every drive it has seen.
+        ".DS_Store",
+        ".Spotlight-V100",
+        ".fseventsd",
+        ".Trashes",
+        ".TemporaryItems",
+        ".DocumentRevisions-V100",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -92,6 +100,12 @@ pub fn default_excludes() -> Vec<String> {
         if let Ok(system_root) = std::env::var("SystemRoot") {
             list.push(system_root);
         }
+    }
+    if cfg!(target_os = "macos") {
+        // The library of the Photos app: tens of thousands of files named
+        // by number, and macOS asks for permission before it lets a
+        // program look inside.
+        list.push("*.photoslibrary".to_string());
     }
     list
 }
@@ -268,7 +282,7 @@ impl DataPaths {
             .unwrap_or_else(|| PathBuf::from(".anything"));
         let data_dir = std::env::var_os("ANYTHING_DATA_DIR")
             .map(PathBuf::from)
-            .or_else(|| dirs.as_ref().map(|d| d.data_local_dir().to_path_buf()))
+            .or_else(|| dirs.as_ref().map(default_data_dir))
             .unwrap_or_else(|| PathBuf::from(".anything").join("data"));
         DataPaths {
             config_file: config_dir.join("config.json"),
@@ -302,6 +316,19 @@ impl DataPaths {
     }
 }
 
+/// Where the index is kept unless the user says otherwise.
+fn default_data_dir(dirs: &directories::ProjectDirs) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        // macOS has one folder for settings and data alike
+        // (`~/Library/Application Support/Anything`). The index gets a
+        // folder of its own in it, so that it can be told from the settings
+        // and deleted.
+        dirs.data_local_dir().join("data")
+    } else {
+        dirs.data_local_dir().to_path_buf()
+    }
+}
+
 /// Compiled exclusion rules.
 pub struct Excluder {
     /// Folded names excluded outright.
@@ -310,7 +337,23 @@ pub struct Excluder {
     /// Folded path prefixes.
     paths: Vec<String>,
     path_globs: Vec<regex::Regex>,
+    /// Folders of the system that are not gone into from above. A folder
+    /// chosen for indexing that lies inside one of them is indexed all the
+    /// same (a memory stick under `/run/media`, say).
+    system: Vec<&'static str>,
 }
+
+/// Folders that hold no files of anybody's: views of the kernel and of
+/// devices, and on macOS the volumes that the system shows a second time
+/// (everything under `/Users` is under `/System/Volumes/Data/Users` as
+/// well).
+const SYSTEM_FOLDERS: &[&str] = if cfg!(target_os = "linux") {
+    &["/proc", "/sys", "/dev", "/run"]
+} else if cfg!(target_os = "macos") {
+    &["/dev", "/System/Volumes", "/.vol"]
+} else {
+    &[]
+};
 
 impl Excluder {
     /// Build from the configured patterns plus paths that are always skipped
@@ -321,6 +364,7 @@ impl Excluder {
             name_globs: Vec::new(),
             paths: Vec::new(),
             path_globs: Vec::new(),
+            system: SYSTEM_FOLDERS.to_vec(),
         };
         for pattern in patterns {
             let pattern = pattern.trim();
@@ -353,11 +397,6 @@ impl Excluder {
                 ex.paths.push(strip_trailing_separator(&fold(text)));
             }
         }
-        if cfg!(target_os = "linux") {
-            for pseudo in ["/proc", "/sys", "/dev", "/run"] {
-                ex.paths.push(pseudo.to_string());
-            }
-        }
         ex
     }
 
@@ -368,6 +407,17 @@ impl Excluder {
             || self.name_globs.iter().any(|g| g.is_match(&folded_name))
         {
             return true;
+        }
+        if !self.system.is_empty() {
+            let parent = dir.strip_suffix(MAIN_SEPARATOR).unwrap_or(dir);
+            let is_system = self.system.iter().any(|folder| {
+                folder
+                    .rsplit_once(MAIN_SEPARATOR)
+                    .is_some_and(|(above, last)| above == parent && last == name)
+            });
+            if is_system {
+                return true;
+            }
         }
         if self.paths.is_empty() && self.path_globs.is_empty() {
             return false;
@@ -529,6 +579,51 @@ mod tests {
         assert!(ex.is_path_excluded(&sep("/home/me/src/node_modules/x/y.js"), &home));
         assert!(!ex.is_path_excluded(&sep("/home/me/src/x/y.js"), &home));
         assert!(ex.is_path_excluded(&sep("/elsewhere/file"), &home));
+    }
+
+    #[test]
+    fn system_folders_are_not_gone_into_from_above() {
+        let ex = Excluder::new(&[], &[]);
+        if cfg!(target_os = "linux") {
+            assert!(ex.is_excluded("/", "proc"));
+            assert!(ex.is_excluded("/", "run"));
+            assert!(!ex.is_excluded("/", "home"));
+            assert!(!ex.is_excluded("/home", "run"));
+            // A drive that is mounted inside one of them can be indexed.
+            assert!(!ex.is_excluded("/run/media/me", "USB"));
+            assert!(!ex.is_excluded("/run/media/me/USB", "notes.txt"));
+            assert!(!ex.is_path_excluded("/run/media/me/USB/a/notes.txt", "/run/media/me/USB"));
+            assert!(ex.is_path_excluded("/proc/1/status", "/"));
+        }
+        if cfg!(target_os = "macos") {
+            assert!(ex.is_excluded("/", "dev"));
+            assert!(ex.is_excluded("/System", "Volumes"));
+            assert!(!ex.is_excluded("/", "System"));
+            assert!(!ex.is_excluded("/", "Volumes"));
+            assert!(!ex.is_excluded("/Users/me", "Volumes"));
+            assert!(ex.is_path_excluded("/System/Volumes/Data/Users/me/a.txt", "/"));
+            assert!(!ex.is_path_excluded("/Users/me/a.txt", "/"));
+            assert!(!ex.is_path_excluded("/Volumes/Backup/a.txt", "/"));
+        }
+        if cfg!(windows) {
+            assert!(!ex.is_excluded(r"C:\", "dev"));
+        }
+    }
+
+    #[test]
+    fn the_index_has_a_folder_of_its_own() {
+        // Settings and index must never share a folder: "the index can
+        // always be deleted".
+        if let Some(dirs) = directories::ProjectDirs::from("", "", "Anything") {
+            let data = default_data_dir(&dirs);
+            assert_ne!(data, dirs.config_dir());
+            if cfg!(target_os = "macos") {
+                assert!(data.ends_with("Library/Application Support/Anything/data"));
+                assert!(dirs
+                    .config_dir()
+                    .ends_with("Library/Application Support/Anything"));
+            }
+        }
     }
 
     #[test]

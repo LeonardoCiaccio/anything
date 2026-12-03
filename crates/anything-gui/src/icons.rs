@@ -209,8 +209,14 @@ pub fn status_light(ui: &mut Ui, color: Color32, filled: bool) -> Response {
 
 /// The application icon as window icon data.
 pub fn app_icon(size: u32) -> egui::IconData {
+    // On a Mac this is the picture in the Dock, where the pictures of
+    // programs leave room around their tiles.
+    #[cfg(target_os = "macos")]
+    let rgba = crate::icon_art::render_for_mac(size);
+    #[cfg(not(target_os = "macos"))]
+    let rgba = crate::icon_art::render(size);
     egui::IconData {
-        rgba: crate::icon_art::render(size),
+        rgba,
         width: size,
         height: size,
     }

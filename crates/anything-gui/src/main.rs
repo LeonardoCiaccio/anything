@@ -192,7 +192,12 @@ fn main() -> ExitCode {
     anything_core::ntfs::run_if_helper();
     anything_core::worker::run_if_worker();
 
-    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let raw_args: Vec<String> = std::env::args()
+        .skip(1)
+        // Old versions of macOS pass programs started from the Finder
+        // their process serial number.
+        .filter(|arg| !(cfg!(target_os = "macos") && arg.starts_with("-psn_")))
+        .collect();
     let args = match parse_args(raw_args.iter().cloned()) {
         Ok(Parsed::Run(args)) => args,
         Ok(Parsed::Print(text)) => {
@@ -297,22 +302,35 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    desktop.at_the_end({
+        let (updater, endpoint, engine) = (updater.clone(), endpoint.clone(), engine.clone());
+        move || {
+            updater.stop();
+            ipc::cleanup(&endpoint);
+            engine.shutdown();
+        }
+    });
     desktop.start();
     updater.start();
 
     let first = match args.action {
+        // On a Mac the icon in the menu bar and the shortcut need the
+        // window system's loop, and that comes with a window: the program
+        // has one from the start, and keeps it off the screen.
+        Action::Background if cfg!(target_os = "macos") => Some(app::Start {
+            hidden: true,
+            ..Default::default()
+        }),
         Action::Background => None,
         _ => Some(app::Start {
             query: args.query.clone(),
-            settings: false,
+            ..Default::default()
         }),
     };
     let result = run(&desktop, &engine, &updater, window_state, first);
 
-    updater.stop();
     desktop.stop();
-    ipc::cleanup(&endpoint);
-    engine.shutdown();
+    desktop.terminated();
     drop(engine);
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -350,12 +368,12 @@ fn run(
                 Command::Quit => return Ok(()),
                 Command::Show { query } => app::Start {
                     query,
-                    settings: false,
+                    ..Default::default()
                 },
                 Command::Toggle => app::Start::default(),
                 Command::Settings => app::Start {
-                    query: None,
                     settings: true,
+                    ..Default::default()
                 },
             },
         };
@@ -373,13 +391,28 @@ fn run(
             .with_inner_size([1180.0, 720.0])
             .with_min_inner_size([680.0, 380.0])
             .with_icon(Arc::new(icons::app_icon(256)));
-        let options = eframe::NativeOptions {
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut options = eframe::NativeOptions {
             viewport,
             renderer,
             persist_window: true,
             persistence_path: Some(window_state.clone()),
             ..Default::default()
         };
+        #[cfg(target_os = "macos")]
+        {
+            let hidden = start.hidden;
+            options.event_loop_builder = Some(Box::new(move |builder| {
+                use winit::platform::macos::EventLoopBuilderExtMacOS as _;
+                // The program has menus of its own (see `desktop::mac`).
+                builder.with_default_menu(false);
+                if hidden {
+                    // Started to run in the background: the program the
+                    // user is working in keeps the keyboard.
+                    builder.with_activate_ignoring_other_apps(false);
+                }
+            }));
+        }
         let (app_engine, app_desktop, app_start) = (engine.clone(), desktop.clone(), start.clone());
         let app_updater = updater.clone();
         let result = eframe::run_native(
@@ -398,6 +431,9 @@ fn run(
         desktop.detach();
         match result {
             Ok(()) if desktop.quitting() => return Ok(()),
+            // Without a window there are no menus, no icon in the menu bar
+            // and no shortcut on a Mac: nothing could bring a window back.
+            Ok(()) if cfg!(target_os = "macos") => return Ok(()),
             // The window was closed; the program stays.
             Ok(()) => log::info!("window closed; running in the background"),
             Err(e) => {

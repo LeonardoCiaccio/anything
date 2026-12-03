@@ -1,9 +1,11 @@
 //! Starting Anything when the user signs in.
 //!
 //! The system's own list of start-up programs is the only record: the Run
-//! key of the registry on Windows, an autostart entry on Linux. Whatever the
-//! user changes there (in Task Manager, in their desktop's settings) is what
-//! the settings window shows.
+//! key of the registry on Windows, an autostart entry on Linux, a launch
+//! agent on a Mac. Whatever the user changes there (in Task Manager, in
+//! their desktop's settings) is what the settings window shows; only what
+//! is switched off under "Login Items" in the System Settings of a Mac
+//! cannot be seen from here.
 
 use std::path::{Path, PathBuf};
 
@@ -332,20 +334,134 @@ mod platform {
     }
 }
 
-#[cfg(target_os = "macos")]
-mod platform {
-    use std::path::Path;
+/// The description of a program for `launchd`, which starts programs when
+/// the user signs in on a Mac. (Text only, so that it is tested everywhere.)
+#[cfg(any(test, target_os = "macos"))]
+mod agent {
+    /// The name under which the system knows the entry. Also the name of
+    /// the application bundle, which lets System Settings show the entry
+    /// with the program's name and icon.
+    pub const LABEL: &str = "io.github.prash-p.anything";
 
-    pub fn command() -> Option<String> {
-        None
+    fn escape(text: &str) -> String {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
     }
 
-    pub fn enable(_exe: &Path, _args: &[String]) -> Result<(), String> {
-        Err("Starting at login is not available on this system".into())
+    fn unescape(text: &str) -> String {
+        text.replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&")
+    }
+
+    /// The entry that runs `words` (the program and its arguments) when
+    /// the user signs in.
+    pub fn write(words: &[String]) -> String {
+        let arguments: String = words
+            .iter()
+            .map(|word| format!("\t\t<string>{}</string>\n", escape(word)))
+            .collect();
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+             \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+             <plist version=\"1.0\">\n\
+             <dict>\n\
+             \t<key>Label</key>\n\
+             \t<string>{LABEL}</string>\n\
+             \t<key>ProgramArguments</key>\n\
+             \t<array>\n\
+             {arguments}\
+             \t</array>\n\
+             \t<key>RunAtLoad</key>\n\
+             \t<true/>\n\
+             \t<key>ProcessType</key>\n\
+             \t<string>Interactive</string>\n\
+             \t<key>LimitLoadToSessionType</key>\n\
+             \t<string>Aqua</string>\n\
+             \t<key>AssociatedBundleIdentifiers</key>\n\
+             \t<string>{LABEL}</string>\n\
+             </dict>\n\
+             </plist>\n"
+        )
+    }
+
+    /// The words of the command an entry runs, unless the entry is
+    /// switched off.
+    pub fn read(text: &str) -> Option<Vec<String>> {
+        let after = |key: &str| {
+            let at = text.find(&format!("<key>{key}</key>"))?;
+            Some(text[at..].split_once("</key>")?.1.trim_start())
+        };
+        if after("Disabled").is_some_and(|value| value.starts_with("<true")) {
+            return None;
+        }
+        let array = after("ProgramArguments")?.strip_prefix("<array>")?;
+        let array = array.split_once("</array>")?.0;
+        let words: Vec<String> = array
+            .split("<string>")
+            .skip(1)
+            .filter_map(|rest| rest.split_once("</string>"))
+            .map(|(word, _)| unescape(word))
+            .collect();
+        (!words.is_empty()).then_some(words)
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod platform {
+    use std::path::{Path, PathBuf};
+
+    use super::agent;
+
+    /// `~/Library/LaunchAgents/….plist`: what `launchd` starts for this
+    /// user when they sign in.
+    fn entry_path() -> Option<PathBuf> {
+        let home = directories::BaseDirs::new()?.home_dir().to_path_buf();
+        Some(
+            home.join("Library/LaunchAgents")
+                .join(format!("{}.plist", agent::LABEL)),
+        )
+    }
+
+    pub fn command() -> Option<String> {
+        let text = std::fs::read_to_string(entry_path()?).ok()?;
+        Some(agent::read(&text)?.join(" "))
+    }
+
+    pub fn enable(exe: &Path, args: &[String]) -> Result<(), String> {
+        let path = entry_path().ok_or("Cannot find your home folder")?;
+        let exe = exe.to_str().ok_or("The program's path is not valid text")?;
+        if exe.contains("/AppTranslocation/") {
+            // A downloaded program that was not moved runs from a place
+            // that is different every time.
+            return Err(
+                "Move Anything to the Applications folder and start it from there first".into(),
+            );
+        }
+        let mut words = vec![exe.to_string()];
+        words.extend(args.iter().cloned());
+        let write = || -> std::io::Result<()> {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(&path, agent::write(&words))
+        };
+        write().map_err(|e| format!("Cannot write {}: {e}", path.display()))
     }
 
     pub fn disable() -> Result<(), String> {
-        Ok(())
+        let Some(path) = entry_path() else {
+            return Ok(());
+        };
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("Cannot remove {}: {e}", path.display())),
+        }
     }
 }
 
@@ -397,6 +513,74 @@ mod tests {
         if cfg!(windows) {
             assert_eq!(shell_word(r"D:\my index\"), r#""D:\my index\\""#);
         }
+    }
+
+    #[test]
+    fn launch_agents_are_written_and_read() {
+        let words: Vec<String> = [
+            "/Applications/Tom & Jerry <2>/Anything.app/Contents/MacOS/anything",
+            "--data-dir",
+            "/Volumes/My Disk/idx",
+            BACKGROUND_FLAG,
+        ]
+        .iter()
+        .map(|word| word.to_string())
+        .collect();
+        let text = agent::write(&words);
+        assert!(text.contains("<string>io.github.prash-p.anything</string>"));
+        assert!(text.contains("Tom &amp; Jerry &lt;2&gt;"), "{text}");
+        assert!(text.contains("<key>RunAtLoad</key>\n\t<true/>"));
+        assert_eq!(agent::read(&text), Some(words.clone()));
+        assert!(names_program(
+            &agent::read(&text).unwrap().join(" "),
+            Path::new(&words[0])
+        ));
+        // Switched off by hand, or not an entry at all.
+        let off = text.replace(
+            "<key>RunAtLoad</key>",
+            "<key>Disabled</key>\n\t<true/>\n\t<key>RunAtLoad</key>",
+        );
+        assert_eq!(agent::read(&off), None);
+        let on = off.replace("<true/>\n\t<key>RunAtLoad", "<false/>\n\t<key>RunAtLoad");
+        assert_eq!(agent::read(&on), Some(words));
+        assert_eq!(agent::read("<plist><dict></dict></plist>"), None);
+        assert_eq!(agent::read(""), None);
+    }
+
+    /// The system's own tool for such files finds nothing wrong with one,
+    /// and reads the same words out of it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_system_accepts_a_launch_agent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("agent.plist");
+        let words = vec![
+            "/Applications/Tom & Jerry <2>/Anything.app/Contents/MacOS/anything".to_string(),
+            BACKGROUND_FLAG.to_string(),
+        ];
+        std::fs::write(&file, agent::write(&words)).unwrap();
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new("/usr/bin/plutil")
+                .args(args)
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        run(&["-lint"]);
+        assert_eq!(
+            run(&["-extract", "ProgramArguments.0", "raw", "-o", "-"]).trim(),
+            words[0]
+        );
+        assert_eq!(
+            run(&["-extract", "ProgramArguments.1", "raw", "-o", "-"]).trim(),
+            BACKGROUND_FLAG
+        );
+        assert_eq!(
+            run(&["-extract", "RunAtLoad", "raw", "-o", "-"]).trim(),
+            "true"
+        );
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]

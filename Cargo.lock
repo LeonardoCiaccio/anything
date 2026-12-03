@@ -287,6 +287,9 @@ dependencies = [
  "log",
  "minisign",
  "minisign-verify",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "open",
  "png",
  "raw-window-handle",
@@ -297,6 +300,7 @@ dependencies = [
  "tempfile",
  "ureq",
  "windows-sys 0.61.2",
+ "winit",
  "winresource",
  "x11rb",
 ]
@@ -334,6 +338,11 @@ dependencies = [
  "log",
  "memchr",
  "notify",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "objc2-vision",
  "office_oxide",
  "parking_lot",
  "pdf_oxide",
@@ -3602,6 +3611,18 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-core-location",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-vision"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bfc194758a2d5d7540b1ad283bfb9ca318ec608991892326e95b428230b2689b"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]

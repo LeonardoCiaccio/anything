@@ -78,6 +78,14 @@ fn candidates(exe: Option<&Path>) -> Vec<PathBuf> {
             }
         }
     }
+    if cfg!(target_os = "macos") {
+        // A program started from the Finder or the Dock is not given the
+        // search path of a terminal: look where Homebrew (on Apple silicon
+        // and on Intel) and MacPorts put their programs.
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"] {
+            list.push(Path::new(dir).join("tesseract"));
+        }
+    }
     list
 }
 
