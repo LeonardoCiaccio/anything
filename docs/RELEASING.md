@@ -9,11 +9,14 @@ what has to be set up once so that it arrives signed.
   installed copies should be able to install by themselves
 - [Code signing for Windows](#code-signing-for-windows) — once, to be rid of
   the "Windows protected your PC" notice
+- [Code signing for macOS](#code-signing-for-macos) — once, to be rid of
+  the "Apple could not verify" notice
 - [What has been tried, and what has not](#what-has-been-tried-and-what-has-not)
 
 Nothing here is required. Without an update key the programs announce new
 versions and leave installing them to the user; without a certificate the
-Windows programs are unsigned, and the page of the release says so.
+Windows programs are unsigned and the application for macOS is signed
+without a name; the README says how each is opened all the same.
 
 ## Making a release
 
@@ -41,6 +44,7 @@ The workflow (`.github/workflows/release.yml`):
 | Check before building | version, tag and changelog agree; the update key and its secret belong together |
 | Build for Linux | on Ubuntu 22.04, so that the programs also run on older systems; `.tar.gz` and `.deb` |
 | Build for Windows | `anything.exe`, `anything-cli.exe` |
+| Build for macOS | on a Mac: the programs for Apple's processors and for Intel's, joined into one; `Anything.app`, signed (and notarized, if that is set up), as a `.dmg` and a `.tar.gz` |
 | Package and publish | signs the Windows programs, builds the `.zip` and the installer and signs it, writes `SHA256SUMS.txt`, writes and signs `latest.json`, publishes |
 
 A version can be published once. To change a release, raise the version.
@@ -236,6 +240,62 @@ The same can be done without GitHub:
 ```sh
 export WINDOWS_CERTIFICATE="$(base64 -w0 certificate.pfx)" WINDOWS_CERTIFICATE_PASSWORD=…
 packaging/windows/package.sh <folder with anything.exe and anything-cli.exe> dist
+```
+
+## Code signing for macOS
+
+macOS looks at a downloaded application before it opens it for the first
+time. One that Apple has not seen is refused — "Apple could not verify
+"Anything" is free of malware" — until its user allows it in System
+Settings → Privacy & Security (**Open Anyway**). A second cost of a
+signature without a name: macOS ties what a program was allowed (reading
+the Documents folder, Full Disk Access) to its signature, and without a
+name every version is a different program, so it asks again after each
+update.
+
+Both go away with a membership in the Apple Developer Program (99 USD a
+year at the time of writing), which is the only source of the certificate
+that macOS trusts. It takes two things: the application is *signed* with a
+"Developer ID Application" certificate, and *notarized* — sent to Apple,
+which looks through it and answers with a ticket that is attached to the
+download.
+
+`packaging/macos/sign.sh` does both when the environment says with what,
+and the release workflow hands it the following. All are optional; set none
+and the application is signed without a name ("ad hoc"), which is the least
+that programs for Apple's processors need to run at all.
+
+| Kind | Name | Value |
+| --- | --- | --- |
+| secret | `MACOS_CERTIFICATE` | the certificate with its key, exported from Keychain Access as a `.p12` file, base64-encoded: `base64 -i certificate.p12` |
+| secret | `MACOS_CERTIFICATE_PASSWORD` | the password given when exporting |
+| variable | `MACOS_SIGN_IDENTITY` | optional: the name of the certificate, `Developer ID Application: <name> (<team id>)`, if the file holds more than one |
+| secret | `MACOS_NOTARY_KEY` | a key for the App Store Connect API (a `.p8` file from App Store Connect → Users and Access → Integrations), base64-encoded |
+| variable | `MACOS_NOTARY_KEY_ID` | the id of that key |
+| variable | `MACOS_NOTARY_ISSUER` | the issuer id shown on the same page |
+
+With a certificate, the programs are signed with the hardened runtime and a
+timestamp (both are conditions for notarizing), then the application, then
+the disk image; with the notary key, the application and the disk image are
+each sent to Apple and the ticket is attached. The certificate lives in a
+keychain of its own for the minutes of signing, which is deleted afterwards.
+
+### Trying it
+
+Run the Release workflow by hand without publishing, and on a Mac look at
+what is in the `downloads` artifact:
+
+```sh
+codesign -dv --verbose=2 Anything.app     # Authority=Developer ID Application: …
+spctl --assess --type execute -v Anything.app   # accepted, source=Notarized Developer ID
+xcrun stapler validate anything-<version>-macos-universal.dmg
+```
+
+Or without GitHub, on a Mac:
+
+```sh
+export MACOS_CERTIFICATE="$(base64 -i certificate.p12)" MACOS_CERTIFICATE_PASSWORD=…
+packaging/macos/package.sh <folder with anything and anything-cli> dist
 ```
 
 ## What has been tried, and what has not

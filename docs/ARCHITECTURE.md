@@ -126,6 +126,13 @@ One coordinator thread owns all index changes and is driven by channels.
    per directory as the scanner visits them; when the kernel's limit is
    reached, the remainder is covered by periodic re-scans.
 
+What is left out is decided while listing (`walk.rs`, `config.rs`): the
+folders of the system, what the settings exclude, and what the system marks
+as hidden — a leading dot, the hidden attribute on Windows, the Finder's
+hidden flag on macOS. On macOS a file that iCloud keeps only online
+(`SF_DATALESS`) is listed by name and never read, so that indexing does not
+download a library.
+
 A file is considered changed when its size or modification time differs, so
 a re-scan of an unchanged tree does no reading at all.
 
@@ -279,11 +286,14 @@ a document — so the engine has a second lane for it.
   `pdf_oxide`'s renderer and turned into a grey picture; picture files are
   decoded with the `image` crate (respecting the EXIF orientation, every
   page of a multi-page TIFF).
-- **Recognising** (`ocr/tesseract.rs`, `ocr/winrt.rs`). `Recognizer` is one
-  of two back ends found at run time: the recogniser that is part of
-  Windows (`Windows.Media.Ocr`), or the `tesseract` program, which is given
-  the picture on its standard input and answers with words and their
-  boxes. Tesseract is asked a second time, with orientation detection, when
+- **Recognising** (`ocr/tesseract.rs`, `ocr/winrt.rs`, `ocr/vision.rs`).
+  `Recognizer` is one of three back ends found at run time: the recogniser
+  that is part of Windows (`Windows.Media.Ocr`), the one that is part of
+  macOS (the Vision framework's `VNRecognizeTextRequest`, which answers
+  with lines; they are cut into words along the boxes it gives for each
+  range of characters), or the `tesseract` program, which is given the
+  picture on its standard input and answers with words and their boxes.
+  Tesseract is asked a second time, with orientation detection, when
   the words it saw on a page — the ones it discarded included — come back
   with little confidence: the sign of a page that is sideways or upside
   down. (The words it kept do not tell: on a full page read upside down,
@@ -365,7 +375,8 @@ The window is an immediate-mode egui application.
   for that, so the module finds the viewer the desktop would start (the
   default desktop entry on Linux, the associated program on Windows) and,
   for the viewers whose command line it knows, starts it with the page;
-  everything else is opened the ordinary way. The table of viewers and the
+  everything else is opened the ordinary way (on macOS always: Preview
+  cannot be told a page). The table of viewers and the
   building of command lines are plain functions with tests.
 - `settings.rs` — the settings dialog and the first-run screen.
 - `workers.rs` — two tiny primitives: `Latest` (a worker that only ever runs
@@ -395,13 +406,33 @@ none, `main` blocks on the queue.
   first tries to hand its request over as one line of JSON; only if nobody
   answers does it open the index and listen itself. A socket file left
   behind by a crash is recognised by the unanswered ping and replaced.
-- **Hiding.** On Windows and X11 the window is hidden and shown again, so
-  it comes back at once and exactly as it was left. eframe runs the
+- **Hiding.** On Windows, macOS and X11 the window is hidden and shown
+  again, so it comes back at once and exactly as it was left. eframe runs the
   interface of a hidden window whenever a repaint is asked for, so `ui`
   returns early while hidden and nothing asks again: an idle hidden window
   costs no processor time. Wayland has no hidden windows: there the window
   is really closed, `eframe::run_native` returns, and `main` calls it again
   for the next request (the event loop is reused).
+- **macOS** (`mac.rs`). An application there is more than its window: it
+  has the menu bar, an icon in the Dock, and is talked to by the system in
+  Apple events. So on macOS the program always has a window, also when it
+  is started with `--background`: the window is made transparent before it
+  is first shown, hidden in the first pass of `App::logic`, and the
+  application is told not to come to the front. Everything else is set up
+  once the toolkit has made the application (`Desktop::attach`; doing it
+  earlier would give the toolkit an application that is not its own): the
+  menus (About, Settings, Hide, Quit; Close, Minimize, Zoom), the icon in
+  the menu bar (`NSStatusItem`), and handlers for the two Apple events
+  that matter — *reopen* (a click on the icon in the Dock, or opening the
+  application again) shows the window, *quit* (the Dock's menu, signing
+  out, shutting down) becomes `Command::Quit`. Hiding the window also
+  hides the application (`NSApplication::hide`), which is what gives the
+  keyboard back to the program that had it; showing unhides and activates
+  it. Because the system may end the application without the event loop
+  ever returning, what `main` does after the window — stopping the updater,
+  removing the socket, closing the index — is also registered as a closure
+  (`Desktop::at_the_end`) that runs when the application is about to
+  terminate, whichever comes first, and once.
 - **Getting the keyboard.** A window that shows itself is not necessarily
   given the keyboard. The request carries what proof there is that the user
   asked — the time of the key press on X11, the activation token of the
@@ -413,15 +444,27 @@ none, `main` blocks on the queue.
   the icon's and the shortcut's messages (`win.rs`). Linux: a
   StatusNotifierItem over D-Bus (`tray.rs`, the `ksni` crate), which needs
   no GTK; where no tray host is running, the icon appears when one starts.
+  macOS: an item in the menu bar with a menu, as described above.
 - **Shortcut** (`hotkey.rs`). `RegisterHotKey` on Windows; on X11 a passive
   key grab on the root window, once for every combination of Caps Lock and
-  Num Lock (`x11.rs`). Both report whether another program already has the
-  combination. Under Wayland nothing can be grabbed, which is what
-  `anything --toggle` is for.
+  Num Lock (`x11.rs`); on macOS `RegisterEventHotKey`, the one way to have
+  a shortcut there that needs no permission from the user. It takes key
+  codes, which name places on the keyboard, so a letter is first looked up
+  in the keyboard layout that is in use (`UCKeyTranslate`). All three
+  report whether another program already has the combination. Under
+  Wayland nothing can be grabbed, which is what `anything --toggle` is
+  for. The default is Alt+Shift+Space, Option+Shift+Space on a Mac (where
+  Option with a letter types a character, so Option alone is accepted
+  only with keys that type nothing).
 - **Starting at login** (`autostart.rs`). The system's own list is the only
   record: the `Run` key of the registry (honouring a switch-off in Task
-  Manager), or an XDG autostart entry. The command carries `--background`,
-  and `--data-dir` when the index is not in the default place.
+  Manager), an XDG autostart entry, or on macOS a launch agent — a property
+  list in `~/Library/LaunchAgents` that names the program inside the
+  application bundle. The command carries `--background`, and `--data-dir`
+  when the index is not in the default place. (A copy that macOS runs from
+  a place of its own choosing, as it does with an application opened
+  straight from the downloads folder, is not registered: the path would
+  not exist the next day.)
 
 ### New versions (`update/`)
 
@@ -457,9 +500,15 @@ changes the program itself; it is built to do little and to believe less.
   Installed by `install.sh` under a prefix that the user may write to
   (Linux): the archive is unpacked, the new program is asked for its
   version, and a detached shell runs the new `install.sh`, waits for the old
-  program to end and starts the new one. Anything else — the portable
-  archive, a package of the distribution, a build from source — is only
-  told about the new version. The version being installed is noted in
+  program to end and starts the new one. Running from an application
+  bundle (macOS; `Anything.app/Contents/MacOS/anything`, in a folder the
+  user may write to): the archive is unpacked, the bundle in it must be
+  one — both programs, an `Info.plist` that names the version, and the new
+  program must say the same version when asked — and a detached shell
+  waits for the old program to end, moves the old bundle aside, the new one
+  into its place, and opens it (putting the old one back if that fails).
+  Anything else — the portable archive, a package of the distribution, a
+  build from source — is only told about the new version. The version being installed is noted in
   `update.json` first, so that the next start can say whether it worked.
 - **Showing it** (`ui.rs`): a line above the status bar, and a section of
   the settings.
@@ -509,7 +558,19 @@ takes notes.
   to see that the system's certificates are consulted the way they should
   be, on Windows in particular.
 
-The same tests run on Windows in CI. Locally they can be run for Windows
+- On a Mac nothing is tried by hand: nobody who works on Anything has one.
+  The whole suite runs in CI on both kinds of Mac (Apple's processors and
+  Intel's), and after it `scripts/mac/window-test.sh` uses the built
+  application the way a person would, on the runner's screen: it opens
+  `Anything.app`, and asks the window system (`scripts/mac/look.swift`)
+  what there is to see — the window, the program in front, the icon in the
+  menu bar — after showing and hiding, the shortcut, a second opening,
+  the menus, a start in the background, and quitting. The screenshots are
+  kept with the run. The same job builds the downloads from a debug build
+  and checks them (`iconutil`, `codesign`, the disk image), and signs with
+  a certificate made on the spot to try the path a real one would take.
+
+The same tests run on Windows and macOS in CI. Locally they can be run for Windows
 under Wine:
 
 ```sh

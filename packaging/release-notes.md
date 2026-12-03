@@ -6,6 +6,10 @@
 | Windows, no installation | `anything-…-windows-x64.zip` |
 | Debian, Ubuntu and relatives | `anything_…_amd64.deb` |
 | Any other Linux (x86-64) | `anything-…-linux-x86_64.tar.gz` |
+| macOS 11 or later, any Mac | `anything-…-macos-universal.dmg` |
+
+`anything-…-macos-universal.tar.gz` holds the same application as the disk
+image; it is what an installed Anything on a Mac fetches to replace itself.
 
 `SHA256SUMS.txt` lists the checksums of the downloads. `latest.json` and its
 signature are what an installed Anything reads when it looks for a new

@@ -136,6 +136,8 @@ jobs:
     name: Build for macOS
     needs: check
     runs-on: macos-latest
+    outputs:
+      notarized: ${{ steps.package.outputs.notarized }}
     env:
       VERSION: ${{ needs.check.outputs.version }}
       # The oldest macOS that the programs run on (11, Big Sur).
@@ -179,9 +181,15 @@ jobs:
             test "$(arch -x86_64 bin/anything-cli --version)" = "anything-cli $VERSION"
           fi
       - name: Disk image and archive
+        id: package
         run: |
           packaging/macos/package.sh bin dist
           codesign -dv --verbose=2 dist/*.dmg 2>&1 || true
+          # For the page of the release: does macOS open this without asking?
+          if packaging/macos/sign.sh --configured && packaging/macos/sign.sh --notary-configured; then
+            xcrun stapler validate dist/*.dmg
+            echo "notarized=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: macos
@@ -247,6 +255,8 @@ jobs:
           packaging/sign-update.sh dist/latest.json
           cat dist/latest.json
       - name: Release notes
+        env:
+          MACOS_NOTARIZED: ${{ needs.macos.outputs.notarized }}
         run: packaging/release-notes.sh "$VERSION" > "$RUNNER_TEMP/notes.md" && cat "$RUNNER_TEMP/notes.md"
       - uses: actions/upload-artifact@v7
         with:

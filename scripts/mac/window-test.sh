@@ -1,16 +1,16 @@
 #!/bin/bash
 # Tries the application on a Mac the way a person would use it, and looks at
 # the screen for the outcome: the window, the icon in the menu bar, coming to
-# the front and stepping back, the shortcut, starting in the background,
+# the front and stepping back, the shortcut, starting when signing in,
 # quitting.
 #
 #   scripts/mac/window-test.sh <Anything.app> <folder for screenshots and logs>
 #
 # Needs a Mac with somebody signed in (a screen), and the Swift compiler.
 # Everything it indexes and writes is in a folder of its own that it makes.
-# Run by the CI workflow on GitHub's Macs; what cannot be tried there (keys
-# and clicks need a permission that a machine may not have) is reported as a
-# warning rather than passed over in silence.
+# Run by the CI workflow on GitHub's Macs. Pressing keys and buttons takes a
+# permission (Accessibility, for the program that runs this script); where
+# it is missing, the script says what it could not try.
 set -u
 
 app=$(cd "${1:?the application}" && pwd)
@@ -21,31 +21,14 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 bin="$app/Contents/MacOS/anything"
 cli="$app/Contents/MacOS/anything-cli"
-id=io.github.prash-p.anything
-work=$(mktemp -d)
+work=$(cd "$(mktemp -d)" && pwd -P)
 data="$work/data"
 files="$work/files"
 look="$work/look"
-failures=0
+. "$here/common.sh"
+agent="$HOME/Library/LaunchAgents/$id.plist"
+at_login=
 
-say() { printf '\n== %s\n' "$*"; }
-ok() { echo "ok: $*"; }
-bad() {
-    echo "::error::$*"
-    failures=$((failures + 1))
-}
-warn() { echo "::warning::$*"; }
-check() {
-    local what=$1
-    shift
-    if "$@"; then ok "$what"; else bad "not so: $what"; fi
-}
-shot() { screencapture -x "$out/$1.png" 2>/dev/null || echo "(no screenshot $1)"; }
-front() { "$look" front | cut -d' ' -f1; }
-state() {
-    "$look" list anything | sed 's/^/   window: /'
-    echo "   in front: $("$look" front)"
-}
 running() { pgrep -f "$bin" >/dev/null; }
 gone_within() {
     local n=0
@@ -54,15 +37,6 @@ gone_within() {
         n=$((n + 1))
     done
     ! running
-}
-# Run a command, but not for longer than so many seconds.
-limited() {
-    local seconds=$1
-    shift
-    perl -e 'alarm shift; exec @ARGV' "$seconds" "$@"
-}
-events() {
-    limited 30 osascript -e "tell application \"System Events\" to tell (first process whose bundle identifier is \"$id\") to $1"
 }
 log_file() { find "$data" -name '*.log' | head -n 1; }
 
@@ -105,7 +79,7 @@ sleep 3
 state
 shot 01-opened
 check "Anything is the program in front" test "$(front)" = "$id"
-check "its icon is in the menu bar" "$look" menu-bar anything
+check "its icon is in the menu bar" in_menu_bar
 if menus=$(events "get name of every menu bar item of menu bar 1" 2>&1); then
     echo "menus: $menus"
     check "the menus are Anything's own" grep -q "Anything, Window" <<<"$menus"
@@ -168,6 +142,29 @@ else
     warn "menus cannot be clicked on this machine"
 fi
 
+say "Told to start when signing in"
+if [ -e "$agent" ]; then
+    warn "Anything starts when signing in to this computer already; that was left alone"
+elif press "General" && sleep 1 && press "Start Anything when I sign in"; then
+    sleep 1
+    shot 05-at-login
+    if [ -f "$agent" ]; then
+        at_login=yes
+        ok "the system has a launch agent for it"
+        plutil -p "$agent"
+        check "which the system can read" plutil -lint -s "$agent"
+        check "it starts the program in the application" grep -qF "<string>$bin</string>" "$agent"
+        check "in the background" grep -qF "<string>--background</string>" "$agent"
+        check "with this index" grep -qF "<string>$data</string>" "$agent"
+    else
+        bad "the box was ticked and no launch agent was written"
+        contents
+    fi
+else
+    warn "the settings could not be worked on this machine"
+    contents
+fi
+
 say "Quit from the menu"
 if events 'click menu item "Quit Anything" of menu 1 of menu bar item "Anything" of menu bar 1' >/dev/null 2>&1; then
     check "the program ends" gone_within 20
@@ -177,34 +174,54 @@ else
     check "the program ends" gone_within 20
 fi
 check "its window is gone" "$look" wait-hidden anything 5
-check "and its icon in the menu bar" test "$("$look" menu-bar anything; echo $?)" = 1
+check "and its icon in the menu bar" test "$(in_menu_bar; echo $?)" = 1
 running && pkill -f "$bin"
 
-say "Started in the background, as when signing in"
-"$look" watch anything 10 > "$out/watch.txt" &
+"$look" watch anything 12 > "$out/watch.txt" &
 watcher=$!
 sleep 0.5
-"$bin" --data-dir "$data" --background > "$out/background.txt" 2>&1 &
+if [ -n "$at_login" ]; then
+    say "Signing in: the system starts what its launch agents say"
+    check "the system takes the launch agent" launchctl bootstrap "gui/$(id -u)" "$agent"
+    launchctl print "gui/$(id -u)/$id" | grep -E "state =|program =|pid =|last exit" | sed 's/^/   /'
+else
+    say "Started in the background, as when signing in"
+    "$bin" --data-dir "$data" --background > "$out/background.txt" 2>&1 &
+fi
 wait "$watcher"
 seen=$?
 cat "$out/watch.txt"
 check "no window was to be seen at any time" test "$seen" = 0
 check "the program runs" running
-check "its icon is in the menu bar" "$look" menu-bar anything
+check "its icon is in the menu bar" in_menu_bar
 check "the program in front was left alone" test "$(front)" != "$id"
 state
-shot 05-in-the-background
+shot 06-in-the-background
 "$bin" --data-dir "$data" --toggle
 check "asked for, the window comes up" "$look" wait-shown anything 10
 sleep 2
 check "with Anything in front" test "$(front)" = "$id"
 state
-shot 06-from-the-background
+shot 07-from-the-background
+
+if [ -n "$at_login" ]; then
+    say "Told not to start when signing in any more"
+    if events 'click menu item "Settings…" of menu 1 of menu bar item "Anything" of menu bar 1' >/dev/null 2>&1 &&
+        sleep 1 && press "General" && sleep 1 && press "Start Anything when I sign in"; then
+        sleep 1
+        check "the launch agent is gone" test ! -e "$agent"
+        press "Cancel" || contents
+        sleep 1
+    else
+        bad "the settings could not be worked a second time"
+        contents
+    fi
+fi
 
 say "The red button, the first time"
 if events 'click (first button of window 1 whose subrole is "AXCloseButton")' >/dev/null 2>&1; then
     sleep 2
-    shot 07-closing-question
+    shot 08-closing-question
     ok "the button was clicked (see the screenshot)"
     check "the window stays until the question is answered" "$look" shown anything
 else
@@ -216,16 +233,70 @@ say "Asked to quit by the system (as the Dock does, and signing out)"
 check "the program ends" gone_within 20
 running && pkill -f "$bin"
 sleep 1
+if [ -n "$at_login" ]; then
+    # What was started for the test is taken back, whatever became of it.
+    launchctl bootout "gui/$(id -u)/$id" 2>/dev/null
+    rm -f "$agent"
+fi
+
+say "The first start, and choosing a folder in the system's own dialog"
+fresh="$work/fresh"
+open -n "$app" --args --data-dir "$fresh"
+check "the window comes up" "$look" wait-shown anything 40
+sleep 3
+shot 09-welcome
+panel_open() {
+    [ "$("$look" count anything)" -ge 2 ] ||
+        [ "$(events "count of windows" 2>/dev/null || echo 0)" -ge 2 ] ||
+        [ "$(events "count of sheets of window 1" 2>/dev/null || echo 0)" -ge 1 ]
+}
+if press "Choose another folder…"; then
+    if within 15 panel_open; then
+        ok "the dialog for choosing a folder opens"
+        sleep 2
+        state
+        shot 10-choosing-a-folder
+        # In the dialog: Cmd+Shift+G asks for a path; Return goes there,
+        # and Return once more chooses it.
+        limited 60 osascript \
+            -e 'tell application "System Events"' \
+            -e 'keystroke "g" using {command down, shift down}' \
+            -e 'delay 2' \
+            -e "keystroke \"$files/docs\"" \
+            -e 'delay 2' \
+            -e 'key code 36' \
+            -e 'delay 2' \
+            -e 'key code 36' \
+            -e 'end tell' || warn "keys could not be pressed"
+        chosen() { grep -qF "$files/docs" "$fresh/config.json" 2>/dev/null; }
+        if within 20 chosen; then
+            ok "the folder chosen there is indexed from now on"
+        else
+            shot 10-folder-not-chosen
+            bad "the folder chosen in the dialog did not arrive"
+            cat "$fresh/config.json" 2>/dev/null
+        fi
+        indexed() { grep -q "scan of .*files/docs finished" "$fresh/anything.log" 2>/dev/null; }
+        check "and has been gone through" within 30 indexed
+        sleep 2
+        shot 11-after-choosing
+    else
+        state
+        shot 10-no-dialog
+        bad "no dialog for choosing a folder came up"
+    fi
+else
+    warn "the first screen could not be worked on this machine"
+    contents
+fi
+"$look" quit "$(pgrep -f "$bin" | head -n 1)"
+check "the program ends" gone_within 20
+running && pkill -f "$bin"
+sleep 1
 
 say "What the program wrote down"
 log=$(log_file)
 tail -n 60 "$log"
 check "nothing went badly wrong" test -z "$(grep -i "panic" "$log")"
 check "the index is still good" grep -q "notes.txt" <<<"$("$cli" --data-dir "$data" search walrus)"
-
-echo
-if [ "$failures" -gt 0 ]; then
-    echo "$failures things were not as they should be"
-    exit 1
-fi
-echo "everything was as it should be"
+verdict

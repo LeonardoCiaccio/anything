@@ -5,7 +5,8 @@ on:
   # files that only matter when a release is packaged. Some files under
   # packaging/ are more than that: the key that is built into the program,
   # the script that the program runs to replace itself on Linux, and what
-  # makes the application for a Mac, which the tests there put together.
+  # makes the application for a Mac and describes a release, which the
+  # tests there use to let the application replace itself.
   push:
     branches: [main]
     paths:
@@ -17,6 +18,7 @@ on:
       - "packaging/update-key.pub"
       - "packaging/linux/**"
       - "packaging/macos/**"
+      - "packaging/release-manifest.py"
       - "!.github/workflows/release.yml"
   pull_request:
     paths:
@@ -28,6 +30,7 @@ on:
       - "packaging/update-key.pub"
       - "packaging/linux/**"
       - "packaging/macos/**"
+      - "packaging/release-manifest.py"
       - "!.github/workflows/release.yml"
   workflow_dispatch:
 
@@ -122,6 +125,11 @@ jobs:
         run: |
           ./target/debug/anything-cli extract crates/anything-core/tests/fixtures/ocr/note.png | tee note.txt
           grep -qi "walrus exhibition" note.txt
+          # What this recogniser makes of pages that are the wrong way up
+          # (to be read here; the tests say what has to work).
+          for page in upside-down.png upside-down-page.png; do
+            ./target/debug/anything-cli extract "crates/anything-core/tests/fixtures/ocr/$page" | head -n 12 || true
+          done
       # On a Mac the program is an application: put together as a release
       # puts it together, and looked at.
       - name: The application for a Mac
@@ -196,8 +204,25 @@ jobs:
       - name: The window on a Mac
         if: runner.os == 'macOS'
         run: scripts/mac/window-test.sh "$RUNNER_TEMP/Applications/Anything.app" "$RUNNER_TEMP/mac"
+      # From the click on "Install and restart" to the new version running:
+      # the application installed above, and a build that says it is a
+      # later version, packaged and served as a release.
+      - name: A new version installs itself on a Mac
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew install minisign
+          test -d "$RUNNER_TEMP/Applications/Anything.app"
+          sed -i '' 's/^version = ".*"$/version = "99.0.0"/' Cargo.toml
+          cargo build --config .github/cargo-ci.toml -p anything -p anything-cli
+          packaging/macos/package.sh target/debug "$RUNNER_TEMP/newer"
+          git checkout Cargo.toml Cargo.lock
+          scripts/mac/update-test.sh "$RUNNER_TEMP/Applications/Anything.app" \
+            "$RUNNER_TEMP"/newer/*.tar.gz 99.0.0 "$RUNNER_TEMP/mac"
       - name: Keep the screenshots
-        if: always() && runner.os == 'macOS'
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
         uses: actions/upload-artifact@v7
         with:
           name: mac-${{ matrix.os }}

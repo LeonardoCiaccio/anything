@@ -2,7 +2,7 @@
 
 **Find any file the moment you start typing — by its name or by the text inside it.**
 
-Anything is a desktop search tool for Linux and Windows, written in Rust. Like
+Anything is a desktop search tool for Linux, Windows and macOS, written in Rust. Like
 [Everything](https://www.voidtools.com/), it lists files as fast as you can
 type. Unlike Everything, it also looks *inside* your files: PDF, Word, Excel,
 PowerPoint, OpenDocument, RTF, e-books, web pages, plain text and source code
@@ -27,7 +27,7 @@ PowerPoint, OpenDocument, RTF, e-books, web pages, plain text and source code
   OpenDocument, RTF, EPUB, HTML and a few hundred text and code formats.
 - **Reads scans, too.** Scanned PDFs, faxes, photographed letters and
   screenshots are read by text recognition (OCR) in the background, with
-  what Windows has built in or with Tesseract on Linux.
+  what Windows and macOS have built in or with Tesseract on Linux.
 - **Fast indexing.** About 80 MB of text per second on a 4-core laptop-class
   machine; a re-scan of an unchanged tree of 40,000 files takes 0.1 s.
 - **Always current.** The index follows changes on disk while the program
@@ -36,8 +36,9 @@ PowerPoint, OpenDocument, RTF, e-books, web pages, plain text and source code
   the list of an NTFS drive from the drive's own file table instead of
   going through every folder.
 - **One keystroke away.** Anything can stay in the background, with an icon
-  in the notification area: press `Alt+Shift+Space` anywhere and the search
-  box is there. While hidden it uses no processor time.
+  in the notification area (on a Mac, in the menu bar): press
+  `Alt+Shift+Space` anywhere and the search box is there. While hidden it
+  uses no processor time.
 - **Shows the page.** A PDF, a scan or a picture is shown as it looks, with
   every match marked where it is written; step from match to match, and
   `Enter` opens the document at that very page.
@@ -92,6 +93,33 @@ cd anything-<version>-linux-x86_64
 `./install.sh --uninstall` removes it again. The programs need nothing beyond
 the usual desktop libraries (X11 or Wayland, OpenGL or Vulkan).
 
+### macOS
+
+Open `anything-<version>-macos-universal.dmg` and drag **Anything** onto
+**Applications**. It runs on macOS 11 (Big Sur) and newer, on Macs with
+Apple's processors and on Macs with Intel's.
+
+If the release you downloaded is not signed with a certificate from Apple —
+its page says so — macOS will not open it the first time and says that it
+"could not verify" the application. To open it all the same:
+
+- try to open it once, then go to **System Settings › Privacy & Security**,
+  scroll down to the line about Anything and press **Open Anyway** (on
+  macOS 14 and older, Control-click Anything in the Applications folder and
+  choose **Open** instead);
+- or, in Terminal: `xattr -dr com.apple.quarantine /Applications/Anything.app`
+
+After that it opens like any other application.
+
+macOS asks before a program may read the Documents, Desktop and Downloads
+folders, removable disks and network drives: the first time Anything indexes
+one of them, say yes. To index everything in your home folder without being
+asked folder by folder, add Anything under **System Settings › Privacy &
+Security › Full Disk Access**.
+
+The command line tool is inside the application, at
+`/Applications/Anything.app/Contents/MacOS/anything-cli`.
+
 ### From source
 
 With a current [Rust toolchain](https://rustup.rs) (1.96 or newer):
@@ -104,7 +132,10 @@ cargo build --release
 # target/release/anything-cli  the command line tool
 ```
 
-No system packages are required to build on Linux or Windows.
+No system packages are required to build on Linux or Windows; on a Mac, the
+Xcode command line tools (`xcode-select --install`). There,
+`packaging/macos/package.sh target/release` makes `Anything.app` of the two
+programs.
 
 ## Using Anything
 
@@ -163,7 +194,8 @@ Select a result, and the pane on the right shows what was found in it.
   Atril, Xreader, Papers, Okular, zathura, qpdfview, MuPDF, Firefox and the
   Chromium family on Linux; Edge, Chrome, Firefox, Adobe Acrobat and Reader,
   SumatraPDF, PDF-XChange Editor, Foxit and Okular on Windows. Any other
-  viewer shows the document from its beginning.
+  viewer shows the document from its beginning — as does every viewer on a
+  Mac, where Preview cannot be told a page.
 
 ### Misspelt words
 
@@ -195,7 +227,8 @@ ready, when you
 - press the shortcut, `Alt+Shift+Space` (press it again to put the window
   away);
 - click the Anything icon in the notification area (right-click it for
-  **Settings** and **Quit**);
+  **Settings** and **Quit**) — on a Mac, the icon in the menu bar, or the
+  one in the Dock;
 - or simply start Anything again — there is only ever one Anything per
   index, and a second start brings the first one to the front.
   `anything some words` hands the search over as well.
@@ -206,6 +239,12 @@ it.
 
 In the settings you can change the shortcut, switch all of this off, and
 choose **Start Anything when I sign in** (it then starts without a window).
+
+On a Mac the keys have other names: the shortcut is `Option+Shift+Space`, and
+`⌘Q` quits. **Start Anything when I sign in** adds Anything to the programs
+that macOS starts for you; macOS shows a notice when that happens and lists
+it under **System Settings › General › Login Items**, where it can be
+switched off as well.
 
 On Linux the icon needs a desktop with a tray for status icons: KDE, Xfce,
 Cinnamon, LXQt and others have one; GNOME needs the AppIndicator extension. On Wayland,
@@ -232,7 +271,9 @@ instead (the settings window shows the exact command and copies it for you).
 | `Ctrl+,` | settings |
 | `Ctrl+Q` | quit |
 
-Right-click a result for the same actions.
+Right-click a result for the same actions. On a Mac, `⌘` (Command) takes the
+place of `Ctrl` in this table and `Option` that of `Alt`; `⌘H`, `⌘M` and
+`⌘W` do what they do everywhere on a Mac.
 
 ### Settings
 
@@ -244,7 +285,9 @@ The settings have three pages: **Folders**, **Indexing** and **General**.
   files are recognised and skipped.
 - **Skip the contents of files larger than …** — larger files are still found
   by name (256 MB by default).
-- **Include hidden files and folders** — off by default.
+- **Include hidden files and folders** — off by default. Hidden are names
+  that begin with a dot and, on Windows and on a Mac, what the system itself
+  marks as hidden (on a Mac that includes the `Library` folder).
 - **Update the index as files change** — on by default.
 - **List drives from their file table (NTFS)** — Windows only, off by
   default; see [Whole drives on Windows](#whole-drives-on-windows).
@@ -272,8 +315,9 @@ status bar says so:
 
 - **Install and restart** fetches the new version, checks it, puts it in
   place and starts Anything again. It is offered where Anything was
-  installed by its setup program (Windows) or by its `install.sh` into your
-  own account (Linux), and the release is signed.
+  installed by its setup program (Windows), by its `install.sh` into your
+  own account (Linux), or as an application in a folder you may change,
+  such as Applications (macOS), and the release is signed.
 - Otherwise — the portable `.zip`, the Debian package, an installation for
   all users, a copy you built yourself — **Open the download page** takes
   you to the new version, and you install it the way you installed this
@@ -338,6 +382,9 @@ letters and faxes searchable too.
   It knows the languages that have *optical character recognition*
   installed — normally your display language; add others under *Settings ›
   Time & language › Language & region*, in the options of a language.
+- **macOS** reads with the recogniser that is part of macOS (the one that
+  finds the text in photos). There is nothing to install, and it knows a
+  good number of languages — more on newer versions of macOS.
 - **Linux** reads with [Tesseract](https://github.com/tesseract-ocr/tesseract)
   (version 4 or newer) once it is installed:
 
@@ -350,13 +397,15 @@ letters and faxes searchable too.
 
   The `.deb` package recommends `tesseract-ocr`, so `apt` installs it along
   with Anything unless told otherwise. Tesseract is used on Windows as well
-  when it is installed and Windows itself has no language to read with.
+  when it is installed and Windows itself has no language to read with, and
+  on a Mac (from Homebrew or MacPorts) should macOS itself read nothing.
 - **Without a recogniser nothing breaks.** Scans are found by name, the
   status bar says how many are unread, and they are read once a recogniser
   is there — Anything looks for one every couple of minutes.
 - **Languages.** Pages are read in the languages your system is set up for.
-  Choose others under **Settings › Indexing** (Tesseract reads up to three
-  at a time, Windows one). A change applies to what is read from then on.
+  Choose others under **Settings › Indexing** (Tesseract and macOS read up
+  to three at a time, Windows one). A change applies to what is read from
+  then on.
 - **Limits.** The first 200 scanned pages of a document are read; the
   number can be changed, and `all` lifts the limit. Pictures of less than
   2 KB — icons — are left alone. A page that is upside down or on its side
@@ -506,10 +555,10 @@ More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Where things are kept
 
-| | Linux | Windows |
-| --- | --- | --- |
-| Settings | `~/.config/anything/config.json` | `%APPDATA%\Anything\config\config.json` |
-| Index and log | `~/.local/share/anything/` | `%LOCALAPPDATA%\Anything\data\` |
+| | Linux | Windows | macOS |
+| --- | --- | --- | --- |
+| Settings | `~/.config/anything/config.json` | `%APPDATA%\Anything\config\config.json` | `~/Library/Application Support/Anything/config.json` |
+| Index and log | `~/.local/share/anything/` | `%LOCALAPPDATA%\Anything\data\` | `~/Library/Application Support/Anything/data/` |
 
 Next to the settings, `update.json` holds what Anything remembers about new
 versions (when it last looked, and a version you chose to skip).
@@ -540,6 +589,12 @@ falls back to OpenGL by itself. To force one, set `ANYTHING_RENDERER` to
   it returns.
 - Symbolic links and junctions are listed but not followed, so nothing is
   indexed twice.
+- On a Mac, a file that is kept in iCloud and not on the computer just now
+  (a cloud with an arrow next to it in the Finder) is found by its name;
+  Anything does not fetch it to read it, and reads it once it is there.
+  The Photos library is skipped — its insides are the Photos app's — and so
+  are the parts of the disk where macOS shows the same files a second time
+  (`/System/Volumes`).
 
 ## Development
 
@@ -576,17 +631,23 @@ cargo deb -p anything --no-build        # needs cargo-deb
 # Windows archive and installer (needs zip and NSIS; also works on Linux
 # with executables cross-compiled for x86_64-pc-windows-gnu)
 packaging/windows/package.sh target/release
+
+# macOS application, as a disk image and as an archive (on a Mac)
+packaging/macos/package.sh target/release
 ```
 
-`.github/workflows/release.yml` builds all of these on GitHub's Linux and
-Windows machines. Started by hand (Actions → Release → Run workflow) it keeps
+`.github/workflows/release.yml` builds all of these on GitHub's Linux,
+Windows and macOS machines. Started by hand (Actions → Release → Run workflow) it keeps
 them as the `downloads` artifact of that run; with **Publish** ticked, or
 when a tag such as `v0.2.0` is pushed, it publishes them as a release, which
 is also where installed copies look for new versions.
 [docs/RELEASING.md](docs/RELEASING.md) has the whole procedure: the key that
-releases are signed with, code signing for Windows, and what each takes.
+releases are signed with, code signing for Windows and for macOS, and what
+each takes.
 
-Every push to `main` that changes code runs the tests on both systems.
+Every push to `main` that changes code runs the tests on all three systems;
+on the Macs the application is also put together, opened, and looked at
+(`scripts/mac/window-test.sh`).
 
 ## Licence
 

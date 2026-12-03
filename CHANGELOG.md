@@ -1,5 +1,28 @@
 # What changed
 
+## 0.3.0
+
+- **Anything for the Mac.** Anything runs on macOS 11 and later, on Macs
+  with Apple's processors and with Intel's: the window, the command line
+  tool, and everything the other systems have.
+  - It is an ordinary application, `Anything.app`, installed by dragging it
+    from the disk image to Applications. `anything-cli` is inside it.
+  - It stays at hand with an icon in the menu bar; `Option+Shift+Space`
+    shows and hides the window from anywhere, and so does a click on its
+    icon in the Dock. It can start when you sign in.
+  - Scans and pictures are read by the text recognition that is part of
+    macOS — nothing to install — in the languages of the system.
+  - What the Finder hides is left out unless hidden files are asked for,
+    files that iCloud keeps only online are listed without being
+    downloaded, and names with accents are found however they are typed.
+  - A new version is installed with one click, as on the other systems.
+  - The application is not yet signed with a certificate from Apple, so
+    macOS has to be told once that it may be opened; the README says how.
+- **Folders on removable drives on Linux.** A folder under `/run/media`,
+  where many desktops put USB sticks and external drives, could not be
+  indexed: everything under `/run` was left out. Only the folders of the
+  system itself are left out now.
+
 ## 0.2.1
 
 - **Excluded words on the command line.** A search given to `anything-cli`

@@ -2,6 +2,7 @@
 // windows a program has on screen, and which program is in front.
 //
 //   look list <program>            every window of the program, one per line
+//   look count <program>           how many of them can be seen
 //   look shown <program>           exit 0 if it has a window that can be seen
 //   look wait-shown <program> <s>  wait until it has; exit 1 if not after <s> seconds
 //   look wait-hidden <program> <s> wait until it has none
@@ -71,6 +72,8 @@ let seconds = arguments.count > 3 ? Double(arguments[3]) ?? 5 : 5
 switch arguments[1] {
 case "list":
     for window in windows(of: program) { print(window.text) }
+case "count":
+    print(windows(of: program).filter { $0.seen }.count)
 case "shown":
     exit(windows(of: program).contains { $0.seen } ? 0 : 1)
 case "wait-shown":

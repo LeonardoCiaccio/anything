@@ -4,8 +4,10 @@
 #   packaging/release-notes.sh <version>
 #
 # What is new is the part of CHANGELOG.md about that version; the rest is
-# packaging/release-notes.md, and a word about the warning that Windows
-# shows when no certificate is configured (see windows/sign.sh).
+# packaging/release-notes.md, and a word about the warnings that Windows
+# and macOS show when no certificate is configured (see windows/sign.sh;
+# for macOS the release workflow says in MACOS_NOTARIZED whether Apple
+# has seen the application).
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -29,5 +31,14 @@ if ! "$root/packaging/windows/sign.sh" --configured; then
 The Windows programs of this release are not code-signed, so Windows may
 show a "Windows protected your PC" notice the first time: choose **More
 info**, then **Run anyway**.
+NOTE
+fi
+if [ "${MACOS_NOTARIZED:-}" != true ]; then
+    cat <<'NOTE'
+
+The application for macOS is not notarized by Apple, so macOS refuses to
+open it the first time. Try to open it once, then allow it in **System
+Settings → Privacy & Security** with **Open Anyway**. (Or, in a terminal:
+`xattr -dr com.apple.quarantine /Applications/Anything.app`.)
 NOTE
 fi
