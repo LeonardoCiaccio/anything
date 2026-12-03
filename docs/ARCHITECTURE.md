@@ -410,6 +410,52 @@ none, `main` blocks on the queue.
   Manager), or an XDG autostart entry. The command carries `--background`,
   and `--data-dir` when the index is not in the default place.
 
+### New versions (`update/`)
+
+The one part of Anything that uses the network, and the one part that
+changes the program itself; it is built to do little and to believe less.
+
+- **What a release says** (`feed.rs`). A release publishes `latest.json` —
+  the version, the address of its page, and for each download a program can
+  install by itself its address, size and SHA-256 — and a
+  [minisign](https://jedisct1.github.io/minisign/) signature of exactly
+  those bytes. The program is built with the public keys in
+  `packaging/update-key.pub` and reads a description only after one of them
+  has verified it; a build without a key takes nothing from the description
+  but the version number, and offers nothing but the download page whose
+  address is built in. Addresses in a description have to be `https`.
+- **Fetching** (`fetch.rs`). `ureq` with `rustls`, the certificates that the
+  system trusts, and the proxy of the system or the environment. `https`
+  only, also after a redirection; a description of at most 256 KiB, a
+  download of exactly the size that was signed. The request carries the
+  program's name and version as `User-Agent` and nothing else.
+- **When** (`mod.rs`). One thread, mostly asleep: a first look 45 seconds
+  after the start, then once every 24 hours, with the time of the last look
+  kept in `update.json` next to the settings. A look that fails without
+  having been asked for is tried again after an hour and not mentioned.
+  The thread owns the state (`Phase`: nothing known, newest, available,
+  fetching, installing, failed), and the window shows a copy of it.
+- **Installing** (`install.rs`) happens only on a click, and depends on how
+  this copy came to be where it is. Installed by the setup program
+  (Windows; recognised by the folder that the installer recorded in the
+  registry): the new setup program is downloaded, its checksum compared,
+  and started as `setup.exe /S /UPDATE`, which waits for Anything to end,
+  replaces it, leaves the shortcuts as they are and starts it again.
+  Installed by `install.sh` under a prefix that the user may write to
+  (Linux): the archive is unpacked, the new program is asked for its
+  version, and a detached shell runs the new `install.sh`, waits for the old
+  program to end and starts the new one. Anything else — the portable
+  archive, a package of the distribution, a build from source — is only
+  told about the new version. The version being installed is noted in
+  `update.json` first, so that the next start can say whether it worked.
+- **Showing it** (`ui.rs`): a line above the status bar, and a section of
+  the settings.
+
+The updater is given its parts — where to fetch from, the keys, the clock,
+what installs — as values (`Parts`), so the tests run the real thread
+against a shelf of files, a key made on the spot and an installer that only
+takes notes.
+
 ## Testing
 
 - Unit tests live next to the code (`cargo test --workspace`).
@@ -441,6 +487,14 @@ none, `main` blocks on the queue.
   question Windows asks: the helper is started there without it.
 - `crates/anything-cli/tests/cli.rs` runs the command line program end to
   end.
+- The updater (`crates/anything-gui/src/update/`) is tested against a web
+  server on the same computer for everything about fetching, against
+  signatures made by the `minisign` program itself
+  (`update/fixtures`) as well as by a key of the test's own, and with the
+  real `install.sh` for replacing an installed copy. One test goes out to
+  the network — only where `ANYTHING_TEST_NETWORK` is set, as it is in CI —
+  to see that the system's certificates are consulted the way they should
+  be, on Windows in particular.
 
 The same tests run on Windows in CI. Locally they can be run for Windows
 under Wine:

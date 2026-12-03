@@ -1,0 +1,257 @@
+# Releasing Anything
+
+How a new version gets from this repository to the people who use it, and
+what has to be set up once so that it arrives signed.
+
+- [Making a release](#making-a-release)
+- [How installed copies find it](#how-installed-copies-find-it)
+- [The update key](#the-update-key) — once, before the first release that
+  installed copies should be able to install by themselves
+- [Code signing for Windows](#code-signing-for-windows) — once, to be rid of
+  the "Windows protected your PC" notice
+- [What has been tried, and what has not](#what-has-been-tried-and-what-has-not)
+
+Nothing here is required. Without an update key the programs announce new
+versions and leave installing them to the user; without a certificate the
+Windows programs are unsigned, and the page of the release says so.
+
+## Making a release
+
+1. Raise `version` in `Cargo.toml` (the one under `[workspace.package]`),
+   run `cargo build` so that `Cargo.lock` follows, and describe the version
+   in `CHANGELOG.md` under a heading `## <version>`. The text under that
+   heading becomes the "What is new" of the release's page, which is what
+   **What's new** in the program opens.
+2. Commit, push, and wait for the tests (the *CI* workflow) to pass.
+3. Publish, in one of two ways:
+   - **Actions → Release → Run workflow**, on `main`, with **Publish as a
+     release** ticked. The workflow makes the tag `v<version>` at that
+     commit itself.
+   - or push the tag: `git tag v0.2.0 && git push origin v0.2.0`. The tag
+     has to match the version in `Cargo.toml`.
+
+Run by hand *without* the tick, the workflow builds exactly the same files
+and keeps them as the `downloads` artifact of the run, publishing nothing: a
+rehearsal, and the way to get a build between releases.
+
+The workflow (`.github/workflows/release.yml`):
+
+| Job | Does |
+| --- | --- |
+| Check before building | version, tag and changelog agree; the update key and its secret belong together |
+| Build for Linux | on Ubuntu 22.04, so that the programs also run on older systems; `.tar.gz` and `.deb` |
+| Build for Windows | `anything.exe`, `anything-cli.exe` |
+| Package and publish | signs the Windows programs, builds the `.zip` and the installer and signs it, writes `SHA256SUMS.txt`, writes and signs `latest.json`, publishes |
+
+A version can be published once. To change a release, raise the version.
+
+## How installed copies find it
+
+An installed Anything asks for two small files:
+
+```
+https://github.com/prash-p/anything/releases/latest/download/latest.json
+https://github.com/prash-p/anything/releases/latest/download/latest.json.minisig
+```
+
+`latest.json` is written by `packaging/release-manifest.py`: the version, the
+address of the release's page, and for each download that a program can
+install by itself its address, size and SHA-256. `latest.json.minisig` is its
+signature, made by `packaging/sign-update.sh`. GitHub sends `latest/download`
+on to the newest release that is neither a draft nor a pre-release, so a
+release becomes *the* new version the moment it is published.
+
+Two things follow:
+
+- **The releases have to be readable without signing in.** While the
+  repository is private they are not, and every installed copy is told "no
+  such file": it then says nothing by itself, and **Look now** in the
+  settings reports that the server has no such file. Either make the
+  repository public, or publish the two files and the downloads somewhere
+  else (next point).
+- **Another place can be built in.** Set the repository *variable*
+  `UPDATE_FEED` (Settings → Secrets and variables → Actions → Variables) to
+  the `https` address of `latest.json`, and the programs of the next release
+  look there instead. The signature is expected at the same address with
+  `.minisig` appended. The description that the workflow writes still points
+  at the files of the GitHub release; for other addresses, write it with
+  `packaging/release-manifest.py <folder> <version> <https address of the folder>`
+  and sign it with `packaging/sign-update.sh`.
+
+Only `https` addresses are fetched, in the description as well as for the
+description itself.
+
+## The update key
+
+An installed copy installs a new version only if `latest.json` is signed with
+a key it was built with. The signature is a [minisign](https://jedisct1.github.io/minisign/)
+signature; the key has two halves:
+
+- the **public** half is in the source, in `packaging/update-key.pub`, and is
+  built into the programs;
+- the **secret** half signs releases. It is known to the release workflow as
+  a secret and should exist nowhere else but in a safe place of yours.
+
+Until the file holds a key, releases are unsigned in this sense, and the
+programs built from them announce new versions without installing them.
+
+### Making it
+
+On your own computer, with minisign installed (`apt install minisign`,
+`brew install minisign`, `scoop install minisign`):
+
+```sh
+minisign -G -p update-key.pub -s update-key.key
+```
+
+It asks for a password to protect the secret half with (add `-W` for a key
+without one). Then:
+
+1. Copy the contents of `update-key.pub` (two lines; the second is the key)
+   to the end of `packaging/update-key.pub`, and commit that.
+2. In the repository's settings — Secrets and variables → Actions → Secrets —
+   add
+   - `UPDATE_SIGNING_KEY`: the whole contents of `update-key.key`, and
+   - `UPDATE_SIGNING_KEY_PASSWORD`: its password, if it has one.
+3. Keep `update-key.key` and its password somewhere safe and off this
+   computer — a password manager will do — and delete the copy you made it
+   in.
+
+From the next release on, the workflow signs `latest.json`, checks the
+signature against `packaging/update-key.pub`, and the programs of that
+release install later ones by themselves. The workflow refuses to build a
+release when only one of the two is there — a key in the file without the
+secret, or the other way round — because such a release could not be
+updated.
+
+Releases made before the key existed keep announcing new versions; their
+users install one release by hand and are set from then on.
+
+### If the key has to be replaced
+
+Whoever has the secret half can make every installed copy install what they
+like, so it deserves care; and if it is lost, the installed copies believe
+no further release. Both are what the second key is for:
+`packaging/update-key.pub` may hold several keys, a line each, and a program
+believes a release signed with any of them.
+
+To move from one key to another:
+
+1. Make the new key. Add its public half to `packaging/update-key.pub`,
+   *below* the old one, and release — still signed with the old secret.
+   Programs from this release on believe both.
+2. Some releases later, when few copies older than that are left, put the
+   new secret into `UPDATE_SIGNING_KEY`. From then on releases are signed
+   with the new key; copies older than step 1 no longer believe them and
+   have to be updated by hand once.
+3. Later still, remove the old public half from the file.
+
+If the secret is lost or known to someone else, there is no step 1: put a
+new key in the file alone, release, and tell users to install that release
+by hand. A copy that does not believe a release changes nothing and says so
+when asked (**Look now**: "the release is not signed as it should be").
+
+## Code signing for Windows
+
+Unsigned programs make Windows show "Windows protected your PC" before they
+run for the first time, and some virus scanners look at them harder. A
+signature from a certificate that Windows trusts is what removes the first
+and helps with the second. (For a publisher that Windows has not seen
+before, the notice can still appear at first, until enough people have run
+the program; the signature is what lets that standing build up and carry
+over from one version to the next.)
+
+`packaging/windows/sign.sh` signs `anything.exe`, `anything-cli.exe`, the
+uninstaller and the installer when the environment names a certificate, and
+the release workflow hands it the following. All of them are optional; set
+none and nothing is signed.
+
+### A certificate in a signing service — the usual case
+
+The keys of code-signing certificates sold today are not handed out as
+files; they stay with a service or on a hardware token. The workflow uses
+[jsign](https://ebourg.github.io/jsign/) for these, which knows Azure
+Artifact Signing, Azure Key Vault, DigiCert ONE, SSL.com eSigner, AWS KMS,
+Google Cloud KMS and others.
+
+| Kind | Name | Value |
+| --- | --- | --- |
+| variable | `WINDOWS_SIGNING_STORETYPE` | the kind of store, as jsign names it: `TRUSTEDSIGNING`, `AZUREKEYVAULT`, `DIGICERTONE`, `ESIGNER`, `AWS`, `GOOGLECLOUD`, … |
+| variable | `WINDOWS_SIGNING_KEYSTORE` | the store: an endpoint, a vault name, a region … |
+| variable | `WINDOWS_SIGNING_ALIAS` | the key or certificate in the store |
+| secret | `WINDOWS_SIGNING_STOREPASS` | what opens the store |
+| variable | `WINDOWS_SIGNING_CERTFILE` | optional: path, in the repository, of a file with the certificate chain, for stores that do not hold it |
+| variable | `WINDOWS_SIGNING_TSAURL` | optional: the timestamp server; DigiCert's by default |
+
+What each store wants in these is in jsign's documentation, under the name
+of the store.
+
+**Azure Artifact Signing** (formerly Trusted Signing) is the least expensive
+way to a certificate that Windows trusts — about 10 USD a month at the time
+of writing — but not open to everyone: to organisations in a list of
+countries, and to individual developers only in the United States and
+Canada. Its
+[quickstart](https://learn.microsoft.com/azure/artifact-signing/quickstart)
+has the list as it stands; read that before anything else. Elsewhere, a
+certificate from a certificate authority that offers signing as a service
+is the way, with the store type that jsign has for it. Having made an
+account, a certificate profile, and an app registration that holds the role
+*Code Signing Certificate Profile Signer* on it:
+
+| Name | Value |
+| --- | --- |
+| `WINDOWS_SIGNING_STORETYPE` | `TRUSTEDSIGNING` |
+| `WINDOWS_SIGNING_KEYSTORE` | the endpoint of the account's region, such as `weu.codesigning.azure.net` |
+| `WINDOWS_SIGNING_ALIAS` | `<account name>/<certificate profile name>` |
+| `WINDOWS_SIGNING_STOREPASS` | `<tenant id>\|<client id>\|<client secret>` of the app registration, with the bars |
+
+The service adds its own timestamp.
+
+### A certificate in a file
+
+For a certificate that does come with its key in a file (`.pfx` or `.p12`)
+— from an organisation's own certificate authority, say — the workflow uses
+[osslsigncode](https://github.com/mtrojnar/osslsigncode):
+
+| Kind | Name | Value |
+| --- | --- | --- |
+| secret | `WINDOWS_CERTIFICATE` | the file, base64-encoded: `base64 -w0 certificate.pfx` |
+| secret | `WINDOWS_CERTIFICATE_PASSWORD` | its password |
+
+If both kinds are configured, the signing service is used.
+
+### Trying it
+
+Run the Release workflow by hand without publishing, and look at the
+`downloads` artifact: in Windows, the **Digital Signatures** tab of the
+properties of `anything-…-setup.exe` and of the programs in the `.zip`
+names the certificate and a timestamp. On Linux:
+
+```sh
+osslsigncode verify anything-<version>-windows-x64-setup.exe
+```
+
+The same can be done without GitHub:
+
+```sh
+export WINDOWS_CERTIFICATE="$(base64 -w0 certificate.pfx)" WINDOWS_CERTIFICATE_PASSWORD=…
+packaging/windows/package.sh <folder with anything.exe and anything-cli.exe> dist
+```
+
+## What has been tried, and what has not
+
+- Replacing an installed copy by a newer one, from the click to the new
+  version running, has been run on Linux and — the Windows programs under
+  Wine — with the Windows installer, against a release served from the same
+  computer and signed with a key made for the trial.
+- That a Windows computer accepts GitHub's certificate and refuses ones it
+  should not is tested on GitHub's Windows machines with every push.
+- Signing with a certificate from a file has been run with a self-made
+  certificate: both programs, the uninstaller inside the installer, and the
+  installer, with a timestamp, all verified afterwards.
+- **Signing through a signing service has not been run.** The call to jsign
+  in `packaging/windows/sign.sh` is written from jsign's documentation; no
+  account with such a service was at hand. Expect to look at the log of the
+  first run, and rehearse without publishing.
+- No release has been published by this workflow yet; the steps up to the
+  publishing itself run with every rehearsal.

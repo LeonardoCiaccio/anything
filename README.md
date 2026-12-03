@@ -44,8 +44,11 @@ PowerPoint, OpenDocument, RTF, e-books, web pages, plain text and source code
 - **Forgives typing mistakes.** `recieve` finds `receive`, and says so.
 - **Powerful when you need it.** Phrases, wildcards, regular expressions,
   exclusions, and filters for type, extension, size and date.
-- **Private.** Everything stays on your computer. Anything never uses the
-  network.
+- **Private.** Everything stays on your computer. The one thing Anything
+  ever asks the network is which version is the newest, and that can be
+  switched off.
+- **Keeps itself current.** It says when there is a new version, and one
+  click installs it.
 - **Small.** Two self-contained programs, no runtime to install, no services.
 
 ## Install
@@ -66,8 +69,9 @@ the moment you log on.
 Prefer not to install? Unpack `anything-<version>-windows-x64.zip` anywhere
 and start `anything.exe`.
 
-The programs are not code-signed, so Windows may show a "Windows protected
-your PC" notice the first time. Choose **More info**, then **Run anyway**.
+If the release you downloaded is not code-signed — its page says so —
+Windows may show a "Windows protected your PC" notice the first time. Choose
+**More info**, then **Run anyway**.
 
 ### Linux
 
@@ -255,8 +259,41 @@ The settings have three pages: **Folders**, **Indexing** and **General**.
 - **Theme** — light, dark, or follow the system.
 - **Keep running when the window is closed**, **Start Anything when I sign
   in** and the **shortcut** — see [Always at hand](#always-at-hand).
+- **Look for new versions** — on by default; see [New versions](#new-versions).
 
 **Cancel** puts everything back the way it was when the settings opened.
+
+### New versions
+
+Once a day — the first time shortly after it starts — Anything asks the
+[releases](https://github.com/prash-p/anything/releases) of this project
+which version is the newest. When there is a newer one, a line above the
+status bar says so:
+
+- **Install and restart** fetches the new version, checks it, puts it in
+  place and starts Anything again. It is offered where Anything was
+  installed by its setup program (Windows) or by its `install.sh` (Linux),
+  and the release is signed.
+- Otherwise — the portable `.zip`, the Debian package, a copy you built
+  yourself — **Open the download page** takes you to the new version, and
+  you install it the way you installed this one.
+- **What's new** shows the release's page. **Later** asks again the next
+  time Anything starts; **Skip this version** keeps quiet until there is a
+  version after that one. Either way the new version stays on offer in the
+  settings.
+
+Nothing is fetched or installed unless you say so, and nothing is installed
+that the release did not sign: the description of each release carries a
+signature, the program is built with the key to check it, and a download is
+only used if it is the very file that the description names (by its SHA-256
+checksum).
+
+What the request gives away is what any request does — the address of your
+computer, to GitHub — and which version of Anything is asking
+(`User-Agent: anything/<version>`). No identifier, no cookie, nothing about
+your files. Untick **Look for new versions** on the **General** page of the
+settings and Anything never uses the network at all; **Look now** on the
+same page asks once, when you want it to.
 
 ## What is indexed
 
@@ -473,6 +510,9 @@ More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Settings | `~/.config/anything/config.json` | `%APPDATA%\Anything\config\config.json` |
 | Index and log | `~/.local/share/anything/` | `%LOCALAPPDATA%\Anything\data\` |
 
+Next to the settings, `update.json` holds what Anything remembers about new
+versions (when it last looked, and a version you chose to skip).
+
 The index can always be deleted; it is rebuilt on the next start. Both
 programs accept `--data-dir <folder>` to keep settings and index somewhere
 else — on a USB stick next to the portable program, for example. The
@@ -537,18 +577,15 @@ cargo deb -p anything --no-build        # needs cargo-deb
 packaging/windows/package.sh target/release
 ```
 
-Pushing a tag such as `v0.1.0` runs `.github/workflows/release.yml`, which
-builds all of these on GitHub's Linux and Windows machines and publishes them
-as a release:
+`.github/workflows/release.yml` builds all of these on GitHub's Linux and
+Windows machines. Started by hand (Actions → Release → Run workflow) it keeps
+them as the `downloads` artifact of that run; with **Publish** ticked, or
+when a tag such as `v0.2.0` is pushed, it publishes them as a release, which
+is also where installed copies look for new versions.
+[docs/RELEASING.md](docs/RELEASING.md) has the whole procedure: the key that
+releases are signed with, code signing for Windows, and what each takes.
 
-```sh
-git tag v0.1.0 && git push origin v0.1.0    # the tag must match the version in Cargo.toml
-```
-
-Started by hand instead (Actions → Release → Run workflow), it builds the same
-files and keeps them as the `downloads` artifact of that run, without
-publishing anything. Every push to `main` that changes code runs the tests on
-both systems.
+Every push to `main` that changes code runs the tests on both systems.
 
 ## Licence
 
