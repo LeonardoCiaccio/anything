@@ -30,6 +30,7 @@ PowerPoint, OpenDocument, RTF, e-books, web pages, plain text and source code.
   runs and catches up with a quick scan when it starts.
 - **Preview.** See the text of a document with every match highlighted and
   step from match to match, without opening another program.
+- **Forgives typing mistakes.** `recieve` finds `receive`, and says so.
 - **Powerful when you need it.** Phrases, wildcards, regular expressions,
   exclusions, and filters for type, extension, size and date.
 - **Private.** Everything stays on your computer. Anything never uses the
@@ -129,6 +130,26 @@ The buttons next to the search box change that:
 Click a column header to sort by name, folder, size or date; click again to
 reverse, and a third time to return to sorting by relevance.
 
+### Misspelt words
+
+When a search finds nothing, Anything looks for the misspelt word and tries
+again with the nearest words that do occur in your files: `recieve` shows
+the results for `receive`, `quartely budgte` those for `quarterly budget`.
+A line above the results says which words were replaced. A word is corrected
+only if it finds nothing on its own, so a search that is empty merely
+because its words never occur together stays empty.
+
+Misspellings also occur *in* documents. If your search finds a few files but
+a word in it is rare while a very similar word is common, the results are
+shown as typed and the other spelling is offered above them — "Did you mean
+receive?" — one click away.
+
+Words of four letters or more may differ by one letter (changed, missing,
+extra, or two neighbours swapped), words of eight or more by two. Shorter
+words, numbers, and words in quotes are always taken exactly as typed, and
+so is everything when **Aa** or **.\*** is on. The whole thing can be
+switched off in the settings.
+
 ### Keyboard
 
 | Key | Action |
@@ -160,6 +181,8 @@ Right-click a result for the same actions.
 - **Skip files and folders matching** — one pattern per line. A plain name
   such as `node_modules` or `*.tmp` matches anywhere; a pattern with a path
   separator such as `build/output` matches that path.
+- **Try similar words when nothing is found** — on by default; see
+  [Misspelt words](#misspelt-words).
 - **Theme** — light, dark, or follow the system.
 
 ## What is indexed
@@ -206,7 +229,9 @@ anything-cli syntax                          # the search syntax
 `search` exits with status 1 when nothing was found, so it can be used in
 shell conditions. Useful options: `--limit`,
 `--sort name|path|size|modified|type`, `--reverse`, `--case-sensitive`,
-`--word`, `--regex`, `--max-lines`.
+`--word`, `--regex`, `--exact` (no correction of misspelt words),
+`--max-lines`. Notes about corrected words and suggested spellings go to
+standard error, so they never end up in piped output.
 
 Only one program at a time updates the index. If the window is open,
 `anything-cli search` simply reads the index the window maintains; a second

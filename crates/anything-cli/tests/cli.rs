@@ -205,6 +205,96 @@ fn search_options() {
 }
 
 #[test]
+fn misspelt_words_find_their_neighbours() {
+    let sandbox = Sandbox::new();
+    sandbox.index();
+
+    // Nothing contains "marmelade"; "marmalade" is one letter away.
+    let output = sandbox.run(&["search", "--paths-only", "-c", "marmelade"]);
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 4);
+    let notes = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        notes.contains("nothing found for \"marmelade\"; showing results for \"marmalade\""),
+        "{notes}"
+    );
+
+    // Unless asked to take the words as typed.
+    for exact in [
+        &["search", "--exact", "marmelade"][..],
+        &["search", "\"marmelade\""][..],
+    ] {
+        let output = sandbox.run(exact);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("showing results"));
+    }
+
+    // File names are corrected too, and the other words keep applying.
+    assert_eq!(
+        sandbox.names(&["-n", "meetnig"]),
+        ["Meeting Notes 2024.txt"]
+    );
+    assert_eq!(
+        sandbox.names(&["meetnig", "walrus"]),
+        ["Meeting Notes 2024.txt"]
+    );
+    assert!(sandbox.names(&["meetnig", "marmalade"]).is_empty());
+}
+
+#[test]
+fn rare_spellings_get_a_suggestion() {
+    let sandbox = Sandbox::new();
+    for i in 0..24 {
+        std::fs::write(
+            sandbox.docs.join(format!("nested/letter-{i}.txt")),
+            format!("Letter {i}: we will receive the parcel on Monday.\n"),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        sandbox.docs.join("nested/hasty.txt"),
+        "Did you recieve my letter?\n",
+    )
+    .unwrap();
+    sandbox.index();
+
+    // The misspelling exists once, so it is found as typed, and the common
+    // spelling is offered.
+    let output = sandbox.run(&["search", "--paths-only", "recieve"]);
+    assert!(output.status.success());
+    let found = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(found.lines().count(), 1, "{found}");
+    assert!(found.trim_end().ends_with("hasty.txt"), "{found}");
+    let notes = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        notes.contains("did you mean: receive  (24 results)"),
+        "{notes}"
+    );
+
+    // No suggestion for exact searches or for the common spelling.
+    for args in [
+        &["search", "--exact", "recieve"][..],
+        &["search", "receive"][..],
+    ] {
+        let output = sandbox.run(args);
+        assert!(output.status.success());
+        let notes = String::from_utf8_lossy(&output.stderr);
+        assert!(!notes.contains("did you mean"), "{notes}");
+    }
+
+    // Together with a word the misspelt file lacks nothing is found, so the
+    // search is corrected right away.
+    let output = sandbox.run(&["search", "--paths-only", "recieve", "parcel"]);
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 24);
+    let notes = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        notes.contains("nothing found for \"recieve\"; showing results for \"receive\""),
+        "{notes}"
+    );
+}
+
+#[test]
 fn output_formats() {
     let sandbox = Sandbox::new();
     sandbox.index();

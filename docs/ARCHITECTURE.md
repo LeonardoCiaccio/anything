@@ -70,6 +70,32 @@ results are ordered by match quality and then by modification time.
 `textmatch.rs` answers "where in this text": it produces the snippets in the
 result list and the highlight ranges in the preview.
 
+### Misspelt words (`fuzzy.rs`)
+
+Typo tolerance is built so that it costs nothing when a search succeeds.
+Only a search without results is examined: each plain word of the query is
+looked up on its own, and a word that matches nothing is replaced by the
+nearest words that exist. "Nearest" is the Damerau–Levenshtein distance,
+computed by a small automaton (`levenshtein_automata`) that is run in two
+places: along the term dictionary of the content index, which visits only
+the terms that can still match, and over the words of all file names in the
+table, in parallel. Candidates at the smallest distance are ranked by how
+often they occur, and rare ones next to a common one are dropped, because
+they are mostly misspellings themselves. The query is rewritten with the
+replacements as alternatives and run again; the result says what was
+replaced, and highlighting follows the corrected words automatically.
+
+If that finds nothing, a second attempt also replaces words that do exist
+but are rare next to a far more common near word — a misspelling that
+somebody else made in a document.
+
+The same test gives "did you mean": after a search with few results, the
+interface asks `Engine::suggest` on the search thread, once the results are
+already on screen. A suggestion is only made if the other spelling, searched
+for with the rest of the query unchanged, finds more. `query::plain_terms`
+reports where the plain terms are in the query string, so the suggestion is
+the user's own text with just those words replaced.
+
 ## Keeping the index current (`engine.rs`, `walk.rs`, `watch.rs`)
 
 One coordinator thread owns all index changes and is driven by channels.

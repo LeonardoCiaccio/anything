@@ -44,7 +44,7 @@ use crate::content::{ContentError, ContentIndex, ContentPlan};
 use crate::extract::{ExtractError, ExtractOptions};
 use crate::filetypes::ContentKind;
 use crate::query::Now;
-use crate::search::{self, Preview, SearchError, SearchRequest, SearchResults};
+use crate::search::{self, Preview, SearchError, SearchRequest, SearchResults, Suggestion};
 use crate::table::{split_path, ContentState, EntryInfo, FileTable, Meta};
 use crate::textmatch::Snippet;
 use crate::walk::{
@@ -449,6 +449,26 @@ impl Engine {
             &table,
             Some(&self.shared.content),
             request,
+            Now::system(),
+            cancel,
+        )
+    }
+
+    /// "Did you mean …?" for a search that found little: `found` results,
+    /// as typed (see [`search::suggest`]). Not for searches that were
+    /// corrected already.
+    pub fn suggest(
+        &self,
+        request: &SearchRequest,
+        found: usize,
+        cancel: &AtomicBool,
+    ) -> Option<Suggestion> {
+        let table = self.shared.table.read();
+        search::suggest(
+            &table,
+            Some(&self.shared.content),
+            request,
+            found,
             Now::system(),
             cancel,
         )

@@ -5,8 +5,9 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anything_core::engine::{Engine, Status, WatchStatus};
+use anything_core::fuzzy::Correction;
 use anything_core::query::{SearchMode, SearchOptions};
-use anything_core::search::{SearchError, SearchRequest, SearchResults, SortKey};
+use anything_core::search::{SearchError, SearchRequest, SearchResults, SortKey, Suggestion};
 use anything_core::text::format_count;
 use eframe::egui::{self, Align, Align2, FontId, Key, Layout, Modifiers, RichText, TextEdit, Ui};
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,8 @@ pub struct UiState {
     pub match_case: bool,
     pub whole_word: bool,
     pub regex: bool,
+    /// Try similar words when a search finds nothing.
+    pub typo_tolerance: bool,
 }
 
 impl Default for UiState {
@@ -41,6 +44,7 @@ impl Default for UiState {
             match_case: false,
             whole_word: false,
             regex: false,
+            typo_tolerance: true,
         }
     }
 }
@@ -69,11 +73,20 @@ struct SearchDone {
     outcome: Result<SearchResults, String>,
 }
 
+/// "Did you mean …?" for one search. It is worked out after the results
+/// are on screen, so that it never delays them.
+struct Hint {
+    /// The search it belongs to.
+    request: SearchRequest,
+    suggestion: Option<Suggestion>,
+}
+
 /// Runs searches off the interface thread; a newer query cancels the one in
 /// flight.
 struct SearchController {
     worker: Latest<SearchJob>,
     output: Arc<Mutex<Option<SearchDone>>>,
+    hint: Arc<Mutex<Option<Hint>>>,
     cancel: Arc<AtomicBool>,
     /// Generation of the most recently submitted search.
     submitted: u64,
@@ -85,7 +98,9 @@ struct SearchController {
 impl SearchController {
     fn new(engine: Arc<Engine>, ctx: &egui::Context) -> SearchController {
         let output: Arc<Mutex<Option<SearchDone>>> = Arc::new(Mutex::new(None));
+        let hint: Arc<Mutex<Option<Hint>>> = Arc::new(Mutex::new(None));
         let slot = output.clone();
+        let hint_slot = hint.clone();
         let ctx = ctx.clone();
         let worker = Latest::spawn("search", move |job: SearchJob| {
             let outcome = match engine.search(&job.request, &job.cancel) {
@@ -93,17 +108,32 @@ impl SearchController {
                 Err(SearchError::Cancelled) => return,
                 Err(e) => Err(e.to_string()),
             };
+            // A search that was corrected needs no suggestion.
+            let found = match &outcome {
+                Ok(results) if results.corrections.is_empty() => Some(results.hits.len()),
+                _ => None,
+            };
             *slot.lock().unwrap() = Some(SearchDone {
                 generation: job.generation,
-                request: job.request,
+                request: job.request.clone(),
                 keep_selection: job.keep_selection,
                 outcome,
             });
             ctx.request_repaint();
+            let suggestion =
+                found.and_then(|found| engine.suggest(&job.request, found, &job.cancel));
+            if !job.cancel.load(Ordering::Relaxed) {
+                *hint_slot.lock().unwrap() = Some(Hint {
+                    request: job.request,
+                    suggestion,
+                });
+                ctx.request_repaint();
+            }
         });
         SearchController {
             worker,
             output,
+            hint,
             cancel: Arc::new(AtomicBool::new(false)),
             submitted: 0,
             shown: 0,
@@ -138,6 +168,10 @@ impl SearchController {
         Some(done)
     }
 
+    fn take_hint(&mut self) -> Option<Hint> {
+        self.hint.lock().unwrap().take()
+    }
+
     fn is_pending(&self) -> bool {
         self.pending_since.is_some()
     }
@@ -158,6 +192,8 @@ pub struct AnythingApp {
     focus_search: bool,
     select_all: bool,
     search: SearchController,
+    /// The suggestion for the results on screen, if it has been worked out.
+    hint: Option<Hint>,
     last_error: Option<String>,
     results: ResultsView,
     preview: PreviewPane,
@@ -206,6 +242,7 @@ impl AnythingApp {
             focus_search: true,
             select_all: false,
             search: SearchController::new(engine.clone(), ctx),
+            hint: None,
             last_error: None,
             results: ResultsView::new(engine.clone(), ctx),
             preview: PreviewPane::new(engine.clone(), ctx),
@@ -240,6 +277,7 @@ impl AnythingApp {
                 match_case: self.state.match_case,
                 whole_word: self.state.whole_word,
                 regex: self.state.regex,
+                no_fuzzy: !self.state.typo_tolerance,
             },
             sort,
             reverse,
@@ -266,6 +304,9 @@ impl AnythingApp {
         }
         while let Ok(message) = self.failures.1.try_recv() {
             self.toast(message, true);
+        }
+        if let Some(hint) = self.search.take_hint() {
+            self.hint = Some(hint);
         }
         if let Some(done) = self.search.take() {
             match done.outcome {
@@ -731,6 +772,19 @@ impl AnythingApp {
             self.empty_state(ui, &set, palette);
             return;
         }
+        corrections_notice(ui, &set.results.corrections, palette);
+        let suggestion = self
+            .hint
+            .as_ref()
+            .filter(|hint| hint.request == set.request)
+            .and_then(|hint| hint.suggestion.as_ref());
+        if let Some(suggestion) = suggestion {
+            if suggestion_notice(ui, suggestion, palette) {
+                self.query = suggestion.text.clone();
+                self.focus_search = true;
+                self.submit_search(false);
+            }
+        }
         for action in self.results.ui(ui, palette) {
             match action {
                 RowAction::Select(row) => self.results.select(Some(row), false),
@@ -857,6 +911,80 @@ impl AnythingApp {
     }
 }
 
+/// "Did you mean …?" above the results. Returns `true` when the suggested
+/// search was clicked.
+fn suggestion_notice(ui: &mut Ui, suggestion: &Suggestion, palette: &Palette) -> bool {
+    let mut clicked = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(6.0);
+        ui.label(RichText::new("Did you mean ").color(palette.dim));
+        let link = RichText::new(&suggestion.text)
+            .strong()
+            .color(ui.visuals().hyperlink_color);
+        clicked = ui
+            .link(link)
+            .on_hover_text("Search for this instead")
+            .clicked();
+        ui.label(RichText::new("?").color(palette.dim));
+        ui.label(small(
+            &format!(
+                "    {} {}",
+                format_count(suggestion.hits as u64),
+                if suggestion.hits == 1 {
+                    "result"
+                } else {
+                    "results"
+                }
+            ),
+            palette.faint,
+        ));
+    });
+    ui.add_space(2.0);
+    ui.separator();
+    clicked
+}
+
+/// Says which misspelt words were replaced, above the results they found.
+fn corrections_notice(ui: &mut Ui, corrections: &[Correction], palette: &Palette) {
+    if corrections.is_empty() {
+        return;
+    }
+    let plain = |text: &str| RichText::new(text).color(palette.dim);
+    let word = |text: &str| RichText::new(text).strong();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(6.0);
+        for (i, correction) in corrections.iter().enumerate() {
+            ui.label(plain(if i == 0 {
+                "Nothing found for "
+            } else {
+                " and for "
+            }));
+            ui.label(word(&correction.typed));
+            ui.label(plain(" \u{2014} showing "));
+            for (j, used) in correction.used.iter().enumerate() {
+                if j > 0 {
+                    ui.label(plain(if j + 1 == correction.used.len() {
+                        " and "
+                    } else {
+                        ", "
+                    }));
+                }
+                ui.label(word(used));
+            }
+        }
+        ui.label(plain(".  "));
+        ui.label(small("Why?", palette.faint)).on_hover_text(
+            "The search found nothing as typed, so similar words that do occur were \
+             tried instead. Put a word in quotes to search for exactly that word, or \
+             switch this off in the settings.",
+        );
+    });
+    ui.add_space(2.0);
+    ui.separator();
+}
+
 fn small(text: &str, color: egui::Color32) -> RichText {
     RichText::new(text).size(12.5).color(color)
 }
@@ -933,11 +1061,15 @@ impl eframe::App for AnythingApp {
         }
 
         let status = self.status.clone();
+        let typo_tolerance = self.state.typo_tolerance;
         if self
             .settings
-            .ui(&ctx, &self.engine, &status, &mut self.state.theme, &palette)
+            .ui(&ctx, &self.engine, &status, &mut self.state, &palette)
         {
             self.toast("Settings saved", false);
+        }
+        if self.state.typo_tolerance != typo_tolerance {
+            self.submit_search(true);
         }
         self.problems_window(&ctx, &palette);
         self.toast_ui(&ctx, &palette);

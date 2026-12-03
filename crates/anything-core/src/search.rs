@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use rayon::prelude::*;
 
 use crate::content::{ContentError, ContentIndex, ContentPlan};
+use crate::fuzzy::{self, Correction};
 use crate::matcher::{EntryExpr, Side};
 use crate::query::{parse, AtomKind, Now, Query, Scope, SearchMode, SearchOptions};
 use crate::table::FileTable;
@@ -84,8 +85,25 @@ pub struct SearchResults {
     pub plan: Arc<ContentPlan>,
     /// Terms matched against file names, for highlighting.
     pub name_terms: Vec<String>,
+    /// Misspelt words that were replaced because the query as typed found
+    /// nothing. The other fields describe the corrected search.
+    pub corrections: Vec<Correction>,
     pub elapsed: Duration,
 }
+
+/// "Did you mean …?": another spelling of the query that finds more.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Suggestion {
+    /// The query with the doubtful words replaced, ready to be searched for.
+    pub text: String,
+    /// The words that were replaced, each with the word used instead.
+    pub corrections: Vec<Correction>,
+    /// How many results that query finds.
+    pub hits: usize,
+}
+
+/// Searches with more results than this are not checked for misspelt words.
+const SUGGEST_BELOW: usize = 200;
 
 #[derive(Debug)]
 pub enum SearchError {
@@ -123,6 +141,11 @@ struct Merged {
 }
 
 /// Run a search. `content` is `None` when no content index is available.
+///
+/// A search that finds nothing is tried again with its misspelt words
+/// replaced by near words that exist (see [`crate::fuzzy`]): first the words
+/// that match nothing at all, then also those that are rare next to a near
+/// word.
 pub fn search(
     table: &FileTable,
     content: Option<&ContentIndex>,
@@ -133,6 +156,83 @@ pub fn search(
     let started = Instant::now();
     let options = &request.options;
     let query = parse(&request.text, options, now);
+    let mut results = run_query(table, content, request, &query, now, cancel)?;
+    if results.hits.is_empty() {
+        for rare_too in [false, true] {
+            let Some((corrected, corrections)) =
+                fuzzy::correct(&query, options, table, content, rare_too, cancel)
+            else {
+                continue;
+            };
+            let mut again = run_query(table, content, request, &corrected, now, cancel)?;
+            if !again.hits.is_empty() {
+                again.corrections = corrections;
+                results = again;
+                break;
+            }
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(SearchError::Cancelled);
+        }
+    }
+    results.elapsed = started.elapsed();
+    Ok(results)
+}
+
+/// Another spelling of a search that found little: a word of it is rare
+/// while a near word is common, and searching for that word finds more.
+///
+/// `found` is the number of results of the search as typed. A search that
+/// found nothing needs no suggestion: it was corrected on the spot.
+///
+/// This is separate from [`search`] so that results can be shown before the
+/// vocabulary is consulted.
+pub fn suggest(
+    table: &FileTable,
+    content: Option<&ContentIndex>,
+    request: &SearchRequest,
+    found: usize,
+    now: Now,
+    cancel: &AtomicBool,
+) -> Option<Suggestion> {
+    if found == 0 || found > SUGGEST_BELOW {
+        return None;
+    }
+    let options = &request.options;
+    let query = parse(&request.text, options, now);
+    let corrections = fuzzy::doubtful(&query, options, table, content, cancel);
+    if corrections.is_empty() {
+        return None;
+    }
+    let text = fuzzy::rewrite(&request.text, options, now, &corrections);
+    if text == request.text {
+        return None;
+    }
+    let again = run_query(
+        table,
+        content,
+        request,
+        &parse(&text, options, now),
+        now,
+        cancel,
+    )
+    .ok()?;
+    (again.hits.len() > found).then_some(Suggestion {
+        text,
+        corrections,
+        hits: again.hits.len(),
+    })
+}
+
+fn run_query(
+    table: &FileTable,
+    content: Option<&ContentIndex>,
+    request: &SearchRequest,
+    query: &Query,
+    now: Now,
+    cancel: &AtomicBool,
+) -> Result<SearchResults, SearchError> {
+    let options = &request.options;
     let now_ns = now.unix_secs.saturating_mul(1_000_000_000);
     let cancelled = || cancel.load(Ordering::Relaxed);
 
@@ -146,7 +246,7 @@ pub fn search(
     };
 
     // Name side.
-    let name_expr = EntryExpr::compile(&query, options, table, Side::Names, now_ns);
+    let name_expr = EntryExpr::compile(query, options, table, Side::Names, now_ns);
     warn(&name_expr.warnings);
     let mut name_hits = name_expr.run(table, cancel);
     if cancelled() {
@@ -154,12 +254,12 @@ pub fn search(
     }
 
     // Content side.
-    let plan = ContentPlan::compile(&query, options);
+    let plan = ContentPlan::compile(query, options);
     warn(&plan.warnings);
     let mut content_hits = Vec::new();
     if let Some(content) = content {
         if plan.has_positive() {
-            let filter = EntryExpr::compile(&query, options, table, Side::ContentFilter, now_ns);
+            let filter = EntryExpr::compile(query, options, table, Side::ContentFilter, now_ns);
             if !filter.is_impossible() {
                 let trivial = filter.is_trivial();
                 content_hits = content.search(
@@ -252,8 +352,9 @@ pub fn search(
         content_hits: content_count,
         warnings,
         plan: Arc::new(plan),
-        name_terms: name_terms(&query, options),
-        elapsed: started.elapsed(),
+        name_terms: name_terms(query, options),
+        corrections: Vec::new(),
+        elapsed: Duration::ZERO,
     })
 }
 
@@ -503,13 +604,17 @@ mod tests {
     ];
 
     fn fixture() -> Fixture {
+        fixture_of(FILES)
+    }
+
+    fn fixture_of(files: &[(&str, u64, i64, Option<&str>)]) -> Fixture {
         let tmp = tempfile::tempdir().unwrap();
         let content = ContentIndex::open(&tmp.path().join("content")).unwrap();
         content.begin_write(1, 32 << 20).unwrap();
         let mut table = FileTable::new();
         let root = table.ensure_root(&sep("/r"));
         let mut dropped = Vec::new();
-        for (path, size, age, text) in FILES {
+        for (path, size, age, text) in files {
             let parts: Vec<&str> = path.split('/').collect();
             let mut dir = root;
             for (i, part) in parts.iter().enumerate() {
@@ -802,6 +907,340 @@ mod tests {
         let png = table.find_path(&sep("/r/Photos/report.png")).unwrap();
         let png = table.id(png);
         assert_eq!(snippet(&f.content, &results.plan, png, 200).unwrap(), None);
+    }
+
+    impl Fixture {
+        /// Sorted names found, and the corrections that were applied.
+        fn corrected(
+            &self,
+            text: &str,
+            options: SearchOptions,
+        ) -> (Vec<String>, Vec<(String, Vec<String>)>) {
+            let results = self.run(&SearchRequest {
+                text: text.into(),
+                options,
+                ..Default::default()
+            });
+            let mut names = self.names_of(&results);
+            names.sort();
+            let corrections = results
+                .corrections
+                .iter()
+                .map(|c| (c.typed.clone(), c.used.clone()))
+                .collect();
+            (names, corrections)
+        }
+    }
+
+    fn fixed(typed: &str, used: &[&str]) -> Vec<(String, Vec<String>)> {
+        vec![(
+            typed.to_string(),
+            used.iter().map(|u| u.to_string()).collect(),
+        )]
+    }
+
+    #[test]
+    fn misspelt_words_are_corrected_when_nothing_is_found() {
+        let f = fixture();
+        let all = SearchOptions::default();
+
+        // A word that only occurs in document text.
+        let (names, corrections) = f.corrected("quartely", all);
+        assert_eq!(
+            names,
+            ["Report Final.docx", "meeting.txt", "report-draft.docx"]
+        );
+        assert_eq!(corrections, fixed("quartely", &["quarterly"]));
+
+        // A word in a file name and in text: both sides are searched.
+        let (names, corrections) = f.corrected("budgte", all);
+        assert_eq!(names, ["Budget.xlsx", "meeting.txt"]);
+        assert_eq!(corrections, fixed("budgte", &["budget"]));
+
+        // Highlighting follows the corrected words.
+        let results = f.run(&SearchRequest {
+            text: "budgte".into(),
+            ..Default::default()
+        });
+        assert_eq!(results.name_terms, ["budget"]);
+        assert_eq!(results.name_hits, 1);
+        assert_eq!(results.content_hits, 2);
+
+        // Each side on its own.
+        let names_only = SearchOptions {
+            mode: SearchMode::Names,
+            ..all
+        };
+        let (names, corrections) = f.corrected("budgte", names_only);
+        assert_eq!(names, ["Budget.xlsx"]);
+        assert_eq!(corrections, fixed("budgte", &["budget"]));
+        let (names, _) = f.corrected("IMG_0010", names_only);
+        assert!(names.is_empty(), "numbers are not guessed: {names:?}");
+        let contents_only = SearchOptions {
+            mode: SearchMode::Contents,
+            ..all
+        };
+        let (names, _) = f.corrected("wrold", contents_only);
+        assert_eq!(names, ["main.rs"]);
+    }
+
+    #[test]
+    fn only_words_that_match_nothing_are_corrected() {
+        let f = fixture();
+        let all = SearchOptions::default();
+
+        // Both words exist, but never together: that is not a typo.
+        let (names, corrections) = f.corrected("budget hello", all);
+        assert!(names.is_empty() && corrections.is_empty());
+
+        // The misspelt word is replaced, the other one kept.
+        let (names, corrections) = f.corrected("quartely revenue", all);
+        assert_eq!(names, ["Report Final.docx"]);
+        assert_eq!(corrections, fixed("quartely", &["quarterly"]));
+
+        // A correction that still finds nothing is not reported.
+        let (names, corrections) = f.corrected("budget wrold", all);
+        assert!(names.is_empty() && corrections.is_empty());
+
+        // Filters keep applying.
+        let (names, _) = f.corrected("ext:docx quartely", all);
+        assert_eq!(names, ["Report Final.docx", "report-draft.docx"]);
+        let (names, corrections) = f.corrected("ext:pdf quartely", all);
+        assert!(names.is_empty() && corrections.is_empty());
+
+        // Alternatives are corrected one by one.
+        let (names, corrections) = f.corrected("wrold | zzzzqq", all);
+        assert_eq!(names, ["main.rs"]);
+        assert_eq!(corrections, fixed("wrold", &["world"]));
+    }
+
+    #[test]
+    fn words_still_being_typed_are_corrected_by_their_beginning() {
+        let f = fixture();
+        let all = SearchOptions::default();
+        // No word is one edit from "quartel", but "quarter…" begins one.
+        let (names, corrections) = f.corrected("quartel", all);
+        assert_eq!(
+            names,
+            ["Report Final.docx", "meeting.txt", "report-draft.docx"]
+        );
+        assert_eq!(corrections, fixed("quartel", &["quarterly"]));
+        // Whole-word searches only accept whole words.
+        let whole = SearchOptions {
+            whole_word: true,
+            ..all
+        };
+        let (names, corrections) = f.corrected("quartel", whole);
+        assert!(names.is_empty() && corrections.is_empty());
+        let (names, _) = f.corrected("quartely", whole);
+        assert_eq!(names.len(), 3);
+    }
+
+    #[test]
+    fn corrections_respect_exact_searches() {
+        let f = fixture();
+        let all = SearchOptions::default();
+        let untouched = |text: &str, options: SearchOptions| {
+            let (names, corrections) = f.corrected(text, options);
+            assert!(
+                names.is_empty() && corrections.is_empty(),
+                "{text}: {names:?} {corrections:?}"
+            );
+        };
+        // Switched off.
+        untouched(
+            "quartely",
+            SearchOptions {
+                no_fuzzy: true,
+                ..all
+            },
+        );
+        // Quoted, case-sensitive and regular expression searches mean what
+        // they say.
+        untouched("\"quartely\"", all);
+        untouched(
+            "quartely",
+            SearchOptions {
+                match_case: true,
+                ..all
+            },
+        );
+        untouched("quartely", SearchOptions { regex: true, ..all });
+        untouched("regex:quartely", all);
+        // Too short to guess.
+        untouched("teh", all);
+        untouched("fnn", all);
+        // Excluded words are left alone.
+        let (names, corrections) = f.corrected("budget -reviw", all);
+        assert_eq!(names, ["Budget.xlsx", "meeting.txt"]);
+        assert!(corrections.is_empty());
+    }
+
+    #[test]
+    fn misspelt_words_inside_longer_terms_are_corrected() {
+        let f = fixture();
+        let all = SearchOptions::default();
+        // A file name typed with its punctuation: one term of several words.
+        let (names, corrections) = f.corrected("report-drfat", all);
+        assert_eq!(names, ["report-draft.docx"]);
+        assert_eq!(corrections, fixed("drfat", &["draft"]));
+        let (names, corrections) = f.corrected("budgte.xlsx", all);
+        assert_eq!(names, ["Budget.xlsx"]);
+        assert_eq!(corrections, fixed("budgte", &["budget"]));
+        // Both words wrong.
+        let (names, corrections) = f.corrected("reprot-drfat", all);
+        assert_eq!(names, ["report-draft.docx"]);
+        assert_eq!(
+            corrections,
+            [
+                ("reprot".to_string(), vec!["report".to_string()]),
+                ("drfat".to_string(), vec!["draft".to_string()]),
+            ]
+        );
+        // Words before the last one of a term are whole words, so a word
+        // that merely begins another one is corrected there...
+        let (names, corrections) = f.corrected("quarterl-report", all);
+        assert_eq!(names, ["Report Final.docx", "report-draft.docx"]);
+        assert_eq!(corrections, fixed("quarterl", &["quarterly"]));
+        // ...while the last word of a term matches by its beginning anyway.
+        let (names, corrections) = f.corrected("quarterl", all);
+        assert_eq!(names.len(), 3);
+        assert!(corrections.is_empty());
+        // Numbers and path fragments stay as typed.
+        let (names, corrections) = f.corrected("return-2032", all);
+        assert!(names.is_empty() && corrections.is_empty());
+        let (names, corrections) = f.corrected("Wrok/Budget", all);
+        assert!(names.is_empty() && corrections.is_empty());
+    }
+
+    /// Thirty letters about receiving a parcel, one of them misspelt, and
+    /// twenty-five invoices, one of them misnamed.
+    fn misspelt_fixture() -> Fixture {
+        let mut files: Vec<(String, Option<String>)> = Vec::new();
+        for i in 0..30 {
+            files.push((
+                format!("letters/letter-{i:02}.txt"),
+                Some(format!("We will receive parcel number {i} on Monday.")),
+            ));
+        }
+        files.push((
+            "letters/typo.txt".into(),
+            Some("Did you recieve my letter?".into()),
+        ));
+        for i in 0..25 {
+            files.push((format!("invoices/invoice-{i:02}.pdf"), None));
+        }
+        files.push(("invoices/invioce-scan.pdf".into(), None));
+        let borrowed: Vec<(&str, u64, i64, Option<&str>)> = files
+            .iter()
+            .map(|(path, text)| (path.as_str(), 100, 1, text.as_deref()))
+            .collect();
+        fixture_of(&borrowed)
+    }
+
+    impl Fixture {
+        fn suggestion(&self, text: &str, options: SearchOptions) -> Option<Suggestion> {
+            let request = SearchRequest {
+                text: text.into(),
+                options,
+                ..Default::default()
+            };
+            let cancel = AtomicBool::new(false);
+            let results = self.run(&request);
+            if !results.corrections.is_empty() {
+                return None;
+            }
+            suggest(
+                &self.table,
+                Some(&self.content),
+                &request,
+                results.hits.len(),
+                NOW,
+                &cancel,
+            )
+        }
+    }
+
+    #[test]
+    fn a_rare_spelling_gets_a_suggestion() {
+        let f = misspelt_fixture();
+        let all = SearchOptions::default();
+
+        // The misspelling exists, so the search is not corrected...
+        let (names, corrections) = f.corrected("recieve", all);
+        assert_eq!(names, ["typo.txt"]);
+        assert!(corrections.is_empty());
+        // ...but the common spelling is offered.
+        let suggestion = f.suggestion("recieve", all).unwrap();
+        assert_eq!(suggestion.text, "receive");
+        assert_eq!(suggestion.hits, 30);
+        assert_eq!(
+            suggestion.corrections,
+            [Correction {
+                typed: "recieve".into(),
+                used: vec!["receive".into()],
+            }]
+        );
+
+        // The same for a word in file names; the rest of the query stays.
+        let suggestion = f.suggestion("ext:pdf  Invioce", all).unwrap();
+        assert_eq!(suggestion.text, "ext:pdf  invoice");
+        assert_eq!(suggestion.hits, 25);
+        let suggestion = f.suggestion("invioce|zzzz", all).unwrap();
+        assert_eq!(suggestion.text, "invoice|zzzz");
+        // "invoice-scan" finds nothing, so that is no improvement.
+        assert_eq!(f.suggestion("invioce-scan", all), None);
+    }
+
+    #[test]
+    fn suggestions_are_only_made_when_they_help() {
+        let f = misspelt_fixture();
+        let all = SearchOptions::default();
+        // The common spelling is not doubted, however near the rare one is.
+        assert_eq!(f.suggestion("receive", all), None);
+        assert_eq!(f.suggestion("invoice", all), None);
+        // Words that only begin a common word are not misspelt.
+        assert_eq!(f.suggestion("recei", all), None);
+        assert_eq!(f.suggestion("lett", all), None);
+        // The other spelling must find more than the search did.
+        assert_eq!(f.suggestion("typo recieve", all), None);
+        // Exact searches mean what they say.
+        assert_eq!(f.suggestion("\"recieve\"", all), None);
+        for options in [
+            SearchOptions {
+                no_fuzzy: true,
+                ..all
+            },
+            SearchOptions {
+                match_case: true,
+                ..all
+            },
+            SearchOptions { regex: true, ..all },
+        ] {
+            assert_eq!(f.suggestion("recieve", options), None);
+        }
+        // Nothing found: corrected on the spot instead, although the
+        // misspelling exists.
+        let (names, corrections) = f.corrected("recieve parcel", all);
+        assert_eq!(names.len(), 30);
+        assert_eq!(corrections, fixed("recieve", &["receive"]));
+        assert_eq!(f.suggestion("recieve parcel", all), None);
+        // Each side on its own.
+        let names_only = SearchOptions {
+            mode: SearchMode::Names,
+            ..all
+        };
+        // (25 files and the folder they are in.)
+        assert_eq!(f.suggestion("invioce", names_only).unwrap().hits, 26);
+        let contents_only = SearchOptions {
+            mode: SearchMode::Contents,
+            ..all
+        };
+        assert_eq!(f.suggestion("recieve", contents_only).unwrap().hits, 30);
+        assert_eq!(
+            f.suggestion("content:recieve", all).unwrap().text,
+            "content:receive"
+        );
     }
 
     #[test]

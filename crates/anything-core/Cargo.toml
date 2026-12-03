@@ -22,6 +22,8 @@ path = "tests/extract_fixtures.rs"
 [dependencies]
 tantivy = { version = "0.27", default-features = false, features = ["mmap", "lz4-compression"] }
 tantivy-fst = "0.5"
+# The version tantivy itself uses.
+levenshtein_automata = "0.2.1"
 pdf_oxide = { version = "0.3.78", default-features = false, features = ["legacy-crypto"] }
 office_oxide = { version = "0.1.17", default-features = false }
 zip = { version = "9.1", default-features = false, features = ["deflate"] }

@@ -43,6 +43,9 @@ pub struct SearchOptions {
     pub whole_word: bool,
     /// Treat the whole query as one regular expression.
     pub regex: bool,
+    /// Do not replace misspelt words when nothing is found (see
+    /// [`crate::fuzzy`]).
+    pub no_fuzzy: bool,
 }
 
 /// Where a text term is allowed to match.
@@ -213,6 +216,8 @@ struct RawWord {
     open_quote: bool,
     /// The word contained at least one quote character.
     had_quotes: bool,
+    /// Byte offset in the input just past the word.
+    end: usize,
 }
 
 impl RawWord {
@@ -237,6 +242,7 @@ impl RawWord {
             quoted_mask: self.quoted_mask[n.min(self.quoted_mask.len())..].to_vec(),
             open_quote: self.open_quote,
             had_quotes: self.had_quotes,
+            end: self.end,
         }
     }
 
@@ -263,9 +269,10 @@ fn split_words(input: &str) -> Vec<Word> {
     let mut words = Vec::new();
     let mut cur = RawWord::default();
     let mut in_quote = false;
-    let flush = |cur: &mut RawWord, words: &mut Vec<Word>| {
+    let flush = |cur: &mut RawWord, words: &mut Vec<Word>, end: usize| {
         if !cur.is_empty() {
-            let w = std::mem::take(cur);
+            let mut w = std::mem::take(cur);
+            w.end = end;
             if w.text == "OR" && !w.had_quotes {
                 words.push(Word::Or);
             } else {
@@ -273,7 +280,7 @@ fn split_words(input: &str) -> Vec<Word> {
             }
         }
     };
-    for c in input.chars() {
+    for (at, c) in input.char_indices() {
         if in_quote {
             if c == '"' {
                 in_quote = false;
@@ -288,16 +295,57 @@ fn split_words(input: &str) -> Vec<Word> {
                 cur.had_quotes = true;
             }
             '|' => {
-                flush(&mut cur, &mut words);
+                flush(&mut cur, &mut words, at);
                 words.push(Word::Or);
             }
-            c if c.is_whitespace() => flush(&mut cur, &mut words),
+            c if c.is_whitespace() => flush(&mut cur, &mut words, at),
             c => cur.push(c, false),
         }
     }
     cur.open_quote = in_quote;
-    flush(&mut cur, &mut words);
+    flush(&mut cur, &mut words, input.len());
     words
+}
+
+/// A plain search term in a query string: text that is not quoted, not
+/// excluded, and neither a wildcard nor the value of a filter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlainTerm {
+    /// Where the term's text is in the query string.
+    pub range: std::ops::Range<usize>,
+    pub scope: Scope,
+}
+
+/// The plain terms of a query string, in the order they were typed. These
+/// are the parts of a query that may be rewritten when a word is corrected.
+pub fn plain_terms(input: &str, options: &SearchOptions, now: Now) -> Vec<PlainTerm> {
+    let mut terms = Vec::new();
+    if options.regex {
+        return terms;
+    }
+    let offset = input.len() - input.trim_start().len();
+    let mut warnings = Vec::new();
+    for word in split_words(input.trim()) {
+        let Word::Text(raw) = word else { continue };
+        if raw.had_quotes {
+            continue;
+        }
+        let (atom, extra) = parse_atom(&raw, now, &mut warnings);
+        for atom in [atom, extra].into_iter().flatten() {
+            let AtomKind::Text { text, scope, .. } = &atom.kind else {
+                continue;
+            };
+            // Without quotes the term's text is the end of the word as typed.
+            let end = offset + raw.end;
+            if !atom.negated && input[..end].ends_with(text.as_str()) {
+                terms.push(PlainTerm {
+                    range: end - text.len()..end,
+                    scope: *scope,
+                });
+            }
+        }
+    }
+    terms
 }
 
 /// Parse one word into an atom, plus an optional extra atom that must be
@@ -1125,6 +1173,52 @@ mod tests {
         let local_midnight_utc = (days_from_civil(2024, 5, 16) * DAY - 2 * 3600) * NS;
         assert_eq!(r.min, Some(local_midnight_utc));
         assert_eq!(r.max, Some(local_midnight_utc + DAY * NS - 1));
+    }
+
+    #[test]
+    fn plain_terms_are_located_in_the_query_text() {
+        let found = |input: &str| -> Vec<(String, Scope)> {
+            plain_terms(input, &SearchOptions::default(), NOW)
+                .into_iter()
+                .map(|term| (input[term.range].to_string(), term.scope))
+                .collect()
+        };
+        let any = |t: &str| (t.to_string(), Scope::Any);
+        assert_eq!(
+            found("  budget  report-2024 "),
+            [any("budget"), any("report-2024")]
+        );
+        // Quoted, excluded, wildcard and filter words are not plain terms.
+        assert_eq!(
+            found(r#""annual report" tax -draft !old *.pdf ext:pdf size:>1mb x"#),
+            [any("tax"), any("x")]
+        );
+        assert_eq!(found(r#"ann"ual" re"port"#), []);
+        // Alternatives, with either spelling of "or".
+        assert_eq!(
+            found("invoice|receipt OR bill"),
+            [any("invoice"), any("receipt"), any("bill")]
+        );
+        // Terms restricted to one place keep their restriction.
+        assert_eq!(
+            found("name:budget content:plan folder:src file:"),
+            [
+                ("budget".to_string(), Scope::Name),
+                ("plan".to_string(), Scope::Content),
+                ("src".to_string(), Scope::Name),
+            ]
+        );
+        // Not a filter: the whole word is text.
+        assert_eq!(
+            found("C:\\dir caf\u{e9}:x"),
+            [any("C:\\dir"), any("caf\u{e9}:x")]
+        );
+        // A regular expression has no terms.
+        let regex = SearchOptions {
+            regex: true,
+            ..Default::default()
+        };
+        assert!(plain_terms("budget report", &regex, NOW).is_empty());
     }
 
     #[test]

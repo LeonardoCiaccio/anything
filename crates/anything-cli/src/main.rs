@@ -123,6 +123,11 @@ struct SearchArgs {
     #[arg(short = 'e', long)]
     regex: bool,
 
+    /// Search for the words exactly as typed: do not try similar words when
+    /// nothing is found
+    #[arg(short = 'x', long)]
+    exact: bool,
+
     /// Maximum number of results (0 = no limit)
     #[arg(short = 'l', long, default_value_t = 50, value_name = "N")]
     limit: usize,
@@ -183,6 +188,10 @@ FILTERS
 Words match by prefix while you type: `repo` finds `report`. Use quotes or
 --word for exact words. Matching ignores case and accents unless
 --case-sensitive is given.
+
+A search that finds nothing is tried again with misspelt words replaced by
+similar words that occur in your files: `recieve` finds `receive`, and a note
+says so. Words in quotes are never replaced, and --exact switches this off.
 ";
 
 fn main() -> ExitCode {
@@ -558,6 +567,7 @@ fn cmd_search(paths: DataPaths, args: SearchArgs) -> CmdResult {
         match_case: args.case_sensitive,
         whole_word: args.word,
         regex: args.regex,
+        no_fuzzy: args.exact,
     };
     let text = if args.regex {
         args.query.join(" ")
@@ -583,6 +593,18 @@ fn cmd_search(paths: DataPaths, args: SearchArgs) -> CmdResult {
         .map_err(|e| format!("search failed: {e}"))?;
     for warning in &results.warnings {
         eprintln!("warning: {warning}");
+    }
+    for correction in &results.corrections {
+        eprintln!(
+            "note: nothing found for \"{}\"; showing results for {}",
+            correction.typed,
+            correction
+                .used
+                .iter()
+                .map(|word| format!("\"{word}\""))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
     }
 
     let color = match args.color {
@@ -687,6 +709,17 @@ fn cmd_search(paths: DataPaths, args: SearchArgs) -> CmdResult {
     };
     // A closed pipe (`| head`) is not an error.
     let _ = print(&mut out);
+    drop(out);
+    if results.corrections.is_empty() {
+        if let Some(suggestion) = engine.suggest(&request, results.hits.len(), &cancel) {
+            eprintln!(
+                "note: did you mean: {}  ({} result{})",
+                suggestion.text,
+                format_count(suggestion.hits as u64),
+                if suggestion.hits == 1 { "" } else { "s" },
+            );
+        }
+    }
     Ok(if results.hits.is_empty() {
         ExitCode::from(1)
     } else {

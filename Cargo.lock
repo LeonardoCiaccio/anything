@@ -318,6 +318,7 @@ dependencies = [
  "directories",
  "encoding_rs",
  "hashbrown 0.15.5",
+ "levenshtein_automata",
  "libc",
  "log",
  "memchr",

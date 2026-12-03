@@ -8,6 +8,7 @@ use anything_core::engine::{Engine, Status};
 use anything_core::text::{format_count, format_size};
 use eframe::egui::{self, RichText, Ui};
 
+use crate::app::UiState;
 use crate::platform;
 use crate::theme::{Palette, ThemeChoice};
 
@@ -115,7 +116,7 @@ impl SettingsDialog {
         ctx: &egui::Context,
         engine: &Arc<Engine>,
         status: &Status,
-        theme: &mut ThemeChoice,
+        state: &mut UiState,
         palette: &Palette,
     ) -> bool {
         if !self.open {
@@ -157,9 +158,21 @@ impl SettingsDialog {
                         self.options_section(ui, palette);
                     });
                     ui.add_space(10.0);
+                    section_title(ui, "Search");
+                    ui.checkbox(
+                        &mut state.typo_tolerance,
+                        "Try similar words when nothing is found",
+                    )
+                    .on_hover_text(
+                        "A search for \u{201C}recieve\u{201D} that finds nothing shows the \
+                         results for \u{201C}receive\u{201D} instead, and says so. Words in \
+                         quotes are always searched exactly as typed.",
+                    );
+                    ui.add_space(10.0);
                     section_title(ui, "Appearance");
                     ui.horizontal(|ui| {
                         ui.label("Theme");
+                        let theme = &mut state.theme;
                         egui::ComboBox::from_id_salt("theme")
                             .selected_text(theme.label())
                             .show_ui(ui, |ui| {

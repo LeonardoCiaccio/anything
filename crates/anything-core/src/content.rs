@@ -714,6 +714,48 @@ impl ContentIndex {
         }
     }
 
+    /// Calls `visit` with every word of the document text that `automaton`
+    /// accepts, and the number of documents it occurs in. A word is reported
+    /// once per index segment that has it.
+    pub fn visit_body_terms<A>(
+        &self,
+        automaton: &A,
+        mut visit: impl FnMut(&[u8], u32),
+    ) -> Result<()>
+    where
+        A: Automaton,
+        A::State: Clone,
+    {
+        let searcher = self.reader.searcher();
+        for segment in searcher.segment_readers() {
+            let inverted = segment.inverted_index(self.fields.body)?;
+            let mut stream = inverted.terms().search(automaton).into_stream()?;
+            while stream.advance() {
+                visit(stream.key(), stream.value().doc_freq);
+            }
+        }
+        Ok(())
+    }
+
+    /// How often `word` (or, with `prefix`, any word starting with it)
+    /// occurs: the number of documents, summed over the matching words.
+    pub fn body_word_frequency(&self, word: &str, prefix: bool) -> u64 {
+        let automaton = PrefixAutomaton {
+            prefix: word.as_bytes().to_vec(),
+        };
+        let mut frequency = 0u64;
+        let visited = self.visit_body_terms(&automaton, |term, doc_freq| {
+            if prefix || term.len() == word.len() {
+                frequency += u64::from(doc_freq);
+            }
+        });
+        if visited.is_ok() {
+            frequency
+        } else {
+            0
+        }
+    }
+
     /// The index query selecting a superset of the plan's matches (exactly
     /// the matches when `plan.verify` is false).
     fn candidates_query(&self, plan: &ContentPlan) -> Box<dyn TantivyQuery> {
