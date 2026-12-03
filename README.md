@@ -331,7 +331,16 @@ packaging/windows/package.sh target/release
 
 Pushing a tag such as `v0.1.0` runs `.github/workflows/release.yml`, which
 builds all of these on GitHub's Linux and Windows machines and publishes them
-as a release. Every push to `main` runs the tests on both systems.
+as a release:
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0    # the tag must match the version in Cargo.toml
+```
+
+Started by hand instead (Actions → Release → Run workflow), it builds the same
+files and keeps them as the `downloads` artifact of that run, without
+publishing anything. Every push to `main` that changes code runs the tests on
+both systems.
 
 ## Licence
 
