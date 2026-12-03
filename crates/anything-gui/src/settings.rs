@@ -9,6 +9,8 @@ use anything_core::text::{format_count, format_size};
 use eframe::egui::{self, RichText, Ui};
 
 use crate::app::UiState;
+use crate::desktop::hotkey::Hotkey;
+use crate::desktop::{Desktop, HotkeyState, Prefs};
 use crate::platform;
 use crate::theme::{Palette, ThemeChoice};
 
@@ -57,27 +59,68 @@ impl FolderPicker {
     }
 }
 
+/// The pages of the settings dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Folders,
+    Indexing,
+    General,
+}
+
+impl Page {
+    const ALL: [Page; 3] = [Page::Folders, Page::Indexing, Page::General];
+
+    fn label(self) -> &'static str {
+        match self {
+            Page::Folders => "Folders",
+            Page::Indexing => "Indexing",
+            Page::General => "General",
+        }
+    }
+}
+
+/// The settings that take effect while the dialog is open, as they were
+/// when it opened: Cancel puts them back.
+struct Before {
+    theme: ThemeChoice,
+    typo_tolerance: bool,
+    prefs: Prefs,
+    starts_at_login: bool,
+}
+
 pub struct SettingsDialog {
     open: bool,
+    page: Page,
     draft: Config,
     excludes: String,
     new_root: String,
     error: Option<String>,
     picker: FolderPicker,
-    /// Start at the top again each time the dialog opens.
+    /// Start at the top again each time a page opens.
     scroll_to_top: bool,
+    before: Option<Before>,
+    starts_at_login: bool,
+    /// The next key press becomes the shortcut.
+    recording: bool,
+    /// Why the last key press could not be the shortcut.
+    recording_hint: Option<&'static str>,
 }
 
 impl SettingsDialog {
     pub fn new() -> SettingsDialog {
         SettingsDialog {
             open: false,
+            page: Page::Folders,
             draft: Config::default(),
             excludes: String::new(),
             new_root: String::new(),
             error: None,
             picker: FolderPicker::default(),
             scroll_to_top: false,
+            before: None,
+            starts_at_login: false,
+            recording: false,
+            recording_hint: None,
         }
     }
 
@@ -85,13 +128,52 @@ impl SettingsDialog {
         self.open
     }
 
-    pub fn open(&mut self, engine: &Engine) {
+    /// Is the dialog waiting for the user to press their new shortcut?
+    pub fn is_recording(&self) -> bool {
+        self.open && self.recording
+    }
+
+    /// The shortcut that is in use was pressed while a new one was asked
+    /// for: it stays.
+    pub fn keep_shortcut(&mut self) {
+        self.recording = false;
+        self.recording_hint = None;
+    }
+
+    pub fn open(&mut self, engine: &Engine, desktop: &Desktop) {
         self.draft = engine.config();
         self.excludes = self.draft.exclude.join("\n");
         self.new_root.clear();
         self.error = None;
         self.open = true;
+        self.page = Page::Folders;
         self.scroll_to_top = true;
+        self.before = None;
+        self.starts_at_login = desktop
+            .program()
+            .is_some_and(|program| program.starts_at_login());
+        self.recording = false;
+        self.recording_hint = None;
+    }
+
+    /// Put back what took effect while the dialog was open.
+    fn restore(&mut self, ctx: &egui::Context, desktop: &Desktop, state: &mut UiState) {
+        let Some(before) = self.before.take() else {
+            return;
+        };
+        if state.theme != before.theme {
+            state.theme = before.theme;
+            state.theme.apply(ctx);
+        }
+        state.typo_tolerance = before.typo_tolerance;
+        desktop.set_prefs(before.prefs);
+        if self.starts_at_login != before.starts_at_login {
+            if let Some(program) = desktop.program() {
+                if let Err(e) = program.start_at_login(before.starts_at_login) {
+                    log::warn!("{e}");
+                }
+            }
+        }
     }
 
     fn add_root(&mut self, path: &str) {
@@ -115,6 +197,7 @@ impl SettingsDialog {
         &mut self,
         ctx: &egui::Context,
         engine: &Arc<Engine>,
+        desktop: &Desktop,
         status: &Status,
         state: &mut UiState,
         palette: &Palette,
@@ -122,27 +205,61 @@ impl SettingsDialog {
         if !self.open {
             return false;
         }
+        if self.before.is_none() {
+            self.before = Some(Before {
+                theme: state.theme,
+                typo_tolerance: state.typo_tolerance,
+                prefs: desktop.prefs(),
+                starts_at_login: self.starts_at_login,
+            });
+        }
         if let Some(path) = self.picker.poll() {
             self.add_root(&path);
         }
+        // Before the dialog sees the keys: the shortcut being recorded may
+        // well be Escape-like to it.
+        let was_recording = self.recording;
+        if was_recording {
+            self.record_shortcut(ctx, desktop);
+        }
         let read_only = engine.is_read_only();
-        let to_top = std::mem::take(&mut self.scroll_to_top);
         let mut saved = false;
         let mut close = false;
         let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(18));
         let response = egui::Modal::new(egui::Id::unique("settings"))
             .frame(frame)
             .show(ctx, |ui| {
-                ui.set_width(560.0_f32.min(ctx.content_rect().width() - 72.0));
+                ui.set_width(580.0_f32.min(ctx.content_rect().width() - 72.0));
                 ui.heading("Settings");
                 ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    for page in Page::ALL {
+                        if ui
+                            .selectable_label(self.page == page, page.label())
+                            .clicked()
+                            && self.page != page
+                        {
+                            self.page = page;
+                            self.scroll_to_top = true;
+                            self.keep_shortcut();
+                        }
+                    }
+                });
+                ui.separator();
+                ui.add_space(4.0);
+                // The same height for every page, so that the dialog does
+                // not jump when the page changes.
+                let height = (ctx.content_rect().height() - 250.0).clamp(160.0, 430.0);
                 let mut area = egui::ScrollArea::vertical()
-                    .max_height((ctx.content_rect().height() - 190.0).max(160.0));
-                if to_top {
+                    .id_salt(self.page.label())
+                    .min_scrolled_height(height)
+                    .max_height(height);
+                if std::mem::take(&mut self.scroll_to_top) {
                     area = area.vertical_scroll_offset(0.0);
                 }
                 area.show(ui, |ui| {
-                    if read_only {
+                    ui.set_min_height(height);
+                    if read_only && self.page != Page::General {
                         ui.label(
                             RichText::new(
                                 "Another running Anything owns the index, so indexing \
@@ -152,57 +269,27 @@ impl SettingsDialog {
                         );
                         ui.add_space(6.0);
                     }
-                    ui.add_enabled_ui(!read_only, |ui| {
-                        self.folders_section(ui, ctx, status, palette);
-                        ui.add_space(10.0);
-                        self.options_section(ui, palette);
-                    });
-                    ui.add_space(10.0);
-                    section_title(ui, "Search");
-                    ui.checkbox(
-                        &mut state.typo_tolerance,
-                        "Try similar words when nothing is found",
-                    )
-                    .on_hover_text(
-                        "A search for \u{201C}recieve\u{201D} that finds nothing shows the \
-                         results for \u{201C}receive\u{201D} instead, and says so. Words in \
-                         quotes are always searched exactly as typed.",
-                    );
-                    ui.add_space(10.0);
-                    section_title(ui, "Appearance");
-                    ui.horizontal(|ui| {
-                        ui.label("Theme");
-                        let theme = &mut state.theme;
-                        egui::ComboBox::from_id_salt("theme")
-                            .selected_text(theme.label())
-                            .show_ui(ui, |ui| {
-                                for choice in ThemeChoice::ALL {
-                                    if ui.selectable_value(theme, choice, choice.label()).changed()
-                                    {
-                                        theme.apply(ctx);
-                                    }
-                                }
+                    match self.page {
+                        Page::Folders => {
+                            ui.add_enabled_ui(!read_only, |ui| {
+                                self.folders_section(ui, ctx, status, palette);
                             });
-                    });
-                    ui.add_space(10.0);
-                    section_title(ui, "Index");
-                    ui.label(
-                        RichText::new(format!(
-                            "{} files and folders · contents of {} files · {} on disk",
-                            format_count(status.entries as u64),
-                            format_count(status.content_indexed as u64),
-                            format_size(status.index_bytes),
-                        ))
-                        .color(palette.dim),
-                    );
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(engine.paths().data_dir.display().to_string())
-                                .color(palette.faint)
-                                .size(12.0),
-                        )
-                        .truncate(),
-                    );
+                            ui.add_space(12.0);
+                            index_section(ui, engine, status, palette);
+                        }
+                        Page::Indexing => {
+                            ui.add_enabled_ui(!read_only, |ui| {
+                                self.options_section(ui, palette);
+                            });
+                        }
+                        Page::General => {
+                            search_section(ui, state);
+                            ui.add_space(12.0);
+                            appearance_section(ui, ctx, state);
+                            ui.add_space(12.0);
+                            self.background_section(ui, desktop, palette);
+                        }
+                    }
                 });
                 if let Some(error) = &self.error {
                     ui.add_space(4.0);
@@ -219,15 +306,16 @@ impl SettingsDialog {
                         engine.rescan();
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add_enabled(!read_only, egui::Button::new("Save"))
-                            .clicked()
-                        {
+                        if ui.button("Save").clicked() {
                             if !self.new_root.trim().is_empty() {
                                 let pending = self.new_root.clone();
                                 self.add_root(&pending);
                             }
-                            if self.error.is_none() {
+                            if read_only {
+                                // Only what is not about the index changed.
+                                saved = true;
+                                close = true;
+                            } else if self.error.is_none() {
                                 self.draft.exclude = self
                                     .excludes
                                     .lines()
@@ -246,19 +334,173 @@ impl SettingsDialog {
                                 }
                             }
                         }
-                        if ui
-                            .button(if read_only { "Close" } else { "Cancel" })
-                            .clicked()
-                        {
+                        if ui.button("Cancel").clicked() {
                             close = true;
                         }
                     });
                 });
             });
-        if close || (response.should_close() && !self.picker.is_open()) {
+        if saved {
+            // What took effect on the way stays.
+            self.before = None;
+        }
+        // A key that was recorded as the shortcut, or that ended the
+        // recording, is not also a key for the dialog.
+        let dismissed = response.should_close() && !self.picker.is_open() && !was_recording;
+        if close || dismissed {
+            self.restore(ctx, desktop, state);
             self.open = false;
+            self.recording = false;
         }
         saved
+    }
+
+    /// While a shortcut is being recorded: look at the keys.
+    fn record_shortcut(&mut self, ctx: &egui::Context, desktop: &Desktop) {
+        let pressed: Vec<(egui::Key, egui::Modifiers)> = ctx.input_mut(|input| {
+            let pressed = input
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                        ..
+                    } => Some((*key, *modifiers)),
+                    _ => None,
+                })
+                .collect();
+            // Nothing else is to act on these keys.
+            input
+                .events
+                .retain(|event| !matches!(event, egui::Event::Key { .. } | egui::Event::Text(_)));
+            pressed
+        });
+        for (key, modifiers) in pressed {
+            if key == egui::Key::Escape && modifiers.is_none() {
+                self.keep_shortcut();
+                return;
+            }
+            match Hotkey::from_press(key, modifiers) {
+                Some(hotkey) => {
+                    let mut prefs = desktop.prefs();
+                    prefs.hotkey = hotkey.to_string();
+                    desktop.set_prefs(prefs);
+                    self.keep_shortcut();
+                    return;
+                }
+                None => {
+                    self.recording_hint = Some(
+                        "Hold Ctrl or Alt (and Shift, if you like) and press a letter, \
+                         a digit, Space or a function key.",
+                    );
+                }
+            }
+        }
+    }
+
+    fn background_section(&mut self, ui: &mut Ui, desktop: &Desktop, palette: &Palette) {
+        section_title(ui, "In the background");
+        let mut prefs = desktop.prefs();
+        let mut keep_running = prefs.keep_running && prefs.asked_about_closing;
+        if ui
+            .checkbox(&mut keep_running, "Keep running when the window is closed")
+            .on_hover_text(
+                "Anything keeps its index up to date and its window comes back at once. \
+                 Use Quit in the menu of its icon, or Ctrl+Q, to stop it.",
+            )
+            .changed()
+        {
+            prefs.keep_running = keep_running;
+            // The question about closing has been answered here.
+            prefs.asked_about_closing = true;
+            desktop.set_prefs(prefs.clone());
+        }
+        if let Some(program) = desktop.program() {
+            let mut starts = self.starts_at_login;
+            if ui
+                .checkbox(&mut starts, "Start Anything when I sign in")
+                .on_hover_text("It starts without a window and waits in the background.")
+                .changed()
+            {
+                match program.start_at_login(starts) {
+                    Ok(()) => {
+                        self.starts_at_login = starts;
+                        self.error = None;
+                    }
+                    Err(e) => self.error = Some(e),
+                }
+            }
+        }
+        ui.add_space(6.0);
+        let hotkey = desktop.hotkey_state();
+        if hotkey == HotkeyState::Unavailable {
+            ui.label(
+                RichText::new(
+                    "This desktop does not let programs listen for a shortcut themselves. \
+                     To show and hide Anything with a key, add a keyboard shortcut for this \
+                     command in your desktop\u{2019}s settings:",
+                )
+                .color(palette.dim),
+            );
+            let command = desktop
+                .program()
+                .map(|program| program.command_line("--toggle"))
+                .unwrap_or_else(|| "anything --toggle".to_string());
+            ui.horizontal(|ui| {
+                if ui.button("Copy").clicked() {
+                    ui.ctx().copy_text(command.clone());
+                }
+                ui.add(egui::Label::new(RichText::new(&command).monospace()).truncate());
+            });
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Shortcut to show and hide the window:");
+            if self.recording {
+                ui.label(RichText::new("Press the new shortcut\u{2026}").strong());
+                if ui.button("Cancel").clicked() {
+                    self.keep_shortcut();
+                }
+            } else {
+                let current = match &hotkey {
+                    HotkeyState::Active(hotkey) | HotkeyState::Taken(hotkey) => hotkey.to_string(),
+                    _ => "none".to_string(),
+                };
+                ui.label(RichText::new(current).strong());
+                if ui.button("Change\u{2026}").clicked() {
+                    self.recording = true;
+                    self.recording_hint = None;
+                }
+                if !prefs.hotkey.trim().is_empty() && ui.button("Remove").clicked() {
+                    prefs.hotkey.clear();
+                    desktop.set_prefs(prefs);
+                }
+            }
+        });
+        if self.recording {
+            let hint = self
+                .recording_hint
+                .unwrap_or("For example Alt+Shift+Space or Ctrl+Alt+F. Esc keeps the current one.");
+            ui.label(RichText::new(hint).color(palette.dim).size(12.5));
+        } else {
+            match &hotkey {
+                HotkeyState::Taken(hotkey) => {
+                    ui.label(
+                        RichText::new(format!(
+                            "Another program already uses {hotkey}. Choose a different shortcut."
+                        ))
+                        .color(palette.warning),
+                    );
+                }
+                HotkeyState::Invalid(problem) => {
+                    ui.label(RichText::new(problem).color(palette.warning));
+                }
+                _ => {}
+            }
+        }
     }
 
     fn folders_section(
@@ -373,6 +615,57 @@ impl SettingsDialog {
 fn section_title(ui: &mut Ui, title: &str) {
     ui.label(RichText::new(title).strong());
     ui.add_space(2.0);
+}
+
+fn search_section(ui: &mut Ui, state: &mut UiState) {
+    section_title(ui, "Search");
+    ui.checkbox(
+        &mut state.typo_tolerance,
+        "Try similar words when nothing is found",
+    )
+    .on_hover_text(
+        "A search for \u{201C}recieve\u{201D} that finds nothing shows the \
+         results for \u{201C}receive\u{201D} instead, and says so. Words in \
+         quotes are always searched exactly as typed.",
+    );
+}
+
+fn appearance_section(ui: &mut Ui, ctx: &egui::Context, state: &mut UiState) {
+    section_title(ui, "Appearance");
+    ui.horizontal(|ui| {
+        ui.label("Theme");
+        let theme = &mut state.theme;
+        egui::ComboBox::from_id_salt("theme")
+            .selected_text(theme.label())
+            .show_ui(ui, |ui| {
+                for choice in ThemeChoice::ALL {
+                    if ui.selectable_value(theme, choice, choice.label()).changed() {
+                        theme.apply(ctx);
+                    }
+                }
+            });
+    });
+}
+
+fn index_section(ui: &mut Ui, engine: &Engine, status: &Status, palette: &Palette) {
+    section_title(ui, "Index");
+    ui.label(
+        RichText::new(format!(
+            "{} files and folders \u{B7} contents of {} files \u{B7} {} on disk",
+            format_count(status.entries as u64),
+            format_count(status.content_indexed as u64),
+            format_size(status.index_bytes),
+        ))
+        .color(palette.dim),
+    );
+    ui.add(
+        egui::Label::new(
+            RichText::new(engine.paths().data_dir.display().to_string())
+                .color(palette.faint)
+                .size(12.0),
+        )
+        .truncate(),
+    );
 }
 
 /// The screen shown until the first folder is added.

@@ -20,8 +20,13 @@ struct Logger {
 impl Log for Logger {
     fn enabled(&self, metadata: &Metadata) -> bool {
         // Dependencies are chatty; only their warnings are of interest.
-        if metadata.target().starts_with("anything") {
+        let target = metadata.target();
+        if target.starts_with("anything") {
             metadata.level() <= self.level
+        } else if target.starts_with("zbus") {
+            // The D-Bus library warns about services that a desktop need
+            // not have, and about its own connection closing at exit.
+            metadata.level() <= Level::Error
         } else {
             metadata.level() <= Level::Warn.min(self.level.to_level().unwrap_or(Level::Error))
         }

@@ -12,6 +12,7 @@ use anything_core::text::format_count;
 use eframe::egui::{self, Align, Align2, FontId, Key, Layout, Modifiers, RichText, TextEdit, Ui};
 use serde::{Deserialize, Serialize};
 
+use crate::desktop::{Activation, Command, Desktop};
 use crate::icons::{self, Symbol};
 use crate::platform;
 use crate::preview::{PreviewAction, PreviewPane};
@@ -183,6 +184,27 @@ struct Toast {
     since: Instant,
 }
 
+/// How a new window comes up.
+#[derive(Clone, Debug, Default)]
+pub struct Start {
+    /// What to search for.
+    pub query: Option<String>,
+    /// Open the settings.
+    pub settings: bool,
+}
+
+/// Where the window is, as far as the user is concerned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Presence {
+    Shown,
+    /// Hidden; the program runs in the background.
+    Hidden,
+}
+
+/// How long a window that was asked to the front keeps asking for the
+/// keyboard: the window system needs a moment to show it first.
+const RAISE_FOR: Duration = Duration::from_millis(900);
+
 pub struct AnythingApp {
     engine: Arc<Engine>,
     state: UiState,
@@ -209,6 +231,19 @@ pub struct AnythingApp {
     ctx: egui::Context,
     /// Failures of actions that ran in the background (see `launch`).
     failures: (mpsc::Sender<String>, mpsc::Receiver<String>),
+    desktop: Desktop,
+    presence: Presence,
+    /// The window system can hide this window and show it again. If not,
+    /// going to the background closes the window instead.
+    can_hide: bool,
+    /// The window's X11 id, when it is an X11 window.
+    x11_window: Option<u32>,
+    /// The window was asked to the front and does not have the keyboard yet.
+    raise: Option<(Instant, Activation)>,
+    /// The "what should closing do?" question is on screen.
+    asking_about_closing: bool,
+    /// The answer to "start when I sign in?" in that question.
+    closing_start_at_login: bool,
 }
 
 const SEARCH_BOX: &str = "anything-search-box";
@@ -220,9 +255,12 @@ impl AnythingApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         engine: Arc<Engine>,
-        query: Option<String>,
+        desktop: Desktop,
+        start: Start,
     ) -> Self {
         let ctx = &cc.egui_ctx;
+        let query = start.query;
+        desktop.attach(ctx);
         theme::install(ctx);
         let state: UiState = cc
             .storage
@@ -257,10 +295,137 @@ impl AnythingApp {
             stop_reloader,
             ctx: ctx.clone(),
             failures: mpsc::channel(),
+            // A new window may need the same help to get the keyboard as
+            // one that is shown again.
+            raise: Some((Instant::now() + RAISE_FOR, desktop.take_activation())),
+            desktop,
+            presence: Presence::Shown,
+            can_hide: false,
+            x11_window: None,
+            asking_about_closing: false,
+            closing_start_at_login: false,
             engine,
         };
+        if start.settings {
+            app.settings.open(&app.engine, &app.desktop);
+        }
         app.submit_search(false);
         app
+    }
+
+    /// Learn what kind of window this is. Cheap; done on every pass because
+    /// the window does not exist yet when the application is created.
+    fn inspect_window(&mut self, frame: &eframe::Frame) {
+        // Where a window cannot say whether it is visible it cannot be
+        // hidden either (Wayland).
+        self.can_hide = frame
+            .winit_window()
+            .is_some_and(|window| window.is_visible().is_some());
+        self.x11_window = x11_window_id(frame);
+    }
+
+    /// Bring the window to the front and put the cursor in the search box.
+    fn show_window(&mut self, ctx: &egui::Context, query: Option<String>) {
+        let was_hidden = self.presence == Presence::Hidden;
+        self.presence = Presence::Shown;
+        if self.can_hide {
+            // Not for windows that cannot be hidden: there is nothing to
+            // undo, and Wayland has no way to do it.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.raise = Some((Instant::now() + RAISE_FOR, self.desktop.take_activation()));
+        self.focus_search = true;
+        self.select_all = true;
+        match query {
+            Some(query) => {
+                self.query = query;
+                self.submit_search(false);
+            }
+            // The index moved on while nobody was looking.
+            None if was_hidden => {
+                self.status = self.engine.status();
+                self.results.invalidate_rows();
+                self.submit_search(true);
+            }
+            None => {}
+        }
+        ctx.request_repaint();
+    }
+
+    /// Go to the background: the window disappears, the program stays.
+    fn hide_window(&mut self, ctx: &egui::Context) {
+        self.raise = None;
+        if self.can_hide {
+            self.presence = Presence::Hidden;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        } else {
+            // The window closes for real; `main` opens a new one when the
+            // window is asked for again.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Requests from the tray icon, the shortcut and other instances.
+    fn handle_commands(&mut self, ctx: &egui::Context) {
+        while let Some(command) = self.desktop.next() {
+            match command {
+                Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Command::Show { query } => self.show_window(ctx, query),
+                Command::Settings => {
+                    self.show_window(ctx, None);
+                    if !self.settings.is_open() {
+                        self.settings.open(&self.engine, &self.desktop);
+                    }
+                }
+                // The shortcut in use, pressed while a new one is asked for.
+                Command::Toggle if self.settings.is_recording() => self.settings.keep_shortcut(),
+                Command::Toggle => {
+                    let focused = ctx.input(|input| input.viewport().focused) == Some(true);
+                    if self.presence == Presence::Shown && focused {
+                        self.hide_window(ctx);
+                    } else {
+                        self.show_window(ctx, None);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The window's close button: quit, or keep running in the background.
+    fn handle_close(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|input| input.viewport().close_requested()) || self.desktop.quitting() {
+            return;
+        }
+        let prefs = self.desktop.prefs();
+        if !prefs.asked_about_closing {
+            // Nobody should have to guess where the window went, or why
+            // the program is still there: ask once.
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.asking_about_closing = true;
+        } else if !prefs.keep_running {
+            self.desktop.set_quitting();
+        } else if self.can_hide {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.hide_window(ctx);
+        }
+        // Otherwise the window closes and the program stays.
+    }
+
+    /// Keep asking for the keyboard until the window has it.
+    fn keep_raising(&mut self, ctx: &egui::Context) {
+        let Some((until, activation)) = &self.raise else {
+            return;
+        };
+        let focused = ctx.input(|input| input.viewport().focused) == Some(true);
+        if focused || Instant::now() >= *until || self.presence == Presence::Hidden {
+            self.raise = None;
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.desktop.raise(self.x11_window, activation);
+        ctx.request_repaint_after(Duration::from_millis(80));
     }
 
     fn request(&self) -> SearchRequest {
@@ -282,6 +447,12 @@ impl AnythingApp {
             sort,
             reverse,
         }
+    }
+
+    /// Does closing the window leave the program running?
+    fn goes_to_background(&self) -> bool {
+        let prefs = self.desktop.prefs();
+        prefs.asked_about_closing && prefs.keep_running
     }
 
     fn submit_search(&mut self, keep_selection: bool) {
@@ -466,7 +637,10 @@ impl AnythingApp {
                 self.state.show_preview = !self.state.show_preview;
             }
             if input.consume_key(Modifiers::COMMAND, Key::Comma) {
-                self.settings.open(&self.engine);
+                self.settings.open(&self.engine, &self.desktop);
+            }
+            if input.consume_key(Modifiers::COMMAND, Key::Q) {
+                self.desktop.send(Command::Quit);
             }
             if input.consume_key(Modifiers::NONE, Key::F5) {
                 self.engine.rescan();
@@ -511,6 +685,9 @@ impl AnythingApp {
             if !self.query.is_empty() {
                 self.query.clear();
                 self.submit_search(false);
+            } else if self.goes_to_background() {
+                // Nothing to clear: put the window away, as a launcher does.
+                self.hide_window(ctx);
             }
             self.focus_search = true;
         }
@@ -545,7 +722,7 @@ impl AnythingApp {
                     .on_hover_text("Settings (Ctrl+,)")
                     .clicked()
                 {
-                    self.settings.open(&self.engine);
+                    self.settings.open(&self.engine, &self.desktop);
                 }
                 ui.toggle_value(&mut self.state.show_preview, "Preview")
                     .on_hover_text("Show the preview pane (Ctrl+P)");
@@ -884,6 +1061,104 @@ impl AnythingApp {
         self.show_problems = open;
     }
 
+    /// Asked the first time the window is closed.
+    fn closing_question(&mut self, ctx: &egui::Context, palette: &Palette) {
+        if !self.asking_about_closing {
+            return;
+        }
+        let mut answer: Option<bool> = None;
+        let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(18));
+        let modal = egui::Modal::new(egui::Id::unique("closing")).frame(frame);
+        let response = modal.show(ctx, |ui| {
+            ui.set_width(440.0_f32.min(ctx.content_rect().width() - 72.0));
+            ui.heading("Keep Anything running?");
+            ui.add_space(6.0);
+            ui.label(
+                "Running in the background, Anything keeps its index up to date \
+                 and is there the moment you need it.",
+            );
+            ui.add_space(6.0);
+            for line in self.ways_back() {
+                ui.label(RichText::new(line).color(palette.dim));
+            }
+            let program = self.desktop.program();
+            if program.is_some_and(|program| !program.starts_at_login()) {
+                ui.add_space(8.0);
+                ui.checkbox(
+                    &mut self.closing_start_at_login,
+                    "Also start Anything when I sign in",
+                );
+            }
+            ui.add_space(10.0);
+            ui.label(small(
+                "You can change this in the settings at any time.",
+                palette.faint,
+            ));
+            ui.add_space(8.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Keep running").clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("Quit").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        });
+        if let Some(keep_running) = answer {
+            self.asking_about_closing = false;
+            let mut prefs = self.desktop.prefs();
+            prefs.asked_about_closing = true;
+            prefs.keep_running = keep_running;
+            self.desktop.set_prefs(prefs);
+            if keep_running {
+                if std::mem::take(&mut self.closing_start_at_login) {
+                    let started = self
+                        .desktop
+                        .program()
+                        .map_or(Ok(()), |program| program.start_at_login(true));
+                    if let Err(e) = started {
+                        self.toast(e, true);
+                    }
+                }
+                self.hide_window(ctx);
+            } else {
+                self.desktop.send(Command::Quit);
+            }
+        } else if response.should_close() {
+            // Dismissed: the window stays, and the question comes again.
+            self.asking_about_closing = false;
+        }
+    }
+
+    /// How to get the window back, for the closing question.
+    fn ways_back(&self) -> Vec<String> {
+        let mut ways = Vec::new();
+        let hotkey = self.desktop.hotkey_state();
+        if let crate::desktop::HotkeyState::Active(hotkey) = &hotkey {
+            ways.push(format!("Press {hotkey} to bring the window back."));
+        }
+        if self.desktop.tray_visible() {
+            ways.push("Click the Anything icon in the notification area.".to_string());
+        }
+        if !matches!(hotkey, crate::desktop::HotkeyState::Active(_)) {
+            ways.push("Start Anything again, as you did the first time.".to_string());
+        }
+        ways.iter()
+            .enumerate()
+            .map(|(i, way)| {
+                let way = match i {
+                    0 => way.clone(),
+                    // "Or click …"
+                    _ => format!("Or {}{}", way[..1].to_lowercase(), &way[1..]),
+                };
+                format!("\u{2022}  {way}")
+            })
+            .collect()
+    }
+
     fn toast_ui(&mut self, ctx: &egui::Context, palette: &Palette) {
         let Some(toast) = &self.toast else {
             return;
@@ -1015,8 +1290,39 @@ fn spawn_reloader(engine: Arc<Engine>, ctx: egui::Context, stop: Arc<AtomicBool>
         });
 }
 
+/// The window's X11 id, if it is an X11 window.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn x11_window_id(frame: &eframe::Frame) -> Option<u32> {
+    use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+    match frame.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Xlib(handle) => u32::try_from(handle.window).ok(),
+        RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
+        _ => None,
+    }
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn x11_window_id(_frame: &eframe::Frame) -> Option<u32> {
+    None
+}
+
 impl eframe::App for AnythingApp {
+    /// Runs before every frame, and also while the window is hidden.
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.inspect_window(frame);
+        self.handle_commands(ctx);
+        self.handle_close(ctx);
+        self.keep_raising(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.presence == Presence::Hidden {
+            // The toolkit also runs the interface of a hidden window when
+            // something asks for a repaint. There is nobody to show it to,
+            // and nothing may ask again: in the background the program
+            // sleeps until it is called (see `logic`).
+            return;
+        }
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
         let palette = Palette::of(ui.visuals());
@@ -1062,12 +1368,17 @@ impl eframe::App for AnythingApp {
 
         let status = self.status.clone();
         let typo_tolerance = self.state.typo_tolerance;
-        if self
-            .settings
-            .ui(&ctx, &self.engine, &status, &mut self.state, &palette)
-        {
+        if self.settings.ui(
+            &ctx,
+            &self.engine,
+            &self.desktop,
+            &status,
+            &mut self.state,
+            &palette,
+        ) {
             self.toast("Settings saved", false);
         }
+        self.closing_question(&ctx, &palette);
         if self.state.typo_tolerance != typo_tolerance {
             self.submit_search(true);
         }
@@ -1080,7 +1391,9 @@ impl eframe::App for AnythingApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // The index keeps running: whether the program ends is for `main`
+        // to decide.
         self.stop_reloader.store(true, Ordering::Relaxed);
-        self.engine.shutdown();
+        self.desktop.detach();
     }
 }

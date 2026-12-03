@@ -28,6 +28,9 @@ PowerPoint, OpenDocument, RTF, e-books, web pages, plain text and source code.
   machine; a re-scan of an unchanged tree of 40,000 files takes 0.1 s.
 - **Always current.** The index follows changes on disk while the program
   runs and catches up with a quick scan when it starts.
+- **One keystroke away.** Anything can stay in the background, with an icon
+  in the notification area: press `Alt+Shift+Space` anywhere and the search
+  box is there. While hidden it uses no processor time.
 - **Preview.** See the text of a document with every match highlighted and
   step from match to match, without opening another program.
 - **Forgives typing mistakes.** `recieve` finds `receive`, and says so.
@@ -49,7 +52,8 @@ under [Actions](https://github.com/prash-p/anything/actions/workflows/release.ym
 
 Run `anything-<version>-windows-x64-setup.exe`. It installs for your user
 account only (no administrator rights needed) and adds Anything to the Start
-menu.
+menu. Tick **Start when I sign in** to have it wait in the background from
+the moment you log on.
 
 Prefer not to install? Unpack `anything-<version>-windows-x64.zip` anywhere
 and start `anything.exe`.
@@ -150,10 +154,39 @@ words, numbers, and words in quotes are always taken exactly as typed, and
 so is everything when **Aa** or **.\*** is on. The whole thing can be
 switched off in the settings.
 
+### Always at hand
+
+The first time you close the window, Anything asks whether it should keep
+running. If it does, it stays in the background: the index follows every
+change on disk, and the window comes back instantly, with the search box
+ready, when you
+
+- press the shortcut, `Alt+Shift+Space` (press it again to put the window
+  away);
+- click the Anything icon in the notification area (right-click it for
+  **Settings** and **Quit**);
+- or simply start Anything again — there is only ever one Anything per
+  index, and a second start brings the first one to the front.
+  `anything some words` hands the search over as well.
+
+`Esc` in an empty search box puts the window away, `Ctrl+Q` quits for good.
+While hidden, Anything does nothing at all until a file changes or you call
+it.
+
+In the settings you can change the shortcut, switch all of this off, and
+choose **Start Anything when I sign in** (it then starts without a window).
+
+On Linux the icon needs a desktop with a tray for status icons: KDE, Xfce,
+Cinnamon, LXQt and others have one; GNOME needs the AppIndicator extension. On Wayland,
+programs are not allowed to listen for a shortcut themselves; add a keyboard
+shortcut for the command `anything --toggle` in your desktop's settings
+instead (the settings window shows the exact command and copies it for you).
+
 ### Keyboard
 
 | Key | Action |
 | --- | --- |
+| `Alt+Shift+Space` | show or hide Anything, from anywhere (can be changed) |
 | just type | search, from anywhere in the window |
 | `↑` `↓` `PgUp` `PgDn` `Ctrl+Home` `Ctrl+End` | move through the results |
 | `Enter` | open the selected file (or the first result) |
@@ -162,13 +195,16 @@ switched off in the settings.
 | `F3` / `Shift+F3` | next / previous match in the preview |
 | `Ctrl+P` | show or hide the preview |
 | `Ctrl+F` or `Ctrl+L` | back to the search box |
-| `Esc` | clear the search |
+| `Esc` | clear the search; in an empty box, put the window away |
 | `F5` | check all folders for changes now |
 | `Ctrl+,` | settings |
+| `Ctrl+Q` | quit |
 
 Right-click a result for the same actions.
 
 ### Settings
+
+The settings have three pages: **Folders**, **Indexing** and **General**.
 
 - **Indexed folders** — add or remove folders at any time.
 - **Index the text inside files** — switch off to index names only.
@@ -184,6 +220,10 @@ Right-click a result for the same actions.
 - **Try similar words when nothing is found** — on by default; see
   [Misspelt words](#misspelt-words).
 - **Theme** — light, dark, or follow the system.
+- **Keep running when the window is closed**, **Start Anything when I sign
+  in** and the **shortcut** — see [Always at hand](#always-at-hand).
+
+**Cancel** puts everything back the way it was when the settings opened.
 
 ## What is indexed
 
@@ -233,9 +273,20 @@ shell conditions. Useful options: `--limit`,
 `--max-lines`. Notes about corrected words and suggested spellings go to
 standard error, so they never end up in piped output.
 
-Only one program at a time updates the index. If the window is open,
-`anything-cli search` simply reads the index the window maintains; a second
-window does the same and says so in its status bar.
+Only one program at a time updates the index. While Anything is running,
+`anything-cli search` simply reads the index it maintains.
+
+The desktop program itself takes a few options, mostly for shortcuts and
+scripts:
+
+```sh
+anything quarterly report    # open the window with this search
+anything --toggle            # show the window, or hide it if it is in front
+anything --background        # start without a window (what "start when I sign in" runs)
+anything --quit              # stop the Anything that is running
+```
+
+If Anything is already running, each of these is passed on to it.
 
 ## Performance
 
@@ -309,7 +360,8 @@ falls back to OpenGL by itself. To force one, set `ANYTHING_RENDERER` to
 
 ## Good to know
 
-- The index is only updated while Anything (or `anything-cli watch`) runs.
+- The index is only updated while Anything (or `anything-cli watch`) runs —
+  which is all the time if you let it [stay in the background](#always-at-hand).
   Each start checks all folders for changes; with nothing changed that
   takes about a tenth of a second for 40,000 files.
 - On Linux the number of folders that can be watched is limited by

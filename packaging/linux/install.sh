@@ -34,6 +34,11 @@ refresh() {
 }
 
 if [ "$action" = uninstall ]; then
+    # Anything may be running in the background, and may start at login.
+    if [ -x "$bin/anything" ]; then
+        "$bin/anything" --quit >/dev/null 2>&1 || true
+    fi
+    rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/anything.desktop"
     rm -f "$bin/anything" "$bin/anything-cli" "$apps/anything.desktop"
     for size in $sizes; do
         rm -f "$icons/${size}x${size}/apps/anything.png"
@@ -46,6 +51,10 @@ if [ "$action" = uninstall ]; then
 fi
 
 install -d "$bin" "$apps"
+# A running Anything is asked to stop, so that the new one takes over.
+if [ -x "$bin/anything" ]; then
+    "$bin/anything" --quit >/dev/null 2>&1 || true
+fi
 install -m 755 "$here/anything" "$here/anything-cli" "$bin/"
 # The menu entry starts the program by its full path, so it also works when
 # $bin is not on the PATH of the desktop session.

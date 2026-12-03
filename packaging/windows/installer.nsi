@@ -20,6 +20,8 @@ Unicode true
 
 !define APP "Anything"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Anything"
+!define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
+!define APPROVED_KEY "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 
 Name "${APP}"
 OutFile "${OUT_FILE}"
@@ -56,8 +58,19 @@ VIAddVersionKey "LegalCopyright" "MIT licence"
 
 !insertmacro MUI_LANGUAGE "English"
 
-; A running program cannot be replaced: wait until its file can be written.
+; A running program cannot be replaced. Anything keeps running in the
+; background, so ask it to stop, then wait until its file can be written.
 !macro WaitUntilClosed
+  IfFileExists "$INSTDIR\anything.exe" 0 closed
+  ExecWait '"$INSTDIR\anything.exe" --quit'
+  StrCpy $1 0
+  wait_closed:
+    ClearErrors
+    FileOpen $0 "$INSTDIR\anything.exe" a
+    IfErrors 0 close_handle
+    IntOp $1 $1 + 1
+    Sleep 200
+    IntCmp $1 25 retry_closed wait_closed retry_closed
   retry_closed:
     IfFileExists "$INSTDIR\anything.exe" 0 closed
     ClearErrors
@@ -102,11 +115,19 @@ Section "Desktop shortcut" SecDesktop
   CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\anything.exe"
 SectionEnd
 
+; The same entry that the program's own settings switch on and off.
+Section /o "Start when I sign in" SecAutostart
+  WriteRegStr HKCU "${RUN_KEY}" "${APP}" '"$INSTDIR\anything.exe" --background'
+  DeleteRegValue HKCU "${APPROVED_KEY}" "${APP}"
+SectionEnd
+
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecProgram} \
     "The ${APP} window and the anything-cli command line tool."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} \
     "Put a shortcut to ${APP} on the desktop."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecAutostart} \
+    "Start ${APP} in the background when you sign in, so that the index is always up to date and the search window is one shortcut away."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "Uninstall"
@@ -121,6 +142,8 @@ Section "Uninstall"
   Delete "$DESKTOP\${APP}.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   DeleteRegKey HKCU "Software\Anything"
+  DeleteRegValue HKCU "${RUN_KEY}" "${APP}"
+  DeleteRegValue HKCU "${APPROVED_KEY}" "${APP}"
 
   ; Settings and the search index are only removed on request.
   MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 \

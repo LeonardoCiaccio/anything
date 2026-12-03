@@ -3,6 +3,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod desktop;
 mod icon_art;
 mod icons;
 mod platform;
@@ -20,6 +21,9 @@ use anything_core::config::DataPaths;
 use anything_core::engine::{Engine, EngineOptions};
 use eframe::egui;
 
+use desktop::ipc::{self, Message};
+use desktop::{Activation, Command, Desktop};
+
 const RENDERER_VAR: &str = "ANYTHING_RENDERER";
 
 const USAGE: &str = "\
@@ -28,18 +32,36 @@ Anything — find files by name and by content, instantly.
 Usage: anything [OPTIONS] [QUERY]
 
 Options:
+      --background      Start without a window: keep the index up to date
+                        and wait for the shortcut or the tray icon
+      --toggle          Show the window, or hide it if it has the keyboard
+                        (for a keyboard shortcut of your desktop)
+      --quit            Stop the Anything that is running
       --data-dir <DIR>  Keep configuration and index in DIR
   -v, --verbose         Also write log messages to the terminal
   -h, --help            Show this help
   -V, --version         Show the version
 
+Only one Anything runs per index: starting it again brings its window back.
 Use anything-cli to search and index from the command line.
 ";
+
+/// What this start of the program is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    /// Show the window.
+    Show,
+    /// Run without a window until asked.
+    Background,
+    Toggle,
+    Quit,
+}
 
 struct Args {
     data_dir: Option<PathBuf>,
     query: Option<String>,
     verbose: bool,
+    action: Action,
 }
 
 enum Parsed {
@@ -53,6 +75,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
         data_dir: None,
         query: None,
         verbose: false,
+        action: Action::Show,
     };
     let mut words: Vec<String> = Vec::new();
     let mut args = args;
@@ -72,6 +95,9 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
                 )))
             }
             "-v" | "--verbose" => parsed.verbose = true,
+            desktop::autostart::BACKGROUND_FLAG => parsed.action = Action::Background,
+            "--toggle" => parsed.action = Action::Toggle,
+            "--quit" => parsed.action = Action::Quit,
             "--data-dir" => {
                 let dir = args.next().ok_or("--data-dir needs a folder")?;
                 parsed.data_dir = Some(PathBuf::from(dir));
@@ -88,9 +114,63 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
         }
     }
     if !words.is_empty() {
+        if parsed.action != Action::Show {
+            return Err("a search cannot be combined with --background, --toggle or --quit".into());
+        }
         parsed.query = Some(words.join(" "));
     }
     Ok(Parsed::Run(parsed))
+}
+
+/// The desktop's proof that the user started this program, which lets a
+/// window take the keyboard. It is handed to this program in its
+/// environment and is good for one use.
+fn launch_token() -> Option<String> {
+    ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|token| !token.is_empty())
+}
+
+/// What a token from [`launch_token`] proves.
+fn activation(token: Option<String>) -> Activation {
+    // X11 start-up ids end in the time of the user's action.
+    let x11_time = token
+        .as_deref()
+        .and_then(|token| token.rsplit_once("_TIME"))
+        .and_then(|(_, time)| time.parse().ok())
+        .filter(|time| *time != 0);
+    Activation { x11_time, token }
+}
+
+/// Pass this start's request to the Anything that already runs for the
+/// same index. `true` if there is one, and it took the request.
+fn hand_over(endpoint: &ipc::Endpoint, args: &Args) -> bool {
+    let message = match args.action {
+        Action::Show => Message::Show {
+            query: args.query.clone(),
+            token: launch_token(),
+        },
+        Action::Toggle => Message::Toggle {
+            token: launch_token(),
+        },
+        Action::Quit => Message::Quit,
+        // It is running; that is all that was asked.
+        Action::Background => Message::Ping,
+    };
+    ipc::send(endpoint, &message).is_ok()
+}
+
+/// What another instance asks becomes a request to the window.
+fn on_message(desktop: &Desktop, message: Message) {
+    match message {
+        Message::Show { query, token } => {
+            desktop.send_with(Command::Show { query }, activation(token));
+        }
+        Message::Toggle { token } => desktop.send_with(Command::Toggle, activation(token)),
+        Message::Quit => desktop.send(Command::Quit),
+        Message::Ping => {}
+    }
 }
 
 /// Tell the user about a problem that prevents the program from starting.
@@ -124,6 +204,17 @@ fn main() -> ExitCode {
         Some(dir) => DataPaths::in_dir(dir),
         None => DataPaths::default_locations(),
     };
+
+    // One Anything per index: if it is running, it gets the request.
+    let endpoint = ipc::Endpoint::for_data_dir(&paths.data_dir);
+    if hand_over(&endpoint, &args) {
+        return ExitCode::SUCCESS;
+    }
+    if args.action == Action::Quit {
+        // Nothing to stop.
+        return ExitCode::SUCCESS;
+    }
+
     anything_core::logging::init(
         if args.verbose {
             log::LevelFilter::Debug
@@ -140,6 +231,36 @@ fn main() -> ExitCode {
     }));
     log::info!("Anything {} starting", env!("CARGO_PKG_VERSION"));
 
+    // An index in a place of its own is found again by naming that place.
+    let program_args = match &args.data_dir {
+        Some(dir) => {
+            let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.clone());
+            vec!["--data-dir".to_string(), dir.to_string_lossy().into_owned()]
+        }
+        None => Vec::new(),
+    };
+    let desktop = Desktop::new(
+        paths.config_file.with_file_name("background.json"),
+        program_args,
+    );
+    let listener = desktop.clone();
+    match ipc::serve(&endpoint, move |message| on_message(&listener, message)) {
+        Ok(()) => {}
+        Err(ipc::ServeError::AlreadyRunning) => {
+            // Two were started at the same moment, and the other one won.
+            for _ in 0..20 {
+                if hand_over(&endpoint, &args) {
+                    return ExitCode::SUCCESS;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            fatal("Anything is already running, but it does not answer.");
+            return ExitCode::FAILURE;
+        }
+        // Not being reachable for a second start is no reason not to run.
+        Err(ipc::ServeError::Io(e)) => log::warn!("cannot listen for other instances: {e}"),
+    }
+
     let window_state = paths.config_file.with_file_name("window.ron");
     let engine = match Engine::open(EngineOptions {
         paths,
@@ -149,57 +270,119 @@ fn main() -> ExitCode {
     }) {
         Ok(engine) => Arc::new(engine),
         Err(e) => {
+            ipc::cleanup(&endpoint);
             fatal(&format!("Anything cannot open its index.\n\n{e}"));
             return ExitCode::FAILURE;
         }
     };
+    desktop.start();
 
+    let first = match args.action {
+        Action::Background => None,
+        _ => Some(app::Start {
+            query: args.query.clone(),
+            settings: false,
+        }),
+    };
+    let result = run(&desktop, &engine, window_state, first);
+
+    desktop.stop();
+    ipc::cleanup(&endpoint);
+    engine.shutdown();
+    drop(engine);
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            fatal(&message);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Show the window whenever it is asked for, until the program is to end.
+///
+/// Where the desktop can hide a window, the window lives from its first use
+/// to the end of the program and this loop runs once. Elsewhere (Wayland)
+/// going to the background closes the window, and the next request opens a
+/// new one.
+fn run(
+    desktop: &Desktop,
+    engine: &Arc<Engine>,
+    window_state: PathBuf,
+    first: Option<app::Start>,
+) -> Result<(), String> {
     let forced = std::env::var(RENDERER_VAR).ok();
-    let renderer = match forced.as_deref() {
+    let mut renderer = match forced.as_deref() {
         Some("glow") | Some("opengl") => eframe::Renderer::Glow,
         _ => eframe::Renderer::Wgpu,
     };
-    let viewport = egui::ViewportBuilder::default()
-        .with_title("Anything")
-        .with_app_id("anything")
-        .with_inner_size([1180.0, 720.0])
-        .with_min_inner_size([680.0, 380.0])
-        .with_icon(Arc::new(icons::app_icon(256)));
-    let options = eframe::NativeOptions {
-        viewport,
-        renderer,
-        persist_window: true,
-        persistence_path: Some(window_state),
-        ..Default::default()
-    };
-    let app_engine = engine.clone();
-    let query = args.query.clone();
-    let result = eframe::run_native(
-        "Anything",
-        options,
-        Box::new(move |cc| Ok(Box::new(app::AnythingApp::new(cc, app_engine, query)))),
-    );
-    engine.shutdown();
-    drop(engine);
-
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            log::error!("cannot show the window ({renderer:?}): {e}");
-            if forced.is_none() && matches!(renderer, eframe::Renderer::Wgpu) {
-                // No usable GPU API for the default renderer: try OpenGL.
-                if let Ok(exe) = std::env::current_exe() {
-                    let relaunched = std::process::Command::new(exe)
-                        .args(&raw_args)
-                        .env(RENDERER_VAR, "glow")
-                        .spawn();
-                    if relaunched.is_ok() {
-                        return ExitCode::SUCCESS;
-                    }
+    let mut next = first;
+    loop {
+        let start = match next.take() {
+            Some(start) => start,
+            // In the background: nothing to do until somebody asks.
+            None => match desktop.wait() {
+                Command::Quit => return Ok(()),
+                Command::Show { query } => app::Start {
+                    query,
+                    settings: false,
+                },
+                Command::Toggle => app::Start::default(),
+                Command::Settings => app::Start {
+                    query: None,
+                    settings: true,
+                },
+            },
+        };
+        if desktop.quitting() {
+            return Ok(());
+        }
+        if let Some(token) = desktop.activation_token() {
+            // The window toolkit looks for the token here when it makes a
+            // window, and removes it again.
+            std::env::set_var("XDG_ACTIVATION_TOKEN", token);
+        }
+        let viewport = egui::ViewportBuilder::default()
+            .with_title("Anything")
+            .with_app_id("anything")
+            .with_inner_size([1180.0, 720.0])
+            .with_min_inner_size([680.0, 380.0])
+            .with_icon(Arc::new(icons::app_icon(256)));
+        let options = eframe::NativeOptions {
+            viewport,
+            renderer,
+            persist_window: true,
+            persistence_path: Some(window_state.clone()),
+            ..Default::default()
+        };
+        let (app_engine, app_desktop, app_start) = (engine.clone(), desktop.clone(), start.clone());
+        let result = eframe::run_native(
+            "Anything",
+            options,
+            Box::new(move |cc| {
+                Ok(Box::new(app::AnythingApp::new(
+                    cc,
+                    app_engine,
+                    app_desktop,
+                    app_start,
+                )))
+            }),
+        );
+        desktop.detach();
+        match result {
+            Ok(()) if desktop.quitting() => return Ok(()),
+            // The window was closed; the program stays.
+            Ok(()) => log::info!("window closed; running in the background"),
+            Err(e) => {
+                log::error!("cannot show the window ({renderer:?}): {e}");
+                if forced.is_none() && matches!(renderer, eframe::Renderer::Wgpu) {
+                    // No usable GPU API for the default renderer: try OpenGL.
+                    renderer = eframe::Renderer::Glow;
+                    next = Some(start);
+                } else {
+                    return Err(format!("Anything cannot create its window.\n\n{e}"));
                 }
             }
-            fatal(&format!("Anything cannot create its window.\n\n{e}"));
-            ExitCode::FAILURE
         }
     }
 }
@@ -235,5 +418,32 @@ mod tests {
         assert!(matches!(parse(&["--version"]), Ok(Parsed::Print(_))));
         assert!(parse(&["--nope"]).is_err());
         assert!(parse(&["--data-dir"]).is_err());
+    }
+
+    #[test]
+    fn actions() {
+        let action = |list: &[&str]| match parse(list) {
+            Ok(Parsed::Run(args)) => args.action,
+            _ => panic!("expected a run"),
+        };
+        assert_eq!(action(&[]), Action::Show);
+        assert_eq!(action(&["report"]), Action::Show);
+        assert_eq!(action(&["--background"]), Action::Background);
+        assert_eq!(action(&["--toggle"]), Action::Toggle);
+        assert_eq!(action(&["--quit", "--data-dir", "/d"]), Action::Quit);
+        // A search needs a window.
+        assert!(parse(&["--background", "report"]).is_err());
+        assert!(parse(&["--quit", "report"]).is_err());
+    }
+
+    #[test]
+    fn activation_from_a_launch_token() {
+        assert_eq!(activation(None), Activation::default());
+        let wayland = activation(Some("abc123".into()));
+        assert_eq!(wayland.x11_time, None);
+        assert_eq!(wayland.token.as_deref(), Some("abc123"));
+        let x11 = activation(Some("host/anything/123-0-box_TIME4815162".into()));
+        assert_eq!(x11.x11_time, Some(4815162));
+        assert_eq!(activation(Some("x_TIME0".into())).x11_time, None);
     }
 }

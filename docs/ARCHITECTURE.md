@@ -180,6 +180,49 @@ Nothing on the UI thread blocks: searches, snippets, previews and folder
 dialogs all run on worker threads, and a search that is no longer wanted is
 cancelled through a shared flag.
 
+### In the background (`desktop/`)
+
+The tray icon, the global shortcut and a second start of the program all
+end the same way: somebody asks for the window. `Desktop` is a small queue
+of such requests (`Command`: show, toggle, settings, quit) that any thread
+can push to. While a window exists a request wakes it and is handled in
+`App::logic`, which eframe also runs for a hidden window; while there is
+none, `main` blocks on the queue.
+
+- **One instance** (`ipc.rs`). Each index has an endpoint derived from its
+  data directory: a Unix socket in `$XDG_RUNTIME_DIR` (or another directory
+  only the user can write to), a named pipe on Windows. A starting program
+  first tries to hand its request over as one line of JSON; only if nobody
+  answers does it open the index and listen itself. A socket file left
+  behind by a crash is recognised by the unanswered ping and replaced.
+- **Hiding.** On Windows and X11 the window is hidden and shown again, so
+  it comes back at once and exactly as it was left. eframe runs the
+  interface of a hidden window whenever a repaint is asked for, so `ui`
+  returns early while hidden and nothing asks again: an idle hidden window
+  costs no processor time. Wayland has no hidden windows: there the window
+  is really closed, `eframe::run_native` returns, and `main` calls it again
+  for the next request (the event loop is reused).
+- **Getting the keyboard.** A window that shows itself is not necessarily
+  given the keyboard. The request carries what proof there is that the user
+  asked — the time of the key press on X11, the activation token of the
+  launching program on Wayland — and for a moment after showing, the window
+  keeps asking: through the toolkit, and on X11 with a `_NET_ACTIVE_WINDOW`
+  message marked as a direct user request. On Windows a second instance
+  passes its right to the foreground on before it sends its request.
+- **Tray icon.** Windows: a hidden window on a thread of its own receives
+  the icon's and the shortcut's messages (`win.rs`). Linux: a
+  StatusNotifierItem over D-Bus (`tray.rs`, the `ksni` crate), which needs
+  no GTK; where no tray host is running, the icon appears when one starts.
+- **Shortcut** (`hotkey.rs`). `RegisterHotKey` on Windows; on X11 a passive
+  key grab on the root window, once for every combination of Caps Lock and
+  Num Lock (`x11.rs`). Both report whether another program already has the
+  combination. Under Wayland nothing can be grabbed, which is what
+  `anything --toggle` is for.
+- **Starting at login** (`autostart.rs`). The system's own list is the only
+  record: the `Run` key of the registry (honouring a switch-off in Task
+  Manager), or an XDG autostart entry. The command carries `--background`,
+  and `--data-dir` when the index is not in the default place.
+
 ## Testing
 
 - Unit tests live next to the code (`cargo test --workspace`).
