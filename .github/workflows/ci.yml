@@ -1,11 +1,23 @@
 name: CI
 
 on:
+  # Not for changes that the tests cannot tell apart: documentation and the
+  # files that only matter when a release is packaged.
   push:
     branches: [main]
-    paths-ignore: ["**.md", "LICENSE"]
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - "docs/**"
+      - "packaging/**"
+      - ".github/workflows/release.yml"
   pull_request:
-    paths-ignore: ["**.md", "LICENSE"]
+    paths-ignore:
+      - "**.md"
+      - "LICENSE"
+      - "docs/**"
+      - "packaging/**"
+      - ".github/workflows/release.yml"
   workflow_dispatch:
 
 concurrency:

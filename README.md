@@ -50,6 +50,9 @@ menu.
 Prefer not to install? Unpack `anything-<version>-windows-x64.zip` anywhere
 and start `anything.exe`.
 
+The programs are not code-signed, so Windows may show a "Windows protected
+your PC" notice the first time. Choose **More info**, then **Run anyway**.
+
 ### Linux
 
 Debian, Ubuntu and relatives:

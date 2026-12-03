@@ -112,4 +112,5 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
           gh release create "$GITHUB_REF_NAME" dist/* \
-            --title "Anything $version" --generate-notes
+            --title "Anything $version" \
+            --notes-file packaging/release-notes.md --generate-notes
