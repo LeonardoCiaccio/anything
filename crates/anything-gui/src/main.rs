@@ -12,6 +12,7 @@ mod preview;
 mod results;
 mod settings;
 mod theme;
+mod update;
 mod workers;
 
 use std::path::PathBuf;
@@ -264,6 +265,20 @@ fn main() -> ExitCode {
         Err(ipc::ServeError::Io(e)) => log::warn!("cannot listen for other instances: {e}"),
     }
 
+    let updater = {
+        let (window, program) = (desktop.clone(), desktop.clone());
+        update::Updater::for_program(
+            paths.config_file.with_file_name("update.json"),
+            paths.data_dir.join("updates"),
+            desktop
+                .program()
+                .map(|program| program.args().to_vec())
+                .unwrap_or_default(),
+            Arc::new(move || window.wake()),
+            // A new version waits for this program to end.
+            Arc::new(move || program.send(Command::Quit)),
+        )
+    };
     let window_state = paths.config_file.with_file_name("window.ron");
     let engine = match Engine::open(EngineOptions {
         paths,
@@ -283,6 +298,7 @@ fn main() -> ExitCode {
         }
     };
     desktop.start();
+    updater.start();
 
     let first = match args.action {
         Action::Background => None,
@@ -291,8 +307,9 @@ fn main() -> ExitCode {
             settings: false,
         }),
     };
-    let result = run(&desktop, &engine, window_state, first);
+    let result = run(&desktop, &engine, &updater, window_state, first);
 
+    updater.stop();
     desktop.stop();
     ipc::cleanup(&endpoint);
     engine.shutdown();
@@ -315,6 +332,7 @@ fn main() -> ExitCode {
 fn run(
     desktop: &Desktop,
     engine: &Arc<Engine>,
+    updater: &update::Updater,
     window_state: PathBuf,
     first: Option<app::Start>,
 ) -> Result<(), String> {
@@ -363,6 +381,7 @@ fn run(
             ..Default::default()
         };
         let (app_engine, app_desktop, app_start) = (engine.clone(), desktop.clone(), start.clone());
+        let app_updater = updater.clone();
         let result = eframe::run_native(
             "Anything",
             options,
@@ -371,6 +390,7 @@ fn run(
                     cc,
                     app_engine,
                     app_desktop,
+                    app_updater,
                     app_start,
                 )))
             }),

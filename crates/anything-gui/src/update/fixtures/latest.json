@@ -1,0 +1,21 @@
+{
+  "product": "anything",
+  "version": "9.8.7",
+  "notes": "https://example.org/notes/v9.8.7",
+  "packages": [
+    {
+      "platform": "windows-x86_64",
+      "kind": "installer",
+      "url": "https://example.org/downloads/v9.8.7/anything-9.8.7-windows-x64-setup.exe",
+      "size": 19,
+      "sha256": "521a34709224b7548cfafdec589a82dcbaeac58eb6dc7c69e9552123d6f1a7f7"
+    },
+    {
+      "platform": "linux-x86_64",
+      "kind": "archive",
+      "url": "https://example.org/downloads/v9.8.7/anything-9.8.7-linux-x86_64.tar.gz",
+      "size": 22,
+      "sha256": "8957dffd308a1f0ebfd6f30d87a378651122c8065782a74c722e23d211b873f7"
+    }
+  ]
+}

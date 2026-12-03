@@ -1,0 +1,14 @@
+A release description as packaging/release-manifest.py writes it, signed by
+packaging/sign-update.sh with the minisign program, for the test that the
+program accepts what the release scripts make:
+
+    printf 'not really a setup\n' > dist/anything-9.8.7-windows-x64-setup.exe
+    printf 'not really an archive\n' > dist/anything-9.8.7-linux-x86_64.tar.gz
+    RELEASE_NOTES_URL=https://example.org/notes/v9.8.7 \
+        packaging/release-manifest.py dist 9.8.7 https://example.org/downloads/v9.8.7/
+    minisign -G -W -p key.pub -s key          # a key for this purpose only
+    UPDATE_SIGNING_KEY="$(cat key)" packaging/sign-update.sh dist/latest.json
+                                              # with key.pub in packaging/update-key.pub
+    minisign -S -l -W -s key -m dist/latest.json -x latest.json.legacy.minisig
+
+The secret half of the key was thrown away; nothing else is signed with it.

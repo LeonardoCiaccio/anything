@@ -2,22 +2,30 @@ name: CI
 
 on:
   # Not for changes that the tests cannot tell apart: documentation and the
-  # files that only matter when a release is packaged.
+  # files that only matter when a release is packaged. Two files under
+  # packaging/ are more than that: the key that is built into the program,
+  # and the script that the program runs to replace itself.
   push:
     branches: [main]
-    paths-ignore:
-      - "**.md"
-      - "LICENSE"
-      - "docs/**"
-      - "packaging/**"
-      - ".github/workflows/release.yml"
+    paths:
+      - "**"
+      - "!**.md"
+      - "!LICENSE"
+      - "!docs/**"
+      - "!packaging/**"
+      - "packaging/update-key.pub"
+      - "packaging/linux/**"
+      - "!.github/workflows/release.yml"
   pull_request:
-    paths-ignore:
-      - "**.md"
-      - "LICENSE"
-      - "docs/**"
-      - "packaging/**"
-      - ".github/workflows/release.yml"
+    paths:
+      - "**"
+      - "!**.md"
+      - "!LICENSE"
+      - "!docs/**"
+      - "!packaging/**"
+      - "packaging/update-key.pub"
+      - "packaging/linux/**"
+      - "!.github/workflows/release.yml"
   workflow_dispatch:
 
 concurrency:
@@ -94,6 +102,10 @@ jobs:
           # file table of a drive takes: there, the tests that do so must
           # not skip themselves.
           ANYTHING_REQUIRE_FILE_TABLE: ${{ runner.os == 'Windows' && '1' || '' }}
+          # Asking for the newest version goes over the network and is
+          # believed by the certificates that the system trusts, which only
+          # a real system can show to work.
+          ANYTHING_TEST_NETWORK: "1"
       # The tests above built the program; it has to read a picture here,
       # or the recognition tests have tested nothing.
       - name: Text recognition on this runner

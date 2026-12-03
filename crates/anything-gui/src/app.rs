@@ -18,8 +18,9 @@ use crate::icons::{self, Symbol};
 use crate::platform;
 use crate::preview::{PreviewAction, PreviewPane};
 use crate::results::{ResultSet, ResultsView, RowAction};
-use crate::settings::{SettingsDialog, Welcome};
+use crate::settings::{self, SettingsDialog, Welcome};
 use crate::theme::{self, Palette, ThemeChoice};
+use crate::update::{self, News, Updater};
 use crate::workers::Latest;
 
 /// Interface state remembered between runs.
@@ -186,6 +187,8 @@ struct Toast {
     text: String,
     error: bool,
     since: Instant,
+    /// How long it stays.
+    lifetime: Duration,
 }
 
 /// How a new window comes up.
@@ -248,6 +251,7 @@ pub struct AnythingApp {
     asking_about_closing: bool,
     /// The answer to "start when I sign in?" in that question.
     closing_start_at_login: bool,
+    updater: Updater,
 }
 
 const SEARCH_BOX: &str = "anything-search-box";
@@ -260,6 +264,7 @@ impl AnythingApp {
         cc: &eframe::CreationContext<'_>,
         engine: Arc<Engine>,
         desktop: Desktop,
+        updater: Updater,
         start: Start,
     ) -> Self {
         let ctx = &cc.egui_ctx;
@@ -308,6 +313,7 @@ impl AnythingApp {
             x11_window: None,
             asking_about_closing: false,
             closing_start_at_login: false,
+            updater,
             engine,
         };
         if start.settings {
@@ -468,7 +474,36 @@ impl AnythingApp {
             text: text.into(),
             error,
             since: Instant::now(),
+            lifetime: Duration::from_millis(if error { 5000 } else { 1600 }),
         });
+    }
+
+    /// The strip that tells of a new version, and what was asked for in it.
+    fn update_notice(&mut self, ui: &mut Ui, palette: &Palette) {
+        let view = self.updater.view();
+        if let Some(News::Updated(version)) = &view.news {
+            self.toast(format!("Anything is now version {version}"), false);
+            if let Some(toast) = &mut self.toast {
+                toast.lifetime = Duration::from_millis(5000);
+            }
+            self.updater.dismiss_news();
+        }
+        if !update::ui::notice_wanted(&view) {
+            return;
+        }
+        let action = egui::Panel::bottom("update")
+            .show(ui, |ui| {
+                update::ui::notice(ui, &self.updater, &view, palette)
+            })
+            .inner;
+        self.follow(action);
+    }
+
+    /// Do what the user asked for in a notice about new versions.
+    fn follow(&mut self, action: Option<update::ui::Action>) {
+        if let Some(update::ui::Action::Open(url)) = action {
+            self.launch(move || platform::open_link(&url));
+        }
     }
 
     /// Housekeeping at the start of every frame.
@@ -1233,8 +1268,7 @@ impl AnythingApp {
         let Some(toast) = &self.toast else {
             return;
         };
-        let lifetime = Duration::from_millis(if toast.error { 5000 } else { 1600 });
-        if toast.since.elapsed() >= lifetime {
+        if toast.since.elapsed() >= toast.lifetime {
             self.toast = None;
             return;
         }
@@ -1405,6 +1439,7 @@ impl eframe::App for AnythingApp {
         }
 
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui, &palette, needs_welcome));
+        self.update_notice(ui, &palette);
         if needs_welcome {
             egui::CentralPanel::default()
                 .show(ui, |ui| self.welcome.ui(ui, &self.engine, &palette));
@@ -1441,16 +1476,19 @@ impl eframe::App for AnythingApp {
 
         let status = self.status.clone();
         let typo_tolerance = self.state.typo_tolerance;
-        if self.settings.ui(
-            &ctx,
-            &self.engine,
-            &self.desktop,
-            &status,
-            &mut self.state,
-            &palette,
-        ) {
+        let program = settings::Program {
+            engine: &self.engine,
+            desktop: &self.desktop,
+            updater: &self.updater,
+        };
+        if self
+            .settings
+            .ui(&ctx, &program, &status, &mut self.state, &palette)
+        {
             self.toast("Settings saved", false);
         }
+        let link = self.settings.take_link();
+        self.follow(link.map(update::ui::Action::Open));
         self.closing_question(&ctx, &palette);
         if self.state.typo_tolerance != typo_tolerance {
             self.submit_search(true);

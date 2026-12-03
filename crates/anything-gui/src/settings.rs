@@ -15,6 +15,7 @@ use crate::desktop::hotkey::Hotkey;
 use crate::desktop::{Desktop, HotkeyState, Prefs};
 use crate::platform;
 use crate::theme::{Palette, ThemeChoice};
+use crate::update::{self, Updater};
 
 /// Runs the native folder dialog without blocking the interface.
 #[derive(Default)]
@@ -88,6 +89,14 @@ struct Before {
     typo_tolerance: bool,
     prefs: Prefs,
     starts_at_login: bool,
+    looks_for_updates: bool,
+}
+
+/// The parts of the program that the settings are about.
+pub struct Program<'a> {
+    pub engine: &'a Arc<Engine>,
+    pub desktop: &'a Desktop,
+    pub updater: &'a Updater,
 }
 
 pub struct SettingsDialog {
@@ -109,6 +118,8 @@ pub struct SettingsDialog {
     /// What this computer has for reading scans; looked for when the
     /// Indexing page is first shown.
     recognizer: Option<Option<Recognizer>>,
+    /// A page that the user asked to see in the browser.
+    link: Option<String>,
 }
 
 impl SettingsDialog {
@@ -127,7 +138,13 @@ impl SettingsDialog {
             recording: false,
             recording_hint: None,
             recognizer: None,
+            link: None,
         }
+    }
+
+    /// A page that was asked for in the dialog, to be opened once.
+    pub fn take_link(&mut self) -> Option<String> {
+        self.link.take()
     }
 
     pub fn is_open(&self) -> bool {
@@ -170,10 +187,19 @@ impl SettingsDialog {
     }
 
     /// Put back what took effect while the dialog was open.
-    fn restore(&mut self, ctx: &egui::Context, desktop: &Desktop, state: &mut UiState) {
+    fn restore(
+        &mut self,
+        ctx: &egui::Context,
+        desktop: &Desktop,
+        updater: &Updater,
+        state: &mut UiState,
+    ) {
         let Some(before) = self.before.take() else {
             return;
         };
+        if updater.view().automatic != before.looks_for_updates {
+            updater.set_automatic(before.looks_for_updates);
+        }
         if state.theme != before.theme {
             state.theme = before.theme;
             state.theme.apply(ctx);
@@ -209,8 +235,7 @@ impl SettingsDialog {
     pub fn ui(
         &mut self,
         ctx: &egui::Context,
-        engine: &Arc<Engine>,
-        desktop: &Desktop,
+        program: &Program,
         status: &Status,
         state: &mut UiState,
         palette: &Palette,
@@ -218,12 +243,14 @@ impl SettingsDialog {
         if !self.open {
             return false;
         }
+        let (engine, desktop, updater) = (program.engine, program.desktop, program.updater);
         if self.before.is_none() {
             self.before = Some(Before {
                 theme: state.theme,
                 typo_tolerance: state.typo_tolerance,
                 prefs: desktop.prefs(),
                 starts_at_login: self.starts_at_login,
+                looks_for_updates: updater.view().automatic,
             });
         }
         if let Some(path) = self.picker.poll() {
@@ -305,6 +332,13 @@ impl SettingsDialog {
                             appearance_section(ui, ctx, state);
                             ui.add_space(12.0);
                             self.background_section(ui, desktop, palette);
+                            ui.add_space(12.0);
+                            section_title(ui, "New versions");
+                            if let Some(update::ui::Action::Open(url)) =
+                                update::ui::settings_section(ui, updater, palette)
+                            {
+                                self.link = Some(url);
+                            }
                         }
                     }
                 });
@@ -365,7 +399,7 @@ impl SettingsDialog {
         // recording, is not also a key for the dialog.
         let dismissed = response.should_close() && !self.picker.is_open() && !was_recording;
         if close || dismissed {
-            self.restore(ctx, desktop, state);
+            self.restore(ctx, desktop, updater, state);
             self.open = false;
             self.recording = false;
         }

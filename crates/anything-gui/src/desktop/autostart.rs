@@ -32,6 +32,11 @@ impl Program {
         Some(Program { exe, args })
     }
 
+    /// The arguments with which this program finds its index again.
+    pub fn args(&self) -> &[String] {
+        &self.args
+    }
+
     /// Is the program started when the user signs in?
     pub fn starts_at_login(&self) -> bool {
         platform::command()

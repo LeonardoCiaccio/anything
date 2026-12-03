@@ -187,6 +187,13 @@ impl Desktop {
         }
     }
 
+    /// Have the window look again at what it shows, if there is a window.
+    pub fn wake(&self) {
+        if let Some(ctx) = &*self.inner.ctx.lock().unwrap() {
+            ctx.request_repaint();
+        }
+    }
+
     /// Like [`Self::send`], with proof that the user asked.
     pub fn send_with(&self, command: Command, activation: Activation) {
         if activation != Activation::default() {

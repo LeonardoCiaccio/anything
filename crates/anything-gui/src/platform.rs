@@ -17,6 +17,14 @@ pub fn open_path(path: &str) -> Result<(), String> {
     })
 }
 
+/// Open a web page in the browser.
+pub fn open_link(url: &str) -> Result<(), String> {
+    open::that_detached(url).map_err(|e| {
+        log::warn!("cannot open {url}: {e}");
+        format!("Cannot open {url}. Is a web browser installed?")
+    })
+}
+
 /// Open a PDF at a page (counted from 1), when its viewer can be told the
 /// page; otherwise as [`open_path`] does.
 pub fn open_at_page(path: &str, page: u32) -> Result<(), String> {
