@@ -12,7 +12,8 @@
 // To look at single moments instead:
 //   node render.js … --at 12.5,30 --out <folder>     pictures of these seconds
 //
-// Needs Playwright with its Chromium, and ffmpeg with libx264 and libwebp.
+// Needs Playwright with its Chromium, ffmpeg with libx264, and Python with
+// Pillow.
 "use strict";
 const { chromium } = require("playwright");
 const { spawn, spawnSync } = require("child_process");
@@ -125,15 +126,15 @@ function size(folder) {
   made([
     "-vf", "scale=out_color_matrix=bt709:out_range=tv:flags=lanczos,format=yuv420p",
     "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
-    "-c:v", "libx264", "-preset", "slow", "-crf", String(options.crf || 18), "-aq-mode", "3",
+    "-c:v", "libx264", "-preset", "slow", "-crf", String(options.crf || 21), "-aq-mode", "3",
     "-movflags", "+faststart", path.join(out, "demo.mp4"),
   ]);
-  // The moving picture: only what changed from one picture to the next is
-  // written, so what stands still costs nothing.
-  made([
-    "-vf", `fps=${options.webpfps || 15},scale=${options.webpwidth || 880}:-2:flags=lanczos`,
-    "-c:v", "libwebp_anim", "-lossless", "0", "-quality", String(options.webpquality || 90),
-    "-compression_level", "6", "-loop", "0", "-an", path.join(out, "demo.webp"),
-  ]);
+  // The moving picture, by webp.py, which says why not by ffmpeg.
+  const moving = spawnSync("python3", [
+    path.join(__dirname, "webp.py"), master, path.join(out, "demo.webp"),
+    "--fps", String(options.webpfps || 15), "--width", String(options.webpwidth || 880),
+    "--quality", String(options.webpquality || 80),
+  ], { stdio: "inherit" });
+  if (moving.status !== 0) process.exit(1);
   if (!options.master) fs.rmSync(master);
 })();
