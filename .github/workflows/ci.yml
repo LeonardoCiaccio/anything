@@ -75,7 +75,8 @@ jobs:
     name: Test (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     # A test that hangs must not run for the six hours a job is allowed.
-    timeout-minutes: 45
+    # (Filming for the demo video builds the program a second time.)
+    timeout-minutes: ${{ inputs.demo && 90 || 45 }}
     strategy:
       fail-fast: false
       matrix:
@@ -232,8 +233,10 @@ jobs:
       - name: Pictures for the demo video
         if: ${{ !cancelled() && runner.os == 'macOS' && inputs.demo }}
         run: |
-          cargo build --release --locked -p anything -p anything-cli
-          packaging/macos/package.sh target/release "$RUNNER_TEMP/demo-dist"
+          # The profile "fast": optimised like a release, and built in half
+          # the time, which on the Intel runner is a quarter of an hour.
+          cargo build --profile fast --locked -p anything -p anything-cli
+          packaging/macos/package.sh target/fast "$RUNNER_TEMP/demo-dist"
           mkdir "$RUNNER_TEMP/demo-app"
           tar -xzf "$RUNNER_TEMP"/demo-dist/*.tar.gz -C "$RUNNER_TEMP/demo-app" --strip-components=1
           scripts/demo/mac-shots.sh "$RUNNER_TEMP/demo-app/Anything.app" "$RUNNER_TEMP/mac/demo"
