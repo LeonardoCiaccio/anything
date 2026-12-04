@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Anything</title>
+  <!--
+    The icon of Anything. A magnifier for searching, a bolt in its lens for
+    how fast it is, and lines of text that fly into it for what it searches:
+    names and the words inside files. The orange word is the one it found.
+
+    The icon files under assets/ are made from this drawing and from
+    logo-small.svg, by the example "make_icons" of the crate anything-gui.
+  -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3FA0FF"/>
+      <stop offset="0.5" stop-color="#4F5BF0"/>
+      <stop offset="1" stop-color="#7A2FE8"/>
+    </linearGradient>
+    <radialGradient id="shine" cx="0.25" cy="0.1" r="0.9">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.28"/>
+      <stop offset="0.6" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="line" gradientUnits="userSpaceOnUse" x1="70" y1="0" x2="330" y2="0">
+      <stop offset="0" stop-color="#fff" stop-opacity="0"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0.95"/>
+    </linearGradient>
+    <linearGradient id="bolt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFEE7A"/>
+      <stop offset="1" stop-color="#FFA41C"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2B2F9E" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#1B1464" stop-opacity="0.6"/>
+    </linearGradient>
+  </defs>
+  <g id="tile-of-the-icon">
+    <rect width="1024" height="1024" rx="230" fill="url(#tile)"/>
+    <rect width="1024" height="1024" rx="230" fill="url(#shine)"/>
+  </g>
+  <g transform="translate(16 18)">
+    <!-- Lines of text on their way into the lens. -->
+    <g id="lines-of-text">
+      <rect x="150" y="318" width="210" height="46" rx="23" fill="url(#line)"/>
+      <rect x="70" y="430" width="150" height="46" rx="23" fill="url(#line)"/>
+      <rect x="244" y="430" width="102" height="46" rx="23" fill="url(#bolt)"/>
+      <rect x="186" y="542" width="184" height="46" rx="23" fill="url(#line)"/>
+    </g>
+    <g id="magnifier">
+      <line x1="752" y1="614" x2="872" y2="734" stroke="#fff" stroke-width="92" stroke-linecap="round"/>
+      <circle cx="596" cy="453" r="212" fill="url(#glass)" stroke="#fff" stroke-width="66"/>
+    </g>
+    <path id="the-bolt" d="M636 292 L490 482 H582 L552 614 L702 420 H608 Z" fill="url(#bolt)" stroke="url(#bolt)" stroke-width="20" stroke-linejoin="round"/>
+  </g>
+</svg>

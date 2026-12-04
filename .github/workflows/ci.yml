@@ -2,9 +2,11 @@ name: CI
 
 on:
   # Not for changes that the tests cannot tell apart: documentation and the
-  # files that only matter when a release is packaged. Two files under
+  # files that only matter when a release is packaged. Some files under
   # packaging/ are more than that: the key that is built into the program,
-  # and the script that the program runs to replace itself.
+  # the script that the program runs to replace itself on Linux, and what
+  # makes the application for a Mac and describes a release, which the
+  # tests there use to let the application replace itself.
   push:
     branches: [main]
     paths:
@@ -15,6 +17,8 @@ on:
       - "!packaging/**"
       - "packaging/update-key.pub"
       - "packaging/linux/**"
+      - "packaging/macos/**"
+      - "packaging/release-manifest.py"
       - "!.github/workflows/release.yml"
   pull_request:
     paths:
@@ -25,8 +29,15 @@ on:
       - "!packaging/**"
       - "packaging/update-key.pub"
       - "packaging/linux/**"
+      - "packaging/macos/**"
+      - "packaging/release-manifest.py"
       - "!.github/workflows/release.yml"
   workflow_dispatch:
+    inputs:
+      demo:
+        description: Also take the pictures of the application on a Mac that the demo video shows
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -64,7 +75,8 @@ jobs:
     name: Test (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     # A test that hangs must not run for the six hours a job is allowed.
-    timeout-minutes: 45
+    # (Filming for the demo video builds the program a second time.)
+    timeout-minutes: ${{ inputs.demo && 90 || 45 }}
     strategy:
       fail-fast: false
       matrix:
@@ -73,6 +85,11 @@ jobs:
             os: ubuntu-latest
           - name: Windows
             os: windows-latest
+          # Both kinds of Mac: Apple's own processors, and Intel's.
+          - name: macOS
+            os: macos-latest
+          - name: macOS on Intel
+            os: macos-15-intel
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust
@@ -80,9 +97,10 @@ jobs:
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
       - uses: Swatinem/rust-cache@v2
-      # Scanned documents are read by Tesseract on Linux and by Windows
-      # itself on Windows. Without a recogniser those tests skip themselves,
-      # which is why the last step makes sure that there was one.
+      # Scanned documents are read by Tesseract on Linux, and by the system
+      # itself on Windows and on a Mac. Without a recogniser those tests
+      # skip themselves, which is why a later step makes sure that there
+      # was one.
       - name: Install Tesseract
         if: runner.os == 'Linux'
         run: |
@@ -113,3 +131,119 @@ jobs:
         run: |
           ./target/debug/anything-cli extract crates/anything-core/tests/fixtures/ocr/note.png | tee note.txt
           grep -qi "walrus exhibition" note.txt
+          # What this recogniser makes of pages that are the wrong way up
+          # (to be read here; the tests say what has to work).
+          for page in upside-down.png upside-down-page.png; do
+            ./target/debug/anything-cli extract "crates/anything-core/tests/fixtures/ocr/$page" | head -n 12 || true
+          done
+      # On a Mac the program is an application: put together as a release
+      # puts it together, and looked at.
+      - name: The application for a Mac
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --locked --config .github/cargo-ci.toml -p anything -p anything-cli
+          packaging/macos/package.sh target/debug "$RUNNER_TEMP/dist"
+          ls -l "$RUNNER_TEMP/dist"
+          mkdir -p "$RUNNER_TEMP/mac"
+          # The icon, read back by the system's own tools.
+          iconutil -c iconset assets/anything.icns -o "$RUNNER_TEMP/anything.iconset"
+          ls "$RUNNER_TEMP/anything.iconset"
+          test "$(ls "$RUNNER_TEMP/anything.iconset" | wc -l | tr -d ' ')" = 10
+          sips -s format png assets/anything.icns --out "$RUNNER_TEMP/mac/icon-as-macos-draws-it.png"
+          # The archive holds what an installed copy expects to find in it.
+          mkdir "$RUNNER_TEMP/unpacked"
+          tar -xzf "$RUNNER_TEMP"/dist/*.tar.gz -C "$RUNNER_TEMP/unpacked" --strip-components=1
+          app="$RUNNER_TEMP/unpacked/Anything.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv --verbose=2 "$app" 2>&1 | grep -E "Identifier|Signature|Format|Info.plist"
+          test "$("$app/Contents/MacOS/anything" --version)" = "anything $(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          # What macOS itself says to opening it (a release without a
+          # certificate is turned away, which is what the README explains).
+          spctl --assess --type execute --verbose=4 "$app" || true
+          # The disk image holds the application and the way to Applications.
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/image" "$RUNNER_TEMP"/dist/*.dmg
+          ls -l "$RUNNER_TEMP/image"
+          test -d "$RUNNER_TEMP/image/Anything.app"
+          test "$(readlink "$RUNNER_TEMP/image/Applications")" = /Applications
+          codesign --verify --deep --strict "$RUNNER_TEMP/image/Anything.app"
+          # Installed the way people do it: dragged out of the image.
+          mkdir "$RUNNER_TEMP/Applications"
+          cp -R "$RUNNER_TEMP/image/Anything.app" "$RUNNER_TEMP/Applications/"
+          hdiutil detach "$RUNNER_TEMP/image"
+      # Signing with a certificate, as a release with one does it; the
+      # certificate is made here and worth nothing.
+      - name: Signing with a certificate from a file
+        if: runner.os == 'macOS'
+        run: |
+          cd "$RUNNER_TEMP"
+          cat > trial.cnf <<'EOF'
+          [req]
+          distinguished_name = name
+          x509_extensions = usage
+          prompt = no
+          [name]
+          CN = Anything Trial
+          [usage]
+          keyUsage = critical, digitalSignature
+          extendedKeyUsage = critical, codeSigning
+          basicConstraints = critical, CA:false
+          EOF
+          /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 2 -config trial.cnf \
+            -keyout trial.key -out trial.crt
+          /usr/bin/openssl pkcs12 -export -inkey trial.key -in trial.crt -name "Anything Trial" \
+            -passout pass:trial -out trial.p12
+          export MACOS_CERTIFICATE="$(base64 -i trial.p12)" MACOS_CERTIFICATE_PASSWORD=trial
+          security list-keychains -d user > keychains-before.txt
+          "$GITHUB_WORKSPACE/packaging/macos/package.sh" "$GITHUB_WORKSPACE/target/debug" "$RUNNER_TEMP/dist-signed"
+          mkdir signed
+          tar -xzf dist-signed/*.tar.gz -C signed --strip-components=1
+          for signed in signed/Anything.app signed/Anything.app/Contents/MacOS/anything-cli dist-signed/*.dmg; do
+            codesign -dv --verbose=4 "$signed" 2>&1 | tee signature.txt
+            grep -q "Authority=Anything Trial" signature.txt
+            grep -q "Timestamp=" signature.txt
+          done
+          # The hardened runtime, which notarizing asks for.
+          codesign -dv --verbose=4 signed/Anything.app 2>&1 | grep -q "flags=.*runtime"
+          # Nothing of the signing is left behind.
+          security list-keychains -d user | diff keychains-before.txt -
+          test "$(signed/Anything.app/Contents/MacOS/anything --version)" != ""
+      - name: The window on a Mac
+        if: runner.os == 'macOS'
+        run: scripts/mac/window-test.sh "$RUNNER_TEMP/Applications/Anything.app" "$RUNNER_TEMP/mac"
+      # From the click on "Install and restart" to the new version running:
+      # the application installed above, and a build that says it is a
+      # later version, packaged and served as a release.
+      - name: A new version installs itself on a Mac
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew install minisign
+          test -d "$RUNNER_TEMP/Applications/Anything.app"
+          sed -i '' 's/^version = ".*"$/version = "99.0.0"/' Cargo.toml
+          cargo build --config .github/cargo-ci.toml -p anything -p anything-cli
+          packaging/macos/package.sh target/debug "$RUNNER_TEMP/newer"
+          git checkout Cargo.toml Cargo.lock
+          scripts/mac/update-test.sh "$RUNNER_TEMP/Applications/Anything.app" \
+            "$RUNNER_TEMP"/newer/*.tar.gz 99.0.0 "$RUNNER_TEMP/mac"
+      # The pictures of the application on a Mac in the demo video of the
+      # README: only when the workflow is started by hand and asked for them.
+      # (A build as a release is, so that the times it shows are the real ones.)
+      - name: Pictures for the demo video
+        if: ${{ !cancelled() && runner.os == 'macOS' && inputs.demo }}
+        run: |
+          # The profile "fast": optimised like a release, and built in half
+          # the time, which on the Intel runner is a quarter of an hour.
+          cargo build --profile fast --locked -p anything -p anything-cli
+          packaging/macos/package.sh target/fast "$RUNNER_TEMP/demo-dist"
+          mkdir "$RUNNER_TEMP/demo-app"
+          tar -xzf "$RUNNER_TEMP"/demo-dist/*.tar.gz -C "$RUNNER_TEMP/demo-app" --strip-components=1
+          scripts/demo/mac-shots.sh "$RUNNER_TEMP/demo-app/Anything.app" "$RUNNER_TEMP/mac/demo"
+      - name: Keep the screenshots
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: mac-${{ matrix.os }}
+          path: ${{ runner.temp }}/mac
+          if-no-files-found: warn

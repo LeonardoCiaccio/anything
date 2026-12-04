@@ -1,6 +1,6 @@
 name: Release
 
-# Builds the downloads for Linux and Windows.
+# Builds the downloads for Linux, Windows and macOS.
 #
 # Pushing a tag such as v0.2.0, or running the workflow by hand with
 # "publish" ticked, publishes them as a GitHub release, which is also where
@@ -132,9 +132,73 @@ jobs:
           path: bin/*
           if-no-files-found: error
 
+  macos:
+    name: Build for macOS
+    needs: check
+    runs-on: macos-latest
+    outputs:
+      notarized: ${{ steps.package.outputs.notarized }}
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      # The oldest macOS that the programs run on (11, Big Sur).
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      # A Developer ID certificate, and what notarizing takes; without
+      # them the application is signed without a name.
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      MACOS_SIGN_IDENTITY: ${{ vars.MACOS_SIGN_IDENTITY }}
+      MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+      MACOS_NOTARY_KEY_ID: ${{ vars.MACOS_NOTARY_KEY_ID }}
+      MACOS_NOTARY_ISSUER: ${{ vars.MACOS_NOTARY_ISSUER }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      # Once for Apple's processors and once for Intel's …
+      - run: cargo build --release --locked -p anything -p anything-cli --target aarch64-apple-darwin
+      - run: cargo build --release --locked -p anything -p anything-cli --target x86_64-apple-darwin
+      # … made into programs that hold both.
+      - name: One program for both kinds of Mac
+        run: |
+          mkdir bin
+          for program in anything anything-cli; do
+            lipo -create -output "bin/$program" \
+              "target/aarch64-apple-darwin/release/$program" \
+              "target/x86_64-apple-darwin/release/$program"
+            lipo -archs "bin/$program"
+            test "$(lipo -archs "bin/$program" | wc -w | tr -d ' ')" = 2
+          done
+      - name: The programs start
+        run: |
+          test "$(bin/anything --version)" = "anything $VERSION"
+          test "$(bin/anything-cli --version)" = "anything-cli $VERSION"
+          # The half for the other processor, where this machine can run it.
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            test "$(arch -x86_64 bin/anything-cli --version)" = "anything-cli $VERSION"
+          fi
+      - name: Disk image and archive
+        id: package
+        run: |
+          packaging/macos/package.sh bin dist
+          codesign -dv --verbose=2 dist/*.dmg 2>&1 || true
+          # For the page of the release: does macOS open this without asking?
+          if packaging/macos/sign.sh --configured && packaging/macos/sign.sh --notary-configured; then
+            xcrun stapler validate dist/*.dmg
+            echo "notarized=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: dist/*
+          if-no-files-found: error
+
   publish:
     name: Package and publish
-    needs: [check, linux, windows]
+    needs: [check, linux, windows, macos]
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.check.outputs.version }}
@@ -153,6 +217,10 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: linux
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos
           path: dist
       - uses: actions/download-artifact@v8
         with:
@@ -187,6 +255,8 @@ jobs:
           packaging/sign-update.sh dist/latest.json
           cat dist/latest.json
       - name: Release notes
+        env:
+          MACOS_NOTARIZED: ${{ needs.macos.outputs.notarized }}
         run: packaging/release-notes.sh "$VERSION" > "$RUNNER_TEMP/notes.md" && cat "$RUNNER_TEMP/notes.md"
       - uses: actions/upload-artifact@v7
         with:

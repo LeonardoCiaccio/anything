@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Anything</string>
+	<key>CFBundleExecutable</key>
+	<string>anything</string>
+	<key>CFBundleIconFile</key>
+	<string>anything</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.prash-p.anything</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Anything</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.productivity</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright © 2026 prash-p. MIT License.</string>
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Anything reads the files in the folders you have it index, so that you can find them by what is in them. Nothing leaves this computer.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Anything reads the files in the folders you have it index, so that you can find them by what is in them. Nothing leaves this computer.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Anything reads the files in the folders you have it index, so that you can find them by what is in them. Nothing leaves this computer.</string>
+	<key>NSFileProviderDomainUsageDescription</key>
+	<string>Anything reads the files in the folders you have it index, so that you can find them by what is in them. Nothing leaves this computer.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Anything reads the files in the folders you have it index, so that you can find them by what is in them. Nothing leaves this computer.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Anything reads the files in the folders you have it index, so that you can find them by what is in them. Nothing leaves this computer.</string>
+</dict>
+</plist>

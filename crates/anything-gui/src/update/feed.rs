@@ -329,6 +329,17 @@ pub mod testing {
                     "url": format!("{base}/anything-{version}.tar.gz"),
                     "size": archive.len(), "sha256": sha256_hex(archive),
                 },
+                // One download for both kinds of Mac.
+                {
+                    "platform": "macos-aarch64", "kind": "archive",
+                    "url": format!("{base}/anything-{version}-macos.tar.gz"),
+                    "size": archive.len(), "sha256": sha256_hex(archive),
+                },
+                {
+                    "platform": "macos-x86_64", "kind": "archive",
+                    "url": format!("{base}/anything-{version}-macos.tar.gz"),
+                    "size": archive.len(), "sha256": sha256_hex(archive),
+                },
             ],
         }))
         .unwrap()

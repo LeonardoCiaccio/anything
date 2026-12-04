@@ -1,10 +1,11 @@
 //! Text recognition (OCR): reading the words in scanned documents and
 //! pictures.
 //!
-//! Anything does not bring a recogniser of its own. On Windows it uses the
-//! one that is part of the system; elsewhere it runs [Tesseract] when that
-//! is installed. Without either, scans and pictures are simply found by
-//! their names, as before.
+//! Anything does not bring a recogniser of its own. On Windows and on
+//! macOS it uses the one that is part of the system; elsewhere, and where
+//! the system's is of no use, it runs [Tesseract] when that is installed.
+//! Without either, scans and pictures are simply found by their names, as
+//! before.
 //!
 //! A page is turned into a grey picture ([`picture`]), read by the
 //! recogniser, and comes back as lines of [`Word`]s that know where they
@@ -17,6 +18,8 @@
 pub mod cache;
 pub(crate) mod picture;
 mod tesseract;
+#[cfg(target_os = "macos")]
+mod vision;
 #[cfg(windows)]
 mod winrt;
 
@@ -175,6 +178,8 @@ enum Backend {
     },
     /// `Windows.Media.Ocr`.
     Windows,
+    /// The Vision framework.
+    MacOs,
 }
 
 /// A recogniser found on this computer.
@@ -283,7 +288,8 @@ pub fn how_to_get_one() -> &'static str {
          (Settings, Time & language, Language & region, then the options of a language). \
          Tesseract works as well, once installed."
     } else if cfg!(target_os = "macos") {
-        "Install Tesseract, for example with: brew install tesseract"
+        "macOS reads scans by itself; that it does not here is unusual. \
+         Tesseract works as well, once installed: brew install tesseract"
     } else {
         "Install Tesseract and the data for your languages, for example with: \
          sudo apt install tesseract-ocr tesseract-ocr-eng \
@@ -305,6 +311,10 @@ impl Recognizer {
     pub fn detect() -> Option<Recognizer> {
         #[cfg(windows)]
         if let Some(found) = winrt::detect() {
+            return Some(found);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(found) = vision::detect() {
             return Some(found);
         }
         tesseract::detect(None)
@@ -336,6 +346,15 @@ impl Recognizer {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn macos(available: Vec<String>) -> Recognizer {
+        Recognizer {
+            backend: Backend::MacOs,
+            name: "macOS".into(),
+            available,
+        }
+    }
+
     /// The languages to read with: the wanted ones that are available, or
     /// those of the system when none is wanted (or none of them available).
     /// Never empty for a recogniser that [`Self::detect`] returned.
@@ -359,6 +378,7 @@ impl Recognizer {
                     .into_iter()
                     .collect()
             }
+            Backend::MacOs => choose_tags(&self.available, wanted, &system_languages()),
         }
     }
 
@@ -367,7 +387,7 @@ impl Recognizer {
     pub fn resolve(&self, want: &str) -> Option<String> {
         match &self.backend {
             Backend::Tesseract { .. } => tesseract::tesseract_code(&self.available, want),
-            Backend::Windows => best_tag_match(&self.available, want),
+            Backend::Windows | Backend::MacOs => best_tag_match(&self.available, want),
         }
     }
 
@@ -376,6 +396,7 @@ impl Recognizer {
         match &self.backend {
             Backend::Tesseract { .. } => tesseract::MAX_LANGUAGES,
             Backend::Windows => 1,
+            Backend::MacOs => MAX_TAGS,
         }
     }
 
@@ -389,6 +410,14 @@ impl Recognizer {
             .filter(|code| !matches!(code.as_str(), "osd" | "equ"))
             .map(|code| (code.clone(), language_name(code)))
             .collect();
+        // Two kinds of one language (`en-US`, `en-GB`) are told apart by
+        // their codes.
+        let names: Vec<String> = choices.iter().map(|choice| choice.1.clone()).collect();
+        for (code, name) in &mut choices {
+            if names.iter().filter(|other| *other == name).count() > 1 {
+                *name = format!("{name} ({code})");
+            }
+        }
         choices.sort_by_key(|choice| choice.1.to_lowercase());
         choices
     }
@@ -419,6 +448,7 @@ impl Recognizer {
                 *orientation,
             ),
             Backend::Windows => ("windows", String::new(), false),
+            Backend::MacOs => ("macos", String::new(), false),
         };
         format!(
             "{kind}\t{exe}\t{}\t{}\t{}",
@@ -446,6 +476,7 @@ impl Recognizer {
                 orientation,
             },
             "windows" => Backend::Windows,
+            "macos" => Backend::MacOs,
             _ => return None,
         };
         Some(Recognizer {
@@ -488,6 +519,12 @@ impl Recognizer {
             Backend::Windows => Err(ExtractError::Parse(
                 "the Windows recogniser is not available here".into(),
             )),
+            #[cfg(target_os = "macos")]
+            Backend::MacOs => vision::recognize(picture, languages),
+            #[cfg(not(target_os = "macos"))]
+            Backend::MacOs => Err(ExtractError::Parse(
+                "the macOS recogniser is not available here".into(),
+            )),
         }
     }
 }
@@ -511,9 +548,52 @@ fn best_tag_match(available: &[String], want: &str) -> Option<String> {
         .cloned()
 }
 
+/// How many languages the recogniser of macOS reads together. The first
+/// one decides how doubtful words are corrected.
+const MAX_TAGS: usize = 3;
+
+/// The languages to read with where languages are named by tags (`en-US`):
+/// the wanted ones that are available; without any, the person's own, and
+/// English, which turns up everywhere.
+fn choose_tags(available: &[String], wanted: &[String], system: &[String]) -> Vec<String> {
+    let pick = |list: &[String]| {
+        let mut chosen: Vec<String> = Vec::new();
+        for want in list {
+            if let Some(tag) = best_tag_match(available, want) {
+                if !chosen.contains(&tag) {
+                    chosen.push(tag);
+                }
+            }
+        }
+        chosen
+    };
+    let mut chosen = pick(wanted);
+    if chosen.is_empty() {
+        chosen = pick(system);
+        let english = |tag: &String| tag.to_lowercase().split('-').next() == Some("en");
+        if !chosen.iter().any(english) {
+            chosen.extend(best_tag_match(available, "en"));
+        }
+    }
+    if chosen.is_empty() {
+        chosen.extend(available.first().cloned());
+    }
+    chosen.truncate(MAX_TAGS);
+    chosen
+}
+
 /// The languages the person uses, most important first, as two-letter
 /// codes with an optional region (`de`, `pt-BR`).
 fn system_languages() -> Vec<String> {
+    // On macOS the system knows; a program started from the Finder is told
+    // nothing through its environment.
+    #[cfg(target_os = "macos")]
+    {
+        let preferred = vision::preferred_languages();
+        if !preferred.is_empty() {
+            return preferred;
+        }
+    }
     let mut found = Vec::new();
     for variable in ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"] {
         let Ok(value) = std::env::var(variable) else {
@@ -610,6 +690,47 @@ pub fn language_name(code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn languages_named_by_tags_are_chosen() {
+        let available: Vec<String> = ["en-US", "en-GB", "fr-FR", "de-DE", "zh-Hans"]
+            .iter()
+            .map(|tag| tag.to_string())
+            .collect();
+        let list = |tags: &[&str]| -> Vec<String> { tags.iter().map(|t| t.to_string()).collect() };
+        // What is wanted, in that order, and nothing else.
+        assert_eq!(
+            choose_tags(&available, &list(&["de", "en-GB"]), &list(&["fr-FR"])),
+            ["de-DE", "en-GB"]
+        );
+        // Otherwise the person's own languages, and English.
+        assert_eq!(
+            choose_tags(&available, &[], &list(&["fr-CA", "ja-JP"])),
+            ["fr-FR", "en-US"]
+        );
+        assert_eq!(
+            choose_tags(&available, &list(&["xx"]), &list(&["en-GB"])),
+            ["en-GB"]
+        );
+        // Never more than can be read together, and never none.
+        assert_eq!(
+            choose_tags(&available, &list(&["zh-Hans", "fr", "de", "en"]), &[]).len(),
+            MAX_TAGS
+        );
+        assert_eq!(choose_tags(&list(&["ja-JP"]), &[], &[]), ["ja-JP"]);
+
+        // Two kinds of one language are told apart where they are offered.
+        let recognizer = Recognizer::from_spec("macos\t\t0\tmacOS\ten-US,en-GB,de-DE").unwrap();
+        assert_eq!(recognizer.to_spec(), "macos\t\t0\tmacOS\ten-US,en-GB,de-DE");
+        let names: Vec<String> = recognizer.choices().into_iter().map(|c| c.1).collect();
+        assert_eq!(names, ["English (en-GB)", "English (en-US)", "German"]);
+        assert_eq!(recognizer.max_languages(), MAX_TAGS);
+        assert_eq!(recognizer.resolve("en_gb").as_deref(), Some("en-GB"));
+        assert_eq!(
+            recognizer.id(&list(&["en-US", "de-DE"])),
+            "macos/en-US+de-DE"
+        );
+    }
 
     #[test]
     fn recognised_pages_go_where_they_belong() {

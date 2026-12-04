@@ -505,7 +505,7 @@ impl ResultsView {
                             actions.push(RowAction::Open(index));
                             ui.close();
                         }
-                        if ui.button("Show in folder").clicked() {
+                        if ui.button(crate::platform::SHOW_IN_FOLDER).clicked() {
                             actions.push(RowAction::Reveal(index));
                             ui.close();
                         }

@@ -200,6 +200,17 @@ impl Installer for SystemInstaller {
                     &self.restart_args,
                 )
             }
+            Installation::MacBundle(bundle) => {
+                let folder = work.join("new");
+                install::unpack(file, &folder)?;
+                install::check_unpacked_bundle(&folder, version)?;
+                install::run_replace_bundle(
+                    &folder,
+                    bundle,
+                    &work.join("install.log"),
+                    &self.restart_args,
+                )
+            }
             Installation::Other => {
                 Err("this copy of the program is not one that replaces itself".to_string())
             }

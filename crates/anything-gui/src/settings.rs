@@ -443,10 +443,13 @@ impl SettingsDialog {
                     return;
                 }
                 None => {
-                    self.recording_hint = Some(
+                    self.recording_hint = Some(if cfg!(target_os = "macos") {
+                        "Hold Ctrl or Cmd (and Shift or Option, if you like) and press a \
+                         letter, a digit, Space or a function key."
+                    } else {
                         "Hold Ctrl or Alt (and Shift, if you like) and press a letter, \
-                         a digit, Space or a function key.",
-                    );
+                         a digit, Space or a function key."
+                    });
                 }
             }
         }
@@ -458,10 +461,13 @@ impl SettingsDialog {
         let mut keep_running = prefs.keep_running && prefs.asked_about_closing;
         if ui
             .checkbox(&mut keep_running, "Keep running when the window is closed")
-            .on_hover_text(
+            .on_hover_text(if cfg!(target_os = "macos") {
                 "Anything keeps its index up to date and its window comes back at once. \
-                 Use Quit in the menu of its icon, or Ctrl+Q, to stop it.",
-            )
+                 Use Quit in the menu of its icon in the menu bar, or Cmd+Q, to stop it."
+            } else {
+                "Anything keeps its index up to date and its window comes back at once. \
+                 Use Quit in the menu of its icon, or Ctrl+Q, to stop it."
+            })
             .changed()
         {
             prefs.keep_running = keep_running;
@@ -532,9 +538,11 @@ impl SettingsDialog {
             }
         });
         if self.recording {
-            let hint = self
-                .recording_hint
-                .unwrap_or("For example Alt+Shift+Space or Ctrl+Alt+F. Esc keeps the current one.");
+            let hint = self.recording_hint.unwrap_or(if cfg!(target_os = "macos") {
+                "For example Option+Shift+Space or Ctrl+Cmd+F. Esc keeps the current one."
+            } else {
+                "For example Alt+Shift+Space or Ctrl+Alt+F. Esc keeps the current one."
+            });
             ui.label(RichText::new(hint).color(palette.dim).size(12.5));
         } else {
             match &hotkey {

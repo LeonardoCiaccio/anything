@@ -95,7 +95,40 @@ mod attrs {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod attrs {
+    use std::fs::Metadata;
+    use std::os::macos::fs::MetadataExt;
+
+    /// `UF_HIDDEN`: what the Finder does not show, such as `~/Library`.
+    const HIDDEN: u32 = 0x8000;
+    /// `SF_DATALESS`: the contents are kept elsewhere (iCloud Drive and
+    /// other cloud storage with "optimised" storage).
+    const DATALESS: u32 = 0x4000_0000;
+
+    pub fn flags_hidden(flags: u32) -> bool {
+        flags & HIDDEN != 0
+    }
+
+    pub fn flags_offline(flags: u32) -> bool {
+        flags & DATALESS != 0
+    }
+
+    pub fn hidden(m: &Metadata) -> bool {
+        flags_hidden(m.st_flags())
+    }
+
+    pub fn reparse(_: &Metadata) -> bool {
+        false
+    }
+
+    /// Cloud placeholders: reading them would trigger a download.
+    pub fn offline(m: &Metadata) -> bool {
+        flags_offline(m.st_flags())
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod attrs {
     use std::fs::Metadata;
 
@@ -110,6 +143,13 @@ mod attrs {
     pub fn offline(_: &Metadata) -> bool {
         false
     }
+}
+
+/// Are the contents of the file at `path` kept somewhere else, so that
+/// reading them would fetch them? Asked once more right before a file is
+/// read: it may have been moved out since it was listed.
+pub fn is_offline(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| attrs::offline(&metadata))
 }
 
 /// Dot-files are hidden by convention on every platform.
@@ -150,11 +190,13 @@ pub(crate) struct Seen {
     pub size: u64,
     /// Nanoseconds since the Unix epoch.
     pub mtime: i64,
-    /// Marked hidden or as a system file (Windows).
+    /// Marked hidden or as a system file (Windows), or hidden from the
+    /// Finder (macOS).
     pub hidden: bool,
     /// A junction or another reparse point (Windows).
     pub reparse: bool,
-    /// A placeholder whose contents are not on this computer (Windows).
+    /// A placeholder whose contents are not on this computer (Windows,
+    /// macOS).
     pub offline: bool,
 }
 
@@ -513,6 +555,47 @@ mod tests {
         let found = run(tmp.path(), &no_unknown, &[]);
         assert_eq!(found["data.xyz"].kind, None);
         assert_eq!(found["a.txt"].kind, Some(ContentKind::Text));
+    }
+
+    /// What the Finder hides (`~/Library` is the one that matters) is
+    /// hidden here too, and files whose contents are in the cloud are told
+    /// by their flag.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn finder_flags() {
+        assert!(attrs::flags_hidden(0x8000));
+        assert!(!attrs::flags_hidden(0x4000_0000));
+        assert!(attrs::flags_offline(0x4000_0020));
+        assert!(!attrs::flags_offline(0x8000));
+
+        let tmp = tempfile::tempdir().unwrap();
+        make_tree(tmp.path());
+        std::fs::create_dir(tmp.path().join("Library")).unwrap();
+        std::fs::write(tmp.path().join("Library/prefs.txt"), "p").unwrap();
+        std::fs::write(tmp.path().join("unseen.txt"), "u").unwrap();
+        for name in ["Library", "unseen.txt"] {
+            let status = std::process::Command::new("/usr/bin/chflags")
+                .arg("hidden")
+                .arg(tmp.path().join(name))
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let found = run(tmp.path(), &options(), &[]);
+        assert!(found.contains_key("a.txt"));
+        assert!(!found.contains_key("Library"));
+        assert!(!found.contains_key("Library/prefs.txt"));
+        assert!(!found.contains_key("unseen.txt"));
+        let with_hidden = WalkOptions {
+            index_hidden: true,
+            ..options()
+        };
+        let found = run(tmp.path(), &with_hidden, &[]);
+        assert!(found.contains_key("Library/prefs.txt"));
+        assert!(found.contains_key("unseen.txt"));
+        // Nothing here is kept in the cloud.
+        assert!(!is_offline(&tmp.path().join("a.txt")));
+        assert!(!is_offline(&tmp.path().join("gone.txt")));
     }
 
     #[test]

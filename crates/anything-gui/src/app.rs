@@ -198,6 +198,10 @@ pub struct Start {
     pub query: Option<String>,
     /// Open the settings.
     pub settings: bool,
+    /// Keep the window off the screen until it is asked for: the program
+    /// was started to run in the background, on a system where it needs a
+    /// window for that (macOS).
+    pub hidden: bool,
 }
 
 /// Where the window is, as far as the user is concerned.
@@ -247,6 +251,8 @@ pub struct AnythingApp {
     x11_window: Option<u32>,
     /// The window was asked to the front and does not have the keyboard yet.
     raise: Option<(Instant, Activation)>,
+    /// The window is new and is to go off the screen at once.
+    hide_at_start: bool,
     /// The "what should closing do?" question is on screen.
     asking_about_closing: bool,
     /// The answer to "start when I sign in?" in that question.
@@ -270,6 +276,13 @@ impl AnythingApp {
         let ctx = &cc.egui_ctx;
         let query = start.query;
         desktop.attach(ctx);
+        #[cfg(target_os = "macos")]
+        {
+            desktop.adopt_window(cc);
+            if start.hidden {
+                desktop.conceal_window();
+            }
+        }
         theme::install(ctx);
         let state: UiState = cc
             .storage
@@ -306,9 +319,14 @@ impl AnythingApp {
             failures: mpsc::channel(),
             // A new window may need the same help to get the keyboard as
             // one that is shown again.
-            raise: Some((Instant::now() + RAISE_FOR, desktop.take_activation())),
+            raise: (!start.hidden).then(|| (Instant::now() + RAISE_FOR, desktop.take_activation())),
+            hide_at_start: start.hidden,
             desktop,
-            presence: Presence::Shown,
+            presence: if start.hidden {
+                Presence::Hidden
+            } else {
+                Presence::Shown
+            },
             can_hide: false,
             x11_window: None,
             asking_about_closing: false,
@@ -334,10 +352,21 @@ impl AnythingApp {
         self.x11_window = x11_window_id(frame);
     }
 
+    /// A window made for a start in the background leaves the screen
+    /// before anybody sees it. The toolkit shows every new window once it
+    /// has drawn it; this request is carried out right after that.
+    fn hide_new_window(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.hide_at_start) && self.presence == Presence::Hidden {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+    }
+
     /// Bring the window to the front and put the cursor in the search box.
     fn show_window(&mut self, ctx: &egui::Context, query: Option<String>) {
         let was_hidden = self.presence == Presence::Hidden;
         self.presence = Presence::Shown;
+        self.hide_at_start = false;
+        self.desktop.come_forward();
         if self.can_hide {
             // Not for windows that cannot be hidden: there is nothing to
             // undo, and Wayland has no way to do it.
@@ -370,6 +399,7 @@ impl AnythingApp {
         if self.can_hide {
             self.presence = Presence::Hidden;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.desktop.step_back();
         } else {
             // The window closes for real; `main` opens a new one when the
             // window is asked for again.
@@ -770,13 +800,13 @@ impl AnythingApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let side = ui.spacing().interact_size.y;
                 if icons::symbol_button(ui, Symbol::Gear, side, true)
-                    .on_hover_text("Settings (Ctrl+,)")
+                    .on_hover_text(format!("Settings ({}+,)", platform::CMD))
                     .clicked()
                 {
                     self.settings.open(&self.engine, &self.desktop);
                 }
                 ui.toggle_value(&mut self.state.show_preview, "Preview")
-                    .on_hover_text("Show the preview pane (Ctrl+P)");
+                    .on_hover_text(format!("Show the preview pane ({}+P)", platform::CMD));
                 ui.separator();
                 changed |= ui
                     .toggle_value(&mut self.state.regex, ".*")
@@ -1246,7 +1276,11 @@ impl AnythingApp {
             ways.push(format!("Press {hotkey} to bring the window back."));
         }
         if self.desktop.tray_visible() {
-            ways.push("Click the Anything icon in the notification area.".to_string());
+            ways.push(if cfg!(target_os = "macos") {
+                "Click the Anything icon in the menu bar, or the one in the Dock.".to_string()
+            } else {
+                "Click the Anything icon in the notification area.".to_string()
+            });
         }
         if !matches!(hotkey, crate::desktop::HotkeyState::Active(_)) {
             ways.push("Start Anything again, as you did the first time.".to_string());
@@ -1414,6 +1448,7 @@ impl eframe::App for AnythingApp {
     /// Runs before every frame, and also while the window is hidden.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.inspect_window(frame);
+        self.hide_new_window(ctx);
         self.handle_commands(ctx);
         self.handle_close(ctx);
         self.keep_raising(ctx);

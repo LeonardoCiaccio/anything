@@ -1,5 +1,6 @@
-//! Life outside the window: the tray icon, the global shortcut, handing over
-//! to an instance that is already running, and starting at login.
+//! Life outside the window: the tray icon (on a Mac, the icon in the menu
+//! bar), the global shortcut, handing over to an instance that is already
+//! running, and starting at login.
 //!
 //! All of these end the same way: somebody asks for the window. [`Desktop`]
 //! collects those requests ([`Command`]) from whatever thread they arrive on
@@ -9,6 +10,8 @@
 pub mod autostart;
 pub mod hotkey;
 pub mod ipc;
+#[cfg(target_os = "macos")]
+mod mac;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod tray;
 #[cfg(windows)]
@@ -124,7 +127,11 @@ struct Inner {
     tray: AtomicBool,
     activation: Mutex<Activation>,
     services: Mutex<Option<Services>>,
+    /// What is left to do when the program ends (see [`Desktop::at_the_end`]).
+    ending: Mutex<Option<Ending>>,
 }
+
+type Ending = Box<dyn FnOnce() + Send>;
 
 /// The program's presence on the desktop. Cheap to clone.
 #[derive(Clone)]
@@ -151,6 +158,7 @@ impl Desktop {
                 tray: AtomicBool::new(false),
                 activation: Mutex::new(Activation::default()),
                 services: Mutex::new(None),
+                ending: Mutex::new(None),
             }),
         }
     }
@@ -169,8 +177,24 @@ impl Desktop {
 
     /// Take the icon out of the tray again. Called when the program ends.
     pub fn stop(&self) {
-        if let Some(services) = self.inner.services.lock().unwrap().take() {
-            services.stop();
+        let services = self.inner.services.lock().unwrap().take();
+        if let Some(services) = services {
+            services.stop(self);
+        }
+    }
+
+    /// What to do when the program ends, however it ends: on a Mac the
+    /// system can end it without going back to `main` (when the user signs
+    /// out, for one).
+    pub fn at_the_end(&self, ending: impl FnOnce() + Send + 'static) {
+        *self.inner.ending.lock().unwrap() = Some(Box::new(ending));
+    }
+
+    /// The program ends: do what was left for this moment, once.
+    pub fn terminated(&self) {
+        let ending = self.inner.ending.lock().unwrap().take();
+        if let Some(ending) = ending {
+            ending();
         }
     }
 
@@ -232,6 +256,45 @@ impl Desktop {
     /// A window exists: requests wake it up.
     pub fn attach(&self, ctx: &egui::Context) {
         *self.inner.ctx.lock().unwrap() = Some(ctx.clone());
+        // On a Mac a window is also what it takes to have menus, an icon
+        // in the menu bar and a shortcut.
+        #[cfg(target_os = "macos")]
+        if self.inner.services.lock().unwrap().is_some() {
+            mac::install(self);
+        }
+    }
+
+    /// Tell which window is the program's, where that helps (macOS).
+    #[cfg(target_os = "macos")]
+    pub fn adopt_window(&self, window: &impl raw_window_handle::HasWindowHandle) {
+        if let Ok(handle) = window.window_handle() {
+            if let raw_window_handle::RawWindowHandle::AppKit(handle) = handle.as_raw() {
+                // SAFETY: the handle of a window that exists holds its view.
+                unsafe { mac::adopt_window(handle.ns_view.as_ptr()) };
+            }
+        }
+    }
+
+    /// Keep the program's window from being seen until it is asked for
+    /// (macOS, where a program in the background still has its window).
+    #[cfg(target_os = "macos")]
+    pub fn conceal_window(&self) {
+        mac::conceal_window();
+    }
+
+    /// The program's window is about to be shown: come to the front as a
+    /// program, where windows do not do that by themselves (macOS).
+    pub fn come_forward(&self) {
+        #[cfg(target_os = "macos")]
+        mac::come_forward();
+    }
+
+    /// The program's window has been taken off the screen: give the
+    /// keyboard back to the program that had it before (macOS; elsewhere
+    /// the window system does that).
+    pub fn step_back(&self) {
+        #[cfg(target_os = "macos")]
+        mac::step_back();
     }
 
     /// The window is gone.
@@ -311,7 +374,7 @@ impl Desktop {
         }
         // The listener reports back whether it got the shortcut.
         let listening = match &*self.inner.services.lock().unwrap() {
-            Some(services) => services.set_hotkey(wanted),
+            Some(services) => services.set_hotkey(self, wanted),
             None => return,
         };
         if !listening && wanted.is_some() {
@@ -330,6 +393,7 @@ impl Desktop {
         }
         #[cfg(not(all(unix, not(target_os = "macos"))))]
         let _ = (x11_window, activation);
+        self.come_forward();
     }
 }
 
@@ -368,6 +432,7 @@ impl Services {
         }
     }
 
+    /// On a Mac everything waits for the window (see `mac::install`).
     #[cfg(target_os = "macos")]
     fn start(_desktop: &Desktop) -> Services {
         Services {}
@@ -375,7 +440,9 @@ impl Services {
 
     /// Pass the wanted shortcut to the listener. `false` when nothing can
     /// listen for keys on this desktop.
-    fn set_hotkey(&self, hotkey: Option<Hotkey>) -> bool {
+    fn set_hotkey(&self, desktop: &Desktop, hotkey: Option<Hotkey>) -> bool {
+        #[cfg(target_os = "macos")]
+        return mac::set_hotkey(desktop, hotkey);
         #[cfg(windows)]
         if let Some(win) = &self.win {
             win.set_hotkey(hotkey);
@@ -386,11 +453,18 @@ impl Services {
             x11.set_hotkey(hotkey);
             return true;
         }
-        let _ = hotkey;
-        false
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (desktop, hotkey);
+            false
+        }
     }
 
-    fn stop(self) {
+    fn stop(self, desktop: &Desktop) {
+        #[cfg(target_os = "macos")]
+        mac::uninstall(desktop);
+        #[cfg(not(target_os = "macos"))]
+        let _ = desktop;
         #[cfg(windows)]
         if let Some(win) = self.win {
             win.stop();
