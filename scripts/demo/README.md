@@ -34,7 +34,10 @@ shows are the times it took.
    a Mac. The CI workflow runs it on GitHub's Macs when it is started by
    hand with **demo** ticked (Actions → CI → Run workflow); the pictures are
    then in the folder `demo` of the artifact `mac-macos-15-intel`, to be
-   unpacked into `pictures/mac`.
+   unpacked into `pictures/mac`. With them are `window.txt` and `dock.txt`,
+   where the window and the icon in the Dock were, by which the video
+   knows where to look. (The artifact `mac-macos-latest` has the same from
+   a Mac with Apple's processor, whose screen on GitHub is a small one.)
 
 4. **The video.** `video/video.html` is the video as a page: where
    everything is at which moment. `video/render.js` opens it in a browser,
