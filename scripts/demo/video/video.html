@@ -431,17 +431,6 @@ const chips = [...$("chips").children];
 // Moments at which the picture changes with a bang: light, and lines that
 // rush past.
 const bangs = [S.instant, S.page, S.scans, S.mistakes, S.power, S.mac, S.end];
-// The time by which the light behind everything drifts: it runs with the
-// clock until the first scene, slows to a halt over a second, and starts
-// again in the same way for the end.
-const drift = (t) => {
-  const a = S.instant - 1.2, b = S.instant - 0.2, c = S.end - 0.4, e = S.end + 0.6;
-  let d = Math.min(t, a);
-  if (t > a) d += Math.min(t, b) - a - (Math.min(t, b) - a) ** 2 / (2 * (b - a));
-  if (t > c) d += (Math.min(t, e) - c) ** 2 / (2 * (e - c));
-  if (t > e) d += t - e;
-  return d;
-};
 const streaks = [];
 for (let i = 0; i < 26; i++) {
   const streak = document.createElement("div");
@@ -496,10 +485,10 @@ function show(set, name) {
 // to be seen are ready to be drawn.
 window.seek = async function (t) {
   // Behind everything.
-  // The light drifts while the icon comes and goes, and stands still while
-  // the program is shown: what does not move costs the files nothing, and
-  // there is nothing behind the window to flicker.
-  const d = drift(t);
+  // The light behind everything stands still: a gradient that drifts has
+  // to be written again with every picture, in patches that show, and one
+  // that rests is written once.
+  const d = 3.4;
   $("glow1").style.transform = `translate(${-380 + 90 * Math.sin(d * 0.31)}px, ${-520 + 60 * Math.cos(d * 0.27)}px)`;
   $("glow2").style.transform = `translate(${560 + 110 * Math.cos(d * 0.23)}px, ${60 + 70 * Math.sin(d * 0.29)}px)`;
   $("glow3").style.transform = `translate(${240 + 260 * Math.sin(d * 0.19 + 1)}px, ${180 + 90 * Math.cos(d * 0.21)}px)`;

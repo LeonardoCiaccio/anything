@@ -42,15 +42,14 @@ shows are the times it took.
 4. **The video.** `video/video.html` is the video as a page: where
    everything is at which moment. `video/render.js` opens it in a browser,
    photographs it thirty times for every second and keeps the pictures in
-   a master that loses nothing. From that, `ffmpeg` makes the video and
-   `video/webp.py` the moving picture.
+   a master that loses nothing, from which `ffmpeg` makes the two files.
 
    ```sh
    node scripts/demo/video/render.js --linux pictures/linux --mac pictures/mac --out docs
    ```
 
    Needs Node with Playwright and its Chromium, the fonts Inter and Inter
-   Display, `ffmpeg` with libx264, and Python with Pillow. With
+   Display, and `ffmpeg` with libx264 and libwebp. With
    `--at 12.5,30` it writes pictures of those seconds instead, for looking
    at a change; with `--master film.mkv` it keeps the master, and uses one
    that is there, for trying other settings without photographing again
