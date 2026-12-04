@@ -345,4 +345,5 @@ packaging/macos/package.sh <folder with anything and anything-cli> dist
   account with such a service was at hand. Expect to look at the log of the
   first run, and rehearse without publishing.
 - No release has been published by this workflow yet; the steps up to the
-  publishing itself run with every rehearsal.
+  publishing itself run with every rehearsal — the job for macOS among
+  them, whose two builds take about half an hour together.
