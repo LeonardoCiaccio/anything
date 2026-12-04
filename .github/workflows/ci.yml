@@ -33,6 +33,11 @@ on:
       - "packaging/release-manifest.py"
       - "!.github/workflows/release.yml"
   workflow_dispatch:
+    inputs:
+      demo:
+        description: Also take the pictures of the application on a Mac that the demo video shows
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -221,6 +226,17 @@ jobs:
           git checkout Cargo.toml Cargo.lock
           scripts/mac/update-test.sh "$RUNNER_TEMP/Applications/Anything.app" \
             "$RUNNER_TEMP"/newer/*.tar.gz 99.0.0 "$RUNNER_TEMP/mac"
+      # The pictures of the application on a Mac in the demo video of the
+      # README: only when the workflow is started by hand and asked for them.
+      # (A build as a release is, so that the times it shows are the real ones.)
+      - name: Pictures for the demo video
+        if: ${{ !cancelled() && runner.os == 'macOS' && inputs.demo }}
+        run: |
+          cargo build --release --locked -p anything -p anything-cli
+          packaging/macos/package.sh target/release "$RUNNER_TEMP/demo-dist"
+          mkdir "$RUNNER_TEMP/demo-app"
+          tar -xzf "$RUNNER_TEMP"/demo-dist/*.tar.gz -C "$RUNNER_TEMP/demo-app" --strip-components=1
+          scripts/demo/mac-shots.sh "$RUNNER_TEMP/demo-app/Anything.app" "$RUNNER_TEMP/mac/demo"
       - name: Keep the screenshots
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         uses: actions/upload-artifact@v7

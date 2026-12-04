@@ -14,6 +14,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 directories = "6"
 eframe = { version = "0.38", features = ["glow", "persistence"] }
 egui_extras = { version = "0.38" }
+# Unpacks the pictures of the application icon that the program carries.
+image = { version = "0.25", default-features = false, features = ["png"] }
 log = "0.4.35"
 # Releases are signed with minisign; this checks the signature.
 minisign-verify = "0.3.0"
@@ -93,9 +95,15 @@ winit = { version = "0.30", default-features = false }
 [dev-dependencies]
 # Signs releases in the tests of the updater.
 minisign = "0.10.0"
-# For examples/make_icons.rs, which writes the icon files under assets/.
-png = "0.18"
+# For examples/make_icons.rs, which makes the icon files under assets/ from
+# the drawings there.
+resvg = { version = "0.50", default-features = false }
 tempfile = "3.27.0"
+
+# The example has a test that the icon files are those of the drawings.
+[[example]]
+name = "make_icons"
+test = true
 
 [build-dependencies]
 winresource = "0.1"

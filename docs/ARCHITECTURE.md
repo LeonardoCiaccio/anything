@@ -383,9 +383,15 @@ The window is an immediate-mode egui application.
   the newest job; used for searches and previews, so typing never waits for
   an outdated search) and `Stack` (a last-in-first-out pool; used for
   snippets).
-- `icons.rs`, `icon_art.rs`, `theme.rs` — icons are painted as shapes and
-  the application icon is generated procedurally, so the program needs no
-  image files and no symbol fonts.
+- `icons.rs`, `theme.rs` — the icons of files and buttons are painted as
+  shapes, so the program needs no symbol fonts. The application icon is a
+  drawing, `assets/logo.svg` (and `assets/logo-small.svg`, bolder and
+  without the fine parts, for sizes up to 40 dots). The files that the
+  systems want — `anything.ico`, `anything.icns`, the PNG files of the
+  Linux icon theme — and the few pictures that the program carries for its
+  window and the tray are made from the drawings by
+  `examples/make_icons.rs` and committed; a test there fails when they
+  are no longer what the drawings give.
 
 Nothing on the UI thread blocks: searches, snippets, previews and folder
 dialogs all run on worker threads, and a search that is no longer wanted is

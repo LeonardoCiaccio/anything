@@ -4,7 +4,6 @@
 
 mod app;
 mod desktop;
-mod icon_art;
 mod icons;
 mod openpage;
 mod platform;
@@ -390,7 +389,7 @@ fn run(
             .with_app_id("anything")
             .with_inner_size([1180.0, 720.0])
             .with_min_inner_size([680.0, 380.0])
-            .with_icon(Arc::new(icons::app_icon(256)));
+            .with_icon(Arc::new(icons::app_icon(icons::WINDOW_ICON)));
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut options = eframe::NativeOptions {
             viewport,

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Anything</title>
+  <!--
+    The icon of Anything for the smallest sizes (up to 40 dots), where the
+    lines of text of logo.svg would be thinner than a dot: the magnifier and
+    the bolt alone, larger and with heavier strokes.
+  -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3FA0FF"/>
+      <stop offset="0.5" stop-color="#4F5BF0"/>
+      <stop offset="1" stop-color="#7A2FE8"/>
+    </linearGradient>
+    <linearGradient id="bolt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFEE7A"/>
+      <stop offset="1" stop-color="#FFA41C"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="230" fill="url(#tile)"/>
+  <line x1="700" y1="700" x2="850" y2="850" stroke="#fff" stroke-width="150" stroke-linecap="round"/>
+  <circle cx="456" cy="456" r="290" fill="#1B1464" fill-opacity="0.55" stroke="#fff" stroke-width="112"/>
+  <path d="M512 244 L316 496 H440 L400 668 L600 412 H474 Z" fill="url(#bolt)" stroke="url(#bolt)" stroke-width="34" stroke-linejoin="round"/>
+</svg>

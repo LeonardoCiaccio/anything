@@ -207,16 +207,66 @@ pub fn status_light(ui: &mut Ui, color: Color32, filled: bool) -> Response {
     response
 }
 
-/// The application icon as window icon data.
+/// The side of the picture that the window is given as its icon. (On a Mac
+/// this is the picture in the Dock, which shows it large.)
+pub const WINDOW_ICON: u32 = if cfg!(target_os = "macos") { 512 } else { 256 };
+
+/// The pictures of the application icon that the program carries, smallest
+/// first: PNG files that `examples/make_icons.rs` makes from the drawings
+/// `assets/logo.svg` and `assets/logo-small.svg`.
+#[cfg(not(target_os = "macos"))]
+const PICTURES: &[(u32, &[u8])] = &[
+    (22, include_bytes!("../../../assets/app/icon-22.png")),
+    (32, include_bytes!("../../../assets/icons/anything-32.png")),
+    (48, include_bytes!("../../../assets/icons/anything-48.png")),
+    (
+        256,
+        include_bytes!("../../../assets/icons/anything-256.png"),
+    ),
+];
+/// On a Mac the one for the Dock, where the pictures of programs leave
+/// room around their tiles. (The icon in the menu bar is one of the
+/// system's.)
+#[cfg(target_os = "macos")]
+const PICTURES: &[(u32, &[u8])] = &[(512, include_bytes!("../../../assets/app/icon-mac-512.png"))];
+
+/// The application icon as window icon data, `size` dots wide and high.
 pub fn app_icon(size: u32) -> egui::IconData {
-    // On a Mac this is the picture in the Dock, where the pictures of
-    // programs leave room around their tiles.
-    #[cfg(target_os = "macos")]
-    let rgba = crate::icon_art::render_for_mac(size);
-    #[cfg(not(target_os = "macos"))]
-    let rgba = crate::icon_art::render(size);
+    // The picture of that size, or else the next larger one made smaller.
+    let (_, file) = PICTURES
+        .iter()
+        .find(|(side, _)| *side >= size)
+        .or(PICTURES.last())
+        .expect("there are pictures");
+    let mut picture = image::load_from_memory_with_format(file, image::ImageFormat::Png)
+        .expect("the pictures of the icon are part of the program")
+        .into_rgba8();
+    if picture.width() != size {
+        // With the colours weighted by how solid they are, so that what
+        // is behind transparent dots does not shine through at the edges.
+        let weigh = |picture: &mut image::RgbaImage, weighted: bool| {
+            for pixel in picture.pixels_mut() {
+                let alpha = pixel[3] as u32;
+                for value in &mut pixel.0[..3] {
+                    *value = match (weighted, alpha) {
+                        (true, _) => (*value as u32 * alpha / 255) as u8,
+                        (false, 0) => 0,
+                        (false, _) => (*value as u32 * 255 / alpha).min(255) as u8,
+                    };
+                }
+            }
+        };
+        weigh(&mut picture, true);
+        picture = image::imageops::resize(
+            &picture,
+            size,
+            size,
+            image::imageops::FilterType::CatmullRom,
+        );
+        weigh(&mut picture, false);
+    }
     egui::IconData {
-        rgba,
+        rgba: picture.into_raw(),
         width: size,
         height: size,
     }
@@ -227,11 +277,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn icon_has_transparent_corners_and_an_opaque_centre() {
-        let icon = app_icon(64);
-        assert_eq!(icon.rgba.len(), 64 * 64 * 4);
-        assert_eq!(icon.rgba[3], 0, "corner must be transparent");
-        let centre = (32 * 64 + 32) * 4;
-        assert_eq!(icon.rgba[centre + 3], 255);
+    fn the_pictures_of_the_icon_are_of_the_sizes_they_are_kept_under() {
+        for (size, _) in PICTURES {
+            let icon = app_icon(*size);
+            assert_eq!((icon.width, icon.height), (*size, *size));
+            assert_eq!(icon.rgba.len(), (size * size * 4) as usize);
+            assert_eq!(icon.rgba[3], 0, "the corner of {size} is transparent");
+            let centre = ((size / 2 * size + size / 2) * 4) as usize;
+            assert_eq!(icon.rgba[centre + 3], 255, "the middle of {size} is solid");
+        }
+        assert!(PICTURES.iter().any(|(size, _)| *size == WINDOW_ICON));
+        assert!(PICTURES.is_sorted_by_key(|(size, _)| *size));
+    }
+
+    #[test]
+    fn an_icon_of_a_size_in_between_is_a_larger_one_made_smaller() {
+        for size in [64, 40, 1024] {
+            let icon = app_icon(size);
+            assert_eq!(icon.rgba.len(), (size * size * 4) as usize);
+            assert_eq!(icon.rgba[3], 0, "the corner of {size} is transparent");
+            let centre = ((size / 2 * size + size / 2) * 4) as usize;
+            assert_eq!(icon.rgba[centre + 3], 255, "the middle of {size} is solid");
+            // Not a dark rim where the tile ends: coming from above, the
+            // first solid dot is of the tile's blue.
+            let first = (0..size)
+                .map(|y| &icon.rgba[((y * size + size / 2) * 4) as usize..][..4])
+                .find(|pixel| pixel[3] > 200)
+                .expect("a solid dot");
+            assert!(
+                first[2] > 200 && first[2] > first[0],
+                "{first:?} in the icon of {size}"
+            );
+        }
     }
 }

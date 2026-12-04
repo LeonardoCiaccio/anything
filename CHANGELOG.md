@@ -18,6 +18,10 @@
   - A new version is installed with one click, as on the other systems.
   - The application is not yet signed with a certificate from Apple, so
     macOS has to be told once that it may be opened; the README says how.
+- **A new icon.** A magnifier with a bolt in its lens, and lines of text on
+  their way into it: for a search that is fast and looks inside files. It
+  is a drawing now (`assets/logo.svg`), from which the icons of all three
+  systems are made.
 - **Folders on removable drives on Linux.** A folder under `/run/media`,
   where many desktops put USB sticks and external drives, could not be
   indexed: everything under `/run` was left out. Only the folders of the
