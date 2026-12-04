@@ -31,18 +31,22 @@
       <stop offset="1" stop-color="#1B1464" stop-opacity="0.6"/>
     </linearGradient>
   </defs>
-  <rect width="1024" height="1024" rx="230" fill="url(#tile)"/>
-  <rect width="1024" height="1024" rx="230" fill="url(#shine)"/>
+  <g id="tile-of-the-icon">
+    <rect width="1024" height="1024" rx="230" fill="url(#tile)"/>
+    <rect width="1024" height="1024" rx="230" fill="url(#shine)"/>
+  </g>
   <g transform="translate(16 18)">
     <!-- Lines of text on their way into the lens. -->
-    <rect x="150" y="318" width="210" height="46" rx="23" fill="url(#line)"/>
-    <rect x="70" y="430" width="150" height="46" rx="23" fill="url(#line)"/>
-    <rect x="244" y="430" width="102" height="46" rx="23" fill="url(#bolt)"/>
-    <rect x="186" y="542" width="184" height="46" rx="23" fill="url(#line)"/>
-    <!-- The magnifier. -->
-    <line x1="752" y1="614" x2="872" y2="734" stroke="#fff" stroke-width="92" stroke-linecap="round"/>
-    <circle cx="596" cy="453" r="212" fill="url(#glass)" stroke="#fff" stroke-width="66"/>
-    <!-- The bolt. -->
-    <path d="M636 292 L490 482 H582 L552 614 L702 420 H608 Z" fill="url(#bolt)" stroke="url(#bolt)" stroke-width="20" stroke-linejoin="round"/>
+    <g id="lines-of-text">
+      <rect x="150" y="318" width="210" height="46" rx="23" fill="url(#line)"/>
+      <rect x="70" y="430" width="150" height="46" rx="23" fill="url(#line)"/>
+      <rect x="244" y="430" width="102" height="46" rx="23" fill="url(#bolt)"/>
+      <rect x="186" y="542" width="184" height="46" rx="23" fill="url(#line)"/>
+    </g>
+    <g id="magnifier">
+      <line x1="752" y1="614" x2="872" y2="734" stroke="#fff" stroke-width="92" stroke-linecap="round"/>
+      <circle cx="596" cy="453" r="212" fill="url(#glass)" stroke="#fff" stroke-width="66"/>
+    </g>
+    <path id="the-bolt" d="M636 292 L490 482 H582 L552 614 L702 420 H608 Z" fill="url(#bolt)" stroke="url(#bolt)" stroke-width="20" stroke-linejoin="round"/>
   </g>
 </svg>

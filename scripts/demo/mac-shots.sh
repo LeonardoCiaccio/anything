@@ -56,9 +56,31 @@ limited 30 osascript -e "tell application \"System Events\" to tell every deskto
 sleep 2
 
 say "The application"
+# (Nothing of an earlier test in front of it.)
+unasked
 open -n "$app" --args --data-dir "$data"
 check "the window comes up" "$look" wait-shown anything 40
 sleep 3
+
+say "The window as large as the screen allows, and what is in it larger with it"
+# (The screens of these machines have one dot to the point; larger letters
+# are letters of more dots, which the video can go close to.)
+screen=$(limited 20 osascript -e 'tell application "Finder" to get bounds of window of desktop' | tr -d ' ')
+wide=$(echo "$screen" | cut -d, -f3)
+high=$(echo "$screen" | cut -d, -f4)
+echo "the screen: ${wide:-?} x ${high:-?}"
+if [ "${wide:-0}" -ge 1400 ]; then
+    events "set position of window 1 to {110, 44}" || warn "the window stays where it is"
+    events "set size of window 1 to {$((wide - 220)), $((high - 150))}" || warn "the window stays as large as it is"
+    sleep 1
+    # A tenth larger with every press of Command and +.
+    for ((i = 10; i < (wide - 220) * 10 / 1180; i++)); do
+        keys 'key code 24 using command down'
+        sleep 0.3
+    done
+fi
+sleep 1
+events "get {position, size} of window 1" | tee "$out/window.txt"
 state
 number=0
 # picture <name>: of the whole screen, numbered in the order they are taken.

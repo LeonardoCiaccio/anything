@@ -147,6 +147,16 @@ tell application "System Events" to tell (first process whose bundle identifier 
 end tell
 EOF
 }
+# A question of the system about its security that nobody answered stays
+# on the screen, in front of everything that comes after: say no to it.
+unasked() {
+    limited 20 osascript -e 'tell application "System Events" to tell process "SecurityAgent"
+        repeat while (count of windows) > 0
+            click button "Cancel" of window 1
+            delay 0.5
+        end repeat
+    end tell' > /dev/null 2>&1
+}
 # The last lines of a test: says how it went, and ends with that.
 verdict() {
     echo

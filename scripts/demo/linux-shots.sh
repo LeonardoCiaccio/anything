@@ -48,7 +48,11 @@ sleep 3
 # There is nothing on this screen that manages windows, so the window has
 # to be told that the keys are its own.
 xdotool windowfocus "$window"
+# The pointer out of the way, and a key and its undoing, so that the window
+# is drawn again without a row that is pointed at.
 xdotool mousemove 2550 1590
+xdotool key x BackSpace
+sleep 1
 eval "$(xdotool getwindowgeometry --shell "$window")"
 echo "the window: ${WIDTH}x${HEIGHT} at $X,$Y"
 

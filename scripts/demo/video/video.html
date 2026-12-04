@@ -1,0 +1,610 @@
+<!doctype html>
+<!--
+  The demo video of Anything, as a page: everything in it is a function of
+  the time, which render.js sets frame by frame (window.seek) while it
+  photographs the page. The pictures of the program come from
+  scripts/demo/linux-shots.sh and scripts/demo/mac-shots.sh; render.js
+  tells the page where they are (window.film).
+-->
+<meta charset="utf-8">
+<title>Anything: the demo video</title>
+<style>
+  html, body { margin: 0; background: #070718; overflow: hidden; }
+  #film {
+    position: relative; width: 1280px; height: 720px; overflow: hidden;
+    background: #070718; color: #fff;
+    font-family: "Inter", "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  #film * { box-sizing: border-box; }
+  .layer { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; pointer-events: none; }
+
+  /* Light behind everything, in the colours of the icon. */
+  .glow { position: absolute; border-radius: 50%; }
+  #glow1 { width: 1100px; height: 1100px; background: radial-gradient(closest-side, rgba(63,160,255,.55), rgba(63,160,255,0)); }
+  #glow2 { width: 1200px; height: 1200px; background: radial-gradient(closest-side, rgba(122,47,232,.55), rgba(122,47,232,0)); }
+  #glow3 { width: 800px; height: 800px; background: radial-gradient(closest-side, rgba(255,164,28,.16), rgba(255,164,28,0)); }
+  #grid {
+    background-image: radial-gradient(rgba(255,255,255,.09) 1px, transparent 1.4px);
+    background-size: 28px 28px;
+    -webkit-mask-image: radial-gradient(ellipse 75% 70% at 50% 45%, #000 30%, transparent 100%);
+  }
+  .streak {
+    position: absolute; height: 3px; border-radius: 2px;
+    background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,.9));
+  }
+  .streak.gold { background: linear-gradient(90deg, rgba(255,164,28,0), #FFD560); }
+
+  /* The program in its window. */
+  #cam, #mcam { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+  .tilt { transform-origin: 50% 50%; }
+  .window {
+    position: relative; width: 1180px; height: 754px; border-radius: 12px; overflow: hidden;
+    background: #1d1e22;
+    box-shadow: 0 0 0 1px rgba(255,255,255,.14), 0 40px 90px rgba(0,0,0,.6),
+                0 0 120px rgba(79,91,240,.45);
+  }
+  .bar {
+    height: 34px; background: linear-gradient(#2a2b31, #232429); display: flex; align-items: center;
+    justify-content: center; font-size: 13px; font-weight: 600; color: #d6d7dc; position: relative;
+    border-bottom: 1px solid rgba(0,0,0,.5);
+  }
+  .bar img { width: 18px; height: 18px; margin-right: 8px; }
+  .bar .buttons { position: absolute; right: 14px; top: 0; height: 34px; display: flex; align-items: center; gap: 18px; }
+  .bar .buttons i { display: block; width: 11px; height: 11px; opacity: .7; position: relative; }
+  .bar .buttons i.min::before { content: ""; position: absolute; left: 0; right: 0; top: 5px; height: 1.4px; background: #fff; }
+  .bar .buttons i.max { border: 1.4px solid #fff; border-radius: 2px; }
+  .bar .buttons i.x::before, .bar .buttons i.x::after {
+    content: ""; position: absolute; left: -1px; right: -1px; top: 5px; height: 1.4px; background: #fff; transform: rotate(45deg);
+  }
+  .bar .buttons i.x::after { transform: rotate(-45deg); }
+  .shots { position: relative; width: 1180px; height: 720px; }
+  .shots img { position: absolute; left: 0; top: 0; width: 1180px; height: 720px; visibility: hidden; }
+  .mark {
+    position: absolute; border: 2.5px solid #FFC83D; border-radius: 7px;
+    box-shadow: 0 0 0 4px rgba(255,200,61,.18), 0 0 26px rgba(255,180,40,.55);
+  }
+  .tag {
+    position: absolute; font-size: 13px; font-weight: 700; letter-spacing: .02em; color: #201400;
+    background: linear-gradient(#FFE27A, #FFB020); border-radius: 999px; padding: 4px 11px; white-space: nowrap;
+    box-shadow: 0 6px 18px rgba(0,0,0,.45);
+  }
+
+  /* A Mac's screen. */
+  .display {
+    position: relative; width: 1920px; height: 1080px; border-radius: 26px; overflow: hidden; background: #000;
+    box-shadow: 0 0 0 10px #101014, 0 0 0 12px rgba(255,255,255,.16), 0 60px 120px rgba(0,0,0,.65),
+                0 0 160px rgba(122,47,232,.45);
+  }
+  .display img { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; visibility: hidden; }
+
+  /* Words. */
+  #shade { background: linear-gradient(rgba(7,7,24,0) 500px, rgba(7,7,24,.93) 612px, #070718 720px); }
+  #caption { position: absolute; left: 56px; bottom: 34px; width: 900px; }
+  #caption h1 {
+    margin: 0; font-family: "Inter Display", "Inter", sans-serif; font-weight: 700; font-size: 44px;
+    letter-spacing: -.02em; line-height: 1.1; white-space: nowrap;
+  }
+  #caption h1 span { display: inline-block; white-space: pre; }
+  #caption p { margin: 10px 0 0; font-size: 20px; font-weight: 500; color: rgba(255,255,255,.72); white-space: nowrap; }
+  .hot {
+    background: linear-gradient(90deg, #FFE96B, #FFA41C); -webkit-background-clip: text; background-clip: text;
+    color: transparent;
+  }
+  .cool {
+    background: linear-gradient(90deg, #7CC4FF, #B49CFF); -webkit-background-clip: text; background-clip: text;
+    color: transparent;
+  }
+  #brand {
+    position: absolute; right: 44px; bottom: 34px; display: flex; align-items: center; gap: 11px;
+    font-family: "Inter Display", "Inter", sans-serif; font-weight: 700; font-size: 24px; letter-spacing: -.01em;
+  }
+  #brand svg { width: 40px; height: 40px; filter: drop-shadow(0 6px 14px rgba(0,0,0,.5)); }
+  #callout {
+    position: absolute; left: 0; top: 0; padding: 18px 30px 20px; border-radius: 22px; text-align: center;
+    background: linear-gradient(135deg, rgba(63,160,255,.94), rgba(122,47,232,.94));
+    box-shadow: 0 24px 70px rgba(0,0,0,.6), 0 0 0 1px rgba(255,255,255,.25) inset, 0 0 90px rgba(79,91,240,.65);
+    transform-origin: 50% 100%;
+  }
+  #callout b { display: block; font-family: "Inter Display", "Inter", sans-serif; font-size: 76px; font-weight: 800; letter-spacing: -.03em; line-height: 1; }
+  #callout span { display: block; margin-top: 8px; font-size: 19px; font-weight: 600; color: rgba(255,255,255,.88); }
+  #chips { position: absolute; left: 56px; bottom: 150px; display: flex; gap: 10px; }
+  .chip {
+    font-size: 17px; font-weight: 650; padding: 8px 15px; border-radius: 999px; white-space: nowrap;
+    background: rgba(30,30,58,.82); border: 1px solid rgba(255,255,255,.28); backdrop-filter: blur(14px);
+    box-shadow: 0 10px 30px rgba(0,0,0,.5);
+  }
+  .key {
+    position: absolute; min-width: 64px; height: 60px; padding: 0 16px; border-radius: 13px; display: flex;
+    align-items: center; justify-content: center; font-size: 24px; font-weight: 700; color: #1b1b22;
+    background: linear-gradient(#ffffff, #d9dbe4);
+    box-shadow: 0 5px 0 #9ea2b3, 0 16px 34px rgba(0,0,0,.55);
+  }
+
+  /* The beginning and the end. */
+  #intro, #outro { display: flex; align-items: center; justify-content: center; flex-direction: column; }
+  .lockup { display: flex; align-items: center; gap: 44px; }
+  .lockup svg { width: 230px; height: 230px; overflow: visible; filter: drop-shadow(0 30px 60px rgba(0,0,0,.55)); }
+  .wordmark {
+    font-family: "Inter Display", "Inter", sans-serif; font-weight: 800; font-size: 132px; letter-spacing: -.045em;
+    line-height: 1; white-space: nowrap;
+  }
+  .wordmark span { display: inline-block; }
+  .line { margin-top: 40px; font-size: 33px; font-weight: 500; color: rgba(255,255,255,.82); white-space: nowrap; }
+  .line span { display: inline-block; white-space: pre; }
+  .ring { position: absolute; border-radius: 50%; border: 3px solid rgba(255,225,120,.9); }
+  #systems { display: flex; gap: 16px; margin-top: 38px; }
+  #systems div {
+    font-size: 23px; font-weight: 650; padding: 11px 24px; border-radius: 999px;
+    background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.24);
+  }
+  #systems div.new { background: linear-gradient(90deg, rgba(255,233,107,.2), rgba(255,164,28,.25)); border-color: rgba(255,200,80,.7); }
+  #where { margin-top: 30px; font-size: 22px; font-weight: 500; color: rgba(255,255,255,.6); letter-spacing: .01em; }
+  #flash { background: radial-gradient(circle at 50% 46%, #fff, rgba(255,240,190,.75) 35%, rgba(255,255,255,0) 72%); opacity: 0; }
+  #veil { background: #070718; opacity: 0; }
+</style>
+
+<div id="film">
+  <div class="layer" id="back">
+    <div class="glow" id="glow1"></div>
+    <div class="glow" id="glow2"></div>
+    <div class="glow" id="glow3"></div>
+  </div>
+  <div class="layer" id="grid"></div>
+  <div class="layer" id="streaks"></div>
+
+  <div class="layer" id="stage">
+    <div id="cam"><div class="tilt" id="tilt">
+      <div class="window">
+        <div class="bar"><img id="baricon" alt="">Anything<div class="buttons"><i class="min"></i><i class="max"></i><i class="x"></i></div></div>
+        <div class="shots" id="shots"></div>
+        <div class="mark" id="mark1"></div><div class="tag" id="tag1"></div>
+        <div class="mark" id="mark2"></div><div class="tag" id="tag2"></div>
+      </div>
+    </div></div>
+    <div id="mcam"><div class="tilt" id="mtilt">
+      <div class="display" id="display"></div>
+    </div></div>
+  </div>
+
+  <div class="layer" id="shade"></div>
+  <div class="layer" id="words">
+    <div id="chips"></div>
+    <div id="callout"><b>0.5 ms</b><span>to search 41,223 files</span></div>
+    <div class="key" id="key"></div>
+    <div id="caption"><h1></h1><p></p></div>
+    <div id="brand"></div>
+  </div>
+
+  <div class="layer" id="intro">
+    <div class="lockup"><div id="intrologo"></div><div class="wordmark" id="introname"></div></div>
+    <div class="line" id="introline"></div>
+  </div>
+  <div class="layer" id="outro">
+    <div class="lockup"><div id="outrologo"></div><div class="wordmark" id="outroname"></div></div>
+    <div id="systems"><div>Linux</div><div>Windows</div><div class="new">macOS</div></div>
+    <div id="where">Free and open source &nbsp;·&nbsp; github.com/prash-p/anything</div>
+  </div>
+  <div class="layer" id="flash"></div>
+  <div class="layer" id="veil"></div>
+</div>
+
+<script>
+"use strict";
+// What render.js fills in: the drawing of the icon, and the pictures of
+// the program by their names ("budget-3").
+const film = window.film || { logo: "", small: "", linux: {}, mac: {}, macWindow: null };
+const $ = (id) => document.getElementById(id);
+
+// ---------------------------------------------------------------- the time
+const LENGTH = 52;
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ease = {
+  linear: (k) => k,
+  out: (k) => 1 - Math.pow(1 - k, 3),
+  in: (k) => k * k * k,
+  both: (k) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2),
+  back: (k) => 1 + 2.70158 * Math.pow(k - 1, 3) + 1.70158 * Math.pow(k - 1, 2),
+  spring: (k) => 1 - Math.exp(-6.5 * k) * Math.cos(11 * k),
+};
+// From a to b between two times.
+const move = (t, t0, t1, a, b, how = ease.both) => a + (b - a) * how(clamp((t - t0) / (t1 - t0)));
+// 0 → 1 → 0: in between t0 and t1, out between t2 and t3.
+const shown = (t, t0, t1, t2, t3) => Math.min(move(t, t0, t1, 0, 1, ease.out), move(t, t2, t3, 1, 0, ease.in));
+// A value that goes through points [time, value]; each is reached with
+// the easing named after it.
+function along(t, points) {
+  if (t <= points[0][0]) return points[0][1];
+  for (let i = 1; i < points.length; i++) {
+    const [t1, b, how] = points[i];
+    if (t <= t1) {
+      const [t0, a] = points[i - 1];
+      const k = (how || ease.both)((t - t0) / (t1 - t0));
+      return Array.isArray(a) ? a.map((v, n) => v + (b[n] - v) * k) : a + (b - a) * k;
+    }
+  }
+  return points[points.length - 1][1];
+}
+
+// -------------------------------------------------------------- the icon
+function icon(into, parts) {
+  const drawing = new DOMParser().parseFromString(film.logo, "image/svg+xml").documentElement;
+  // The colours are defined once for the page; the parts get classes.
+  if (document.querySelector("#film svg defs")) drawing.querySelector("defs").remove();
+  for (const part of drawing.querySelectorAll("[id]")) {
+    if (part.closest("defs")) continue;
+    part.setAttribute("class", part.id);
+    part.removeAttribute("id");
+  }
+  drawing.removeAttribute("width");
+  drawing.removeAttribute("height");
+  const made = document.importNode(drawing, true);
+  $(into).appendChild(made);
+  if (!parts) return made;
+  const pick = (name) => made.querySelector("." + name);
+  return { all: made, tile: pick("tile-of-the-icon"), lines: [...pick("lines-of-text").children],
+           glass: pick("magnifier"), bolt: pick("the-bolt") };
+}
+function letters(into, text) {
+  for (const letter of text) {
+    const span = document.createElement("span");
+    span.textContent = letter;
+    $(into).appendChild(span);
+  }
+  return [...$(into).children];
+}
+const introIcon = icon("intrologo", true);
+const outroIcon = icon("outrologo", true);
+icon("brand");
+$("brand").appendChild(document.createTextNode("Anything"));
+$("baricon").src = "data:image/svg+xml;base64," + btoa(film.small);
+const introName = letters("introname", "Anything");
+const outroName = letters("outroname", "Anything");
+$("introline").innerHTML = ["Find any file ", "<b class=hot>the moment</b> ", "you start typing."]
+  .map((part) => `<span>${part}</span>`).join("");
+const introLine = [...$("introline").children];
+// The parts of the icon move about their own middles.
+for (const drawn of [introIcon, outroIcon]) {
+  drawn.bolt.style.transformBox = drawn.glass.style.transformBox = "fill-box";
+  drawn.bolt.style.transformOrigin = drawn.glass.style.transformOrigin = "50% 50%";
+}
+
+// The icon is put together: the tile, the magnifier, the lines of text
+// that fly in, and the bolt that strikes at `strike`.
+function assemble(drawn, t, start) {
+  const u = t - start;
+  drawn.tile.style.opacity = move(u, 0, 0.3, 0, 1, ease.out);
+  drawn.all.style.transform = `scale(${move(u, 0, 0.75, 0.3, 1, ease.spring)}) rotate(${move(u, 0, 0.7, -14, 0, ease.out)}deg)`;
+  drawn.glass.style.opacity = move(u, 0.3, 0.6, 0, 1);
+  drawn.glass.style.transform = `translate(${move(u, 0.3, 0.85, 150, 0, ease.back)}px, ${move(u, 0.3, 0.85, 150, 0, ease.back)}px) scale(${move(u, 0.3, 0.85, 0.6, 1, ease.back)})`;
+  drawn.lines.forEach((line, n) => {
+    const from = 0.55 + [0.06, 0, 0.12, 0.18][n];
+    line.style.opacity = move(u, from, from + 0.12, 0, 1);
+    line.style.transform = `translateX(${move(u, from, from + 0.4, -620, 0, ease.out)}px)`;
+  });
+  drawn.bolt.style.opacity = u < 1.02 ? 0 : 1;
+  drawn.bolt.style.transform = `scale(${move(u, 1.02, 1.5, 2.6, 1, ease.spring)}) rotate(${move(u, 1.02, 1.3, -18, 0, ease.out)}deg)`;
+  return start + 1.05;   // when the bolt strikes
+}
+
+// ----------------------------------------------------------- the pictures
+function pictures(into, set) {
+  const made = {};
+  for (const [name, address] of Object.entries(set)) {
+    const picture = new Image();
+    picture.src = address;
+    picture.decoding = "sync";
+    $(into).appendChild(picture);
+    made[name] = picture;
+  }
+  return made;
+}
+const linux = pictures("shots", film.linux);
+const mac = pictures("display", film.mac);
+const count = (set, name) => Object.keys(set).filter((key) => key.startsWith(name + "-") && /^\d+$/.test(key.slice(name.length + 1))).length;
+
+// What the window shows, as a list of [time, picture], in order. `typed`
+// adds one for every letter.
+const reel = [];
+const typed = (list, set, name, at, each) => {
+  const letters = count(set, name);
+  for (let i = 1; i <= letters; i++) list.push([at + (i - 1) * each, `${name}-${i}`]);
+  return at + letters * each;
+};
+const current = (list, t) => {
+  let name = list[0][1];
+  for (const [at, next] of list) if (t >= at) name = next;
+  return name;
+};
+
+// ---------------------------------------------------------- what happens
+// The times of the scenes.
+const S = { instant: 4.1, page: 12.6, scans: 20.2, mistakes: 27.6, power: 31.6, mac: 36.4, end: 46.2 };
+
+reel.push([0, "start"]);
+typed(reel, film.linux, "budget", S.instant + 2.0, 0.27);
+reel.push([S.page + 2.1, "budget-page"]);
+[2, 3, 4, 5].forEach((match, n) => reel.push([S.page + 4.1 + n * 0.75, `budget-match-${match}`]));
+reel.push([S.scans - 0.35, "start"]);
+const receiptTyped = typed(reel, film.linux, "receipt", S.scans + 0.5, 0.115);
+reel.push([receiptTyped + 0.45, "receipt-picture"]);
+reel.push([S.mistakes - 0.3, "start"]);
+const mistakeTyped = typed(reel, film.linux, "mistake", S.mistakes + 0.45, 0.16);
+reel.push([mistakeTyped + 0.4, "mistake-scan"]);
+let at = typed(reel, film.linux, "filter", S.power + 0.15, 0.05);
+reel.push([at + 0.25, "filter-page"]);
+at = typed(reel, film.linux, "phrase", at + 0.95, 0.036);
+at = typed(reel, film.linux, "wildcard", at + 0.6, 0.045);
+at = typed(reel, film.linux, "date", at + 0.6, 0.03);
+
+// The camera: which point of the window (x, y, counted from the corner of
+// its title bar) is where on the film (ax, ay), and how large (scale).
+const view = (x, y, scale, ax = 640, ay = 320) => [ax - x * scale, ay - y * scale, scale];
+const WHOLE = view(590, 377, 0.84, 640, 338);
+const LIST = view(440, 218, 1.3, 640, 300);
+const TIME = view(190, 731, 2.35, 470, 420);
+const PAGE = view(800, 372, 1.14, 640, 316);
+const PHOTO = view(880, 470, 1.22, 640, 330);
+const BOTH = view(590, 300, 1.0, 640, 300);
+const camera = [
+  [0, WHOLE],
+  [S.instant + 0.9, WHOLE], [S.instant + 1.8, LIST],
+  [S.instant + 4.4, LIST], [S.instant + 5.3, TIME],
+  [S.page - 0.5, TIME], [S.page + 0.4, LIST],
+  [S.page + 2.4, LIST], [S.page + 3.3, PAGE],
+  [S.scans - 0.6, PAGE], [S.scans + 0.3, LIST],
+  [receiptTyped + 0.7, LIST], [receiptTyped + 1.6, PHOTO],
+  [S.mistakes - 0.5, PHOTO], [S.mistakes + 0.3, LIST],
+  [mistakeTyped + 0.6, LIST], [mistakeTyped + 1.5, BOTH],
+  [S.power - 0.4, BOTH], [S.power + 0.3, LIST],
+  [S.mac - 0.6, LIST], [S.mac + 0.3, WHOLE],
+];
+
+// Words under the pictures: [from, to, title, line below]. In a title,
+// *…* is set in gold and _…_ in blue.
+const captions = [
+  [S.instant + 0.5, S.instant + 5.2, "Results on *every keystroke.*", "Type, and the list is already there."],
+  [S.instant + 5.4, S.page - 0.25, "*Half a millisecond.*", "The time is the one the program shows, for a home folder of 41,223 files."],
+  [S.page + 0.1, S.page + 2.6, "Names _and_ contents, *together.*", "One box for file names, folders and the text inside documents."],
+  [S.page + 2.9, S.scans - 0.3, "It shows *the page.*", "Every match is marked where it is written. F3 steps to the next."],
+  [S.scans + 0.1, receiptTyped + 0.9, "Reads *scans and photos,* too.", "Scanned letters, receipts, screenshots: text recognition is built in."],
+  [receiptTyped + 1.1, S.mistakes - 0.3, "Found *in a photograph.*", "IMG_2291.jpg is a picture. Anything read the receipt in it."],
+  [S.mistakes + 0.1, S.power - 0.25, "Forgives *typing mistakes.*", "“recieve” finds “receive”, and says so."],
+  [S.power + 0.05, S.mac - 0.3, "*Powerful* when you need it.", "Filters, phrases, exclusions, wildcards, dates, regular expressions."],
+];
+
+// The Mac. Its pictures are of the whole screen; the camera is given in
+// dots of that screen.
+const M = { w: 1920, h: 1080, window: film.macWindow || { x: 110, y: 44, w: 1700, h: 930 } };
+const mview = (x, y, scale, ax = 640, ay = 320) => [ax - x * scale, ay - y * scale, scale];
+const MW = M.window;
+const MAC_WHOLE = mview(M.w / 2, M.h / 2, 0.57, 640, 312);
+const MAC_LIST = mview(MW.x + MW.w * 0.36, MW.y + MW.h * 0.3, 0.96, 640, 290);
+const MAC_PAGE = mview(MW.x + MW.w * 0.62, MW.y + MW.h * 0.47, 0.86, 640, 310);
+const MAC_BAR = mview(M.w - 330, 150, 1.25, 700, 250);
+const macReel = [[0, "light-start"]];
+const macTyped = typed(macReel, film.mac, "light-budget", S.mac + 1.5, 0.2);
+macReel.push([macTyped + 0.5, "light-budget-page"]);
+const hasMenu = "menu" in film.mac;
+const hasDark = "dark-receipt-picture" in film.mac;
+const tMenu = macTyped + 2.6;
+const tDark = tMenu + (hasMenu ? 2.3 : 0.2);
+if (hasMenu) macReel.push([tMenu + 0.75, "menu"]);
+if (hasDark) macReel.push([tDark, "dark-receipt-picture"]);
+else macReel.push([tDark, "light-receipt-picture"]);
+const macCamera = [
+  [0, MAC_WHOLE], [S.mac + 0.9, MAC_WHOLE], [S.mac + 1.7, MAC_LIST],
+  [macTyped + 0.7, MAC_LIST], [macTyped + 1.5, MAC_PAGE],
+  ...(hasMenu ? [[tMenu, MAC_PAGE], [tMenu + 0.8, MAC_BAR], [tDark - 0.5, MAC_BAR]] : [[tDark - 0.5, MAC_PAGE]]),
+  [tDark + 0.4, MAC_WHOLE], [tDark + 1.0, MAC_WHOLE], [tDark + 1.9, MAC_PAGE],
+];
+captions.push(
+  [S.mac + 0.2, macTyped + 0.9, "*New:* Anything for the Mac.", "A real application for macOS, on Apple’s processors and on Intel’s."],
+  [macTyped + 1.1, tMenu + 0.1, "The same search, *the same speed.*", "The page, the marks, the keys: everything the other systems have."],
+);
+if (hasMenu) captions.push([tMenu + 0.3, tDark - 0.2, "At home in *the menu bar.*", "Option+Shift+Space brings the window up from anywhere."]);
+captions.push([tDark + 0.1, S.end - 0.3, "Light or dark, *scans included.*", "On a Mac the text in pictures is read by macOS itself."]);
+
+// Yellow frames around things in the window: [from, to, x, y, w, h, label, which].
+const marks = [
+  [S.page + 0.6, S.page + 2.2, 34, 103, 124, 22, "in the name", 1],
+  [S.page + 1.0, S.page + 2.2, 34, 322, 660, 24, "inside the file", 2],
+  [mistakeTyped + 0.5, S.power - 0.3, 10, 70, 352, 24, "", 1],
+  [S.instant + 5.5, S.page - 0.5, 245, 687, 46, 20, "", 2],
+];
+// Kinds of documents, shown while the page is.
+const kinds = ["PDF", "Word", "Excel", "PowerPoint", "OpenDocument", "EPUB", "HTML", "source code"];
+for (const kind of kinds) {
+  const chip = document.createElement("div");
+  chip.className = "chip";
+  chip.textContent = kind;
+  $("chips").appendChild(chip);
+}
+const chips = [...$("chips").children];
+// Moments at which the picture changes with a bang: light, and lines that
+// rush past.
+const bangs = [S.instant, S.page, S.scans, S.mistakes, S.power, S.mac, S.end];
+const streaks = [];
+for (let i = 0; i < 26; i++) {
+  const streak = document.createElement("div");
+  streak.className = "streak" + (i % 5 === 0 ? " gold" : "");
+  $("streaks").appendChild(streak);
+  // (Numbers that look scattered, and are the same every time.)
+  const r = (n) => { const x = Math.sin((i + 1) * 12.9898 * n) * 43758.5453; return x - Math.floor(x); };
+  streaks.push({ el: streak, y: 30 + r(1) * 660, w: 160 + r(2) * 420, late: r(3) * 0.25, fast: 0.8 + r(4) * 0.7 });
+}
+
+function words(title) {
+  return title.split(/(\*[^*]+\*|_[^_]+_)/).filter(Boolean).flatMap((part) => {
+    const kind = part[0] === "*" ? "hot" : part[0] === "_" ? "cool" : "";
+    const text = kind ? part.slice(1, -1) : part;
+    return text.split(/(?<= )/).map((word) => [word, kind]);
+  });
+}
+let captionShown = -1;
+function caption(t) {
+  const index = captions.findIndex(([from, to]) => t >= from && t < to);
+  const box = $("caption");
+  if (index < 0) { box.style.opacity = 0; captionShown = -1; return; }
+  const [from, to, title, below] = captions[index];
+  if (index !== captionShown) {
+    captionShown = index;
+    box.querySelector("h1").innerHTML = words(title)
+      .map(([word, kind]) => `<span${kind ? ` class=${kind}` : ""}>${word}</span>`).join("");
+    box.querySelector("p").textContent = below;
+  }
+  box.style.opacity = move(t, to - 0.25, to, 1, 0);
+  [...box.querySelectorAll("h1 span")].forEach((word, n) => {
+    const start = from + n * 0.055;
+    word.style.opacity = move(t, start, start + 0.25, 0, 1, ease.out);
+    word.style.transform = `translateY(${move(t, start, start + 0.45, 34, 0, ease.back)}px)`;
+  });
+  const line = box.querySelector("p");
+  line.style.opacity = move(t, from + 0.35, from + 0.7, 0, 1, ease.out);
+  line.style.transform = `translateX(${move(t, from + 0.35, from + 0.8, -24, 0, ease.out)}px)`;
+}
+
+function show(set, name) {
+  let seen = null;
+  for (const [key, picture] of Object.entries(set)) {
+    const on = key === name;
+    picture.style.visibility = on ? "visible" : "hidden";
+    if (on) seen = picture;
+  }
+  return seen;
+}
+
+// Everything, at the time t (seconds). Answers once the pictures that are
+// to be seen are ready to be drawn.
+window.seek = async function (t) {
+  // Behind everything.
+  $("glow1").style.transform = `translate(${-380 + 90 * Math.sin(t * 0.31)}px, ${-520 + 60 * Math.cos(t * 0.27)}px)`;
+  $("glow2").style.transform = `translate(${560 + 110 * Math.cos(t * 0.23)}px, ${60 + 70 * Math.sin(t * 0.29)}px)`;
+  $("glow3").style.transform = `translate(${240 + 260 * Math.sin(t * 0.19 + 1)}px, ${180 + 90 * Math.cos(t * 0.21)}px)`;
+  $("grid").style.backgroundPosition = `${-t * 14}px ${t * 5}px`;
+
+  // The beginning: the icon, the name, what it is for.
+  const strike = assemble(introIcon, t, 0.25);
+  const away = move(t, 3.45, 4.05, 0, 1, ease.in);
+  $("intro").style.opacity = 1 - away;
+  $("intro").style.transform = `scale(${1 + away * 0.25})`;
+  $("intro").style.visibility = t < 4.1 ? "visible" : "hidden";
+  introName.forEach((letter, n) => {
+    const start = 1.25 + n * 0.045;
+    letter.style.opacity = move(t, start, start + 0.2, 0, 1, ease.out);
+    letter.style.transform = `translateY(${move(t, start, start + 0.55, 70, 0, ease.back)}px)`;
+  });
+  introLine.forEach((part, n) => {
+    const start = 2.0 + n * 0.22;
+    part.style.opacity = move(t, start, start + 0.3, 0, 1, ease.out);
+    part.style.transform = `translateY(${move(t, start, start + 0.4, 22, 0, ease.out)}px)`;
+  });
+
+  // The program on Linux.
+  const [x, y, scale] = along(t, camera);
+  const enter = move(t, S.instant - 0.15, S.instant + 0.95, 0, 1, ease.out);
+  const leave = move(t, S.mac - 0.1, S.mac + 0.6, 0, 1, ease.in);
+  $("cam").style.transform = `translate(${x - leave * 1500}px, ${y + (1 - enter) * 620}px) scale(${scale})`;
+  $("cam").style.opacity = Math.min(move(t, S.instant - 0.15, S.instant + 0.35, 0, 1), 1 - move(t, S.mac + 0.2, S.mac + 0.6, 0, 1));
+  $("cam").style.visibility = t > S.instant - 0.2 && t < S.mac + 0.65 ? "visible" : "hidden";
+  const lean = (1 - enter) + leave * 0.6;
+  // A little life while it is looked at whole.
+  const sway = Math.sin(t * 0.9) * 1.1 * (1 - clamp((scale - 0.84) / 0.3));
+  $("tilt").style.transform = `perspective(2200px) rotateX(${lean * 26}deg) rotateY(${lean * -22 + sway - leave * 20}deg)`;
+  const seen = [show(linux, current(reel, t))];
+  for (const [from, to, mx, my, mw, mh, label, which] of marks) {
+    const mark = $("mark" + which), tag = $("tag" + which);
+    if (t < from - 0.05 || t > to + 0.3) continue;
+    const on = shown(t, from, from + 0.35, to, to + 0.25);
+    const grow = move(t, from, from + 0.45, 14, 0, ease.out);
+    Object.assign(mark.style, { left: mx - 5 - grow + "px", top: my + 34 - 5 - grow + "px",
+      width: mw + 10 + 2 * grow + "px", height: mh + 10 + 2 * grow + "px", opacity: on });
+    Object.assign(tag.style, { left: mx + mw + 14 + "px", top: my + 34 - 2 + "px",
+      opacity: label ? on : 0, transform: `translateX(${move(t, from + 0.1, from + 0.5, -16, 0, ease.out)}px)` });
+    tag.textContent = label;
+  }
+  for (const which of [1, 2]) {
+    if (!marks.some(([from, to, , , , , , w]) => w === which && t >= from - 0.05 && t <= to + 0.3)) {
+      $("mark" + which).style.opacity = 0;
+      $("tag" + which).style.opacity = 0;
+    }
+  }
+
+  // The time it took, large.
+  const calloutOn = shown(t, S.instant + 5.7, S.instant + 6.2, S.page - 0.6, S.page - 0.3);
+  $("callout").style.opacity = calloutOn;
+  $("callout").style.transform = `translate(700px, 170px) scale(${move(t, S.instant + 5.7, S.instant + 6.5, 0.4, 1, ease.spring)}) rotate(${move(t, S.instant + 5.7, S.instant + 6.3, -7, 0, ease.out)}deg)`;
+
+  // The kinds of documents.
+  chips.forEach((chip, n) => {
+    const from = S.page + 3.5 + n * 0.11;
+    chip.style.opacity = shown(t, from, from + 0.3, S.scans - 0.6, S.scans - 0.35);
+    chip.style.transform = `translateY(${move(t, from, from + 0.5, 26, 0, ease.back)}px)`;
+  });
+  // The key that steps from match to match.
+  const presses = [0, 1, 2, 3].map((n) => S.page + 4.1 + n * 0.75);
+  const press = presses.filter((time) => t >= time - 0.12).pop();
+  const key = $("key");
+  key.textContent = "F3";
+  key.style.left = "1130px";
+  key.style.top = "470px";
+  key.style.opacity = shown(t, presses[0] - 0.5, presses[0] - 0.2, presses[3] + 0.6, presses[3] + 0.9);
+  const down = press === undefined ? 0 : shown(t, press - 0.1, press, press + 0.08, press + 0.3);
+  key.style.transform = `translateY(${down * 5}px) scale(${1 - down * 0.06})`;
+  key.style.boxShadow = `0 ${5 - down * 4}px 0 #9ea2b3, 0 16px 34px rgba(0,0,0,.55), 0 0 ${down * 40}px rgba(255,200,61,${down})`;
+
+  // The Mac.
+  const [mx, my, mscale] = along(t, macCamera);
+  const menter = move(t, S.mac + 0.05, S.mac + 1.0, 0, 1, ease.out);
+  const mleave = move(t, S.end - 0.35, S.end + 0.2, 0, 1, ease.in);
+  $("mcam").style.transform = `translate(${mx + (1 - menter) * 1500}px, ${my + mleave * 500}px) scale(${mscale})`;
+  $("mcam").style.opacity = 1 - mleave;
+  $("mcam").style.visibility = t > S.mac && t < S.end + 0.25 ? "visible" : "hidden";
+  const msway = Math.sin(t * 0.9) * 1.2 * (1 - clamp((mscale - 0.57) / 0.2));
+  $("mtilt").style.transform = `perspective(2600px) rotateY(${(1 - menter) * 30 + msway}deg) rotateX(${mleave * 18}deg)`;
+  seen.push(show(mac, current(macReel, t)));
+
+  // Words, and the name in the corner.
+  caption(t);
+  $("shade").style.opacity = shown(t, S.instant + 0.9, S.instant + 1.7, S.end - 0.3, S.end);
+  $("brand").style.opacity = shown(t, S.instant + 0.4, S.instant + 1.0, S.end - 0.3, S.end);
+
+  // The end.
+  const endStrike = assemble(outroIcon, t, S.end + 0.15);
+  $("outro").style.visibility = t >= S.end ? "visible" : "hidden";
+  outroName.forEach((letter, n) => {
+    const start = S.end + 0.95 + n * 0.04;
+    letter.style.opacity = move(t, start, start + 0.2, 0, 1, ease.out);
+    letter.style.transform = `translateY(${move(t, start, start + 0.55, 70, 0, ease.back)}px)`;
+  });
+  [...$("systems").children].forEach((system, n) => {
+    const start = S.end + 1.9 + n * 0.16;
+    system.style.opacity = move(t, start, start + 0.25, 0, 1, ease.out);
+    system.style.transform = `translateY(${move(t, start, start + 0.5, 30, 0, ease.back)}px) scale(${move(t, start, start + 0.5, 0.8, 1, ease.back)})`;
+  });
+  $("where").style.opacity = move(t, S.end + 2.7, S.end + 3.2, 0, 1, ease.out);
+  $("veil").style.opacity = move(t, LENGTH - 0.45, LENGTH - 0.05, 0, 1);
+
+  // Light: where the bolts strike, and a little at every change of scene.
+  let light = 0;
+  for (const time of [strike, endStrike]) light = Math.max(light, t >= time ? 0.9 * Math.exp(-(t - time) * 5.5) : 0);
+  for (const time of bangs) light = Math.max(light, 0.22 * Math.exp(-Math.abs(t - time) * 9));
+  $("flash").style.opacity = light;
+  // Lines that rush past at every change of scene.
+  for (const streak of streaks) {
+    let on = 0, place = 0;
+    for (const time of [strike - 0.55, ...bangs.map((bang) => bang - 0.3), endStrike - 0.55]) {
+      const k = (t - time - streak.late) / (0.75 / streak.fast);
+      if (k > 0 && k < 1) { on = Math.sin(k * Math.PI); place = k; }
+    }
+    streak.el.style.opacity = on * 0.8;
+    streak.el.style.width = streak.w + "px";
+    streak.el.style.transform = `translate(${-streak.w + place * (1280 + 2 * streak.w)}px, ${streak.y}px)`;
+  }
+
+  await Promise.all(seen.filter(Boolean).map((picture) => picture.decode().catch(() => {})));
+  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+};
+window.filmLength = LENGTH;
+window.seek(Number(new URLSearchParams(location.search).get("t") || 0));
+</script>

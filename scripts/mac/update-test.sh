@@ -48,6 +48,8 @@ finish() {
             limited 30 sudo -n security delete-certificate -c localhost \
                 /Library/Keychains/System.keychain >/dev/null 2>&1 ||
             echo "the certificate of the test is still trusted by this computer"
+        # (Later systems ask for a password here, in a window that waits.)
+        unasked
     fi
     verdict
 }
