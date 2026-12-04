@@ -76,7 +76,7 @@
     box-shadow: 0 0 0 10px #101014, 0 0 0 12px rgba(255,255,255,.16), 0 60px 120px rgba(0,0,0,.65),
                 0 0 160px rgba(122,47,232,.45);
   }
-  .display img { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; visibility: hidden; }
+  .display img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; visibility: hidden; }
 
   /* Words. */
   #shade { background: linear-gradient(rgba(7,7,24,0) 500px, rgba(7,7,24,.93) 612px, #070718 720px); }
@@ -193,11 +193,10 @@
 "use strict";
 // What render.js fills in: the drawing of the icon, and the pictures of
 // the program by their names ("budget-3").
-const film = window.film || { logo: "", small: "", linux: {}, mac: {}, macWindow: null };
+const film = window.film || { logo: "", small: "", linux: {}, mac: {}, macWindow: null, macScreen: null };
 const $ = (id) => document.getElementById(id);
 
 // ---------------------------------------------------------------- the time
-const LENGTH = 52;
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const ease = {
   linear: (k) => k,
@@ -319,7 +318,22 @@ const current = (list, t) => {
 
 // ---------------------------------------------------------- what happens
 // The times of the scenes.
-const S = { instant: 4.1, page: 12.6, scans: 20.2, mistakes: 27.6, power: 31.6, mac: 36.4, end: 46.2 };
+const S = { instant: 4.1, page: 12.6, scans: 20.2, mistakes: 27.6, power: 31.6, mac: 36.4 };
+// On the Mac: the search, then the menu bar and the Dock where there are
+// pictures of them, then the dark appearance.
+const macReel = [[0, "light-start"]];
+const macTyped = typed(macReel, film.mac, "light-budget", S.mac + 1.5, 0.2);
+macReel.push([macTyped + 0.5, "light-budget-page"]);
+const hasMenu = "menu" in film.mac;
+const hasDock = Boolean(film.macDock);
+const hasDark = "dark-receipt-picture" in film.mac;
+const tMenu = macTyped + 2.6;
+const tDock = tMenu + (hasMenu ? 2.4 : 0);
+const tDark = tDock + (hasDock ? 2.5 : 0.2);
+if (hasMenu) macReel.push([tMenu + 0.75, "menu"], [tDock + 0.1, "light-budget-page"]);
+macReel.push([tDark, hasDark ? "dark-receipt-picture" : "light-receipt-picture"]);
+S.end = tDark + 3.7;
+const LENGTH = S.end + 5.9;
 
 reel.push([0, "start"]);
 typed(reel, film.linux, "budget", S.instant + 2.0, 0.27);
@@ -374,35 +388,34 @@ const captions = [
 ];
 
 // The Mac. Its pictures are of the whole screen; the camera is given in
-// dots of that screen.
-const M = { w: 1920, h: 1080, window: film.macWindow || { x: 110, y: 44, w: 1700, h: 930 } };
+// dots of that screen, and goes as close as the letters in the window are
+// small.
+const M = film.macScreen || { w: 1920, h: 1080 };
+const MW = film.macWindow || { x: 0, y: 31, w: M.w, h: M.h - 121 };
+const letters_ = Math.max(1, MW.w / 1180);
+$("display").style.width = M.w + "px";
+$("display").style.height = M.h + "px";
 const mview = (x, y, scale, ax = 640, ay = 320) => [ax - x * scale, ay - y * scale, scale];
-const MW = M.window;
-const MAC_WHOLE = mview(M.w / 2, M.h / 2, 0.57, 640, 312);
-const MAC_LIST = mview(MW.x + MW.w * 0.36, MW.y + MW.h * 0.3, 0.96, 640, 290);
-const MAC_PAGE = mview(MW.x + MW.w * 0.62, MW.y + MW.h * 0.47, 0.86, 640, 310);
-const MAC_BAR = mview(M.w - 330, 150, 1.25, 700, 250);
-const macReel = [[0, "light-start"]];
-const macTyped = typed(macReel, film.mac, "light-budget", S.mac + 1.5, 0.2);
-macReel.push([macTyped + 0.5, "light-budget-page"]);
-const hasMenu = "menu" in film.mac;
-const hasDark = "dark-receipt-picture" in film.mac;
-const tMenu = macTyped + 2.6;
-const tDark = tMenu + (hasMenu ? 2.3 : 0.2);
-if (hasMenu) macReel.push([tMenu + 0.75, "menu"]);
-if (hasDark) macReel.push([tDark, "dark-receipt-picture"]);
-else macReel.push([tDark, "light-receipt-picture"]);
+const MAC_WHOLE = mview(M.w / 2, M.h / 2, Math.min(1090 / M.w, 610 / M.h), 640, 318);
+const MAC_LIST = mview(MW.x + MW.w * 0.34, MW.y + MW.h * 0.3, 1.3 / letters_, 640, 292);
+const MAC_PAGE = mview(MW.x + MW.w * 0.66, MW.y + MW.h * 0.48, 1.12 / letters_, 640, 312);
+const MAC_BAR = mview(M.w - 270, 96, 1.45, 800, 230);
+// The icon in the Dock: where the Dock said it is.
+const DOCK = film.macDock || { x: M.w / 2, y: M.h - 70, w: 60, h: 60 };
+const MAC_DOCK = mview(DOCK.x + DOCK.w / 2 - 190, DOCK.y + DOCK.h / 2 - 20, 1.75, 640, 330);
 const macCamera = [
   [0, MAC_WHOLE], [S.mac + 0.9, MAC_WHOLE], [S.mac + 1.7, MAC_LIST],
-  [macTyped + 0.7, MAC_LIST], [macTyped + 1.5, MAC_PAGE],
-  ...(hasMenu ? [[tMenu, MAC_PAGE], [tMenu + 0.8, MAC_BAR], [tDark - 0.5, MAC_BAR]] : [[tDark - 0.5, MAC_PAGE]]),
-  [tDark + 0.4, MAC_WHOLE], [tDark + 1.0, MAC_WHOLE], [tDark + 1.9, MAC_PAGE],
+  [macTyped + 0.7, MAC_LIST], [macTyped + 1.5, MAC_PAGE], [tMenu, MAC_PAGE],
+  ...(hasMenu ? [[tMenu + 0.8, MAC_BAR], [tDock, MAC_BAR]] : []),
+  ...(hasDock ? [[tDock + 0.9, MAC_DOCK], [tDark - 0.5, MAC_DOCK]] : [[tDark - 0.5, hasMenu ? MAC_BAR : MAC_PAGE]]),
+  [tDark + 0.4, MAC_WHOLE], [tDark + 1.2, MAC_WHOLE], [tDark + 2.1, MAC_PAGE],
 ];
 captions.push(
   [S.mac + 0.2, macTyped + 0.9, "*New:* Anything for the Mac.", "A real application for macOS, on Apple’s processors and on Intel’s."],
   [macTyped + 1.1, tMenu + 0.1, "The same search, *the same speed.*", "The page, the marks, the keys: everything the other systems have."],
 );
-if (hasMenu) captions.push([tMenu + 0.3, tDark - 0.2, "At home in *the menu bar.*", "Option+Shift+Space brings the window up from anywhere."]);
+if (hasMenu) captions.push([tMenu + 0.3, tDock - 0.1, "At home in *the menu bar.*", "Option+Shift+Space brings the window up from anywhere."]);
+if (hasDock) captions.push([tDock + 0.2, tDark - 0.2, "And in *the Dock.*", "A click on the icon shows the window, another one hides it."]);
 captions.push([tDark + 0.1, S.end - 0.3, "Light or dark, *scans included.*", "On a Mac the text in pictures is read by macOS itself."]);
 
 // Yellow frames around things in the window: [from, to, x, y, w, h, label, which].

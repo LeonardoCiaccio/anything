@@ -36,12 +36,22 @@ function pictures(folder) {
   }
   return found;
 }
-// Where the window is on the Mac's screen: "110, 44, 1700, 930".
-function macWindow(folder) {
-  const file = folder && path.join(folder, "window.txt");
+// Where something is on the Mac's screen, as the Mac said it:
+// "110, 44, 1700, 930" in window.txt for the window, and the same in
+// dock.txt for the icon in the Dock.
+function place(folder, name) {
+  const file = folder && path.join(folder, name);
   if (!file || !fs.existsSync(file)) return null;
   const [x, y, w, h] = fs.readFileSync(file, "utf8").split(",").map(Number);
   return [x, y, w, h].every(Number.isFinite) ? { x, y, w, h } : null;
+}
+
+// How large the pictures of a folder are (the first one says).
+function size(folder) {
+  const file = folder && fs.existsSync(folder) && fs.readdirSync(folder).find((name) => name.endsWith(".png"));
+  if (!file) return null;
+  const start = fs.readFileSync(path.join(folder, file)).subarray(16, 24);
+  return { w: start.readUInt32BE(0), h: start.readUInt32BE(4) };
 }
 
 (async () => {
@@ -51,7 +61,9 @@ function macWindow(folder) {
     small: fs.readFileSync(path.join(root, "assets/logo-small.svg"), "utf8"),
     linux: pictures(options.linux),
     mac: pictures(options.mac),
-    macWindow: macWindow(options.mac),
+    macWindow: place(options.mac, "window.txt"),
+    macDock: place(options.mac, "dock.txt"),
+    macScreen: size(options.mac),
   };
   console.log(`${Object.keys(film.linux).length} pictures from Linux, ${Object.keys(film.mac).length} from a Mac`);
   const browser = await chromium.launch();
@@ -98,8 +110,8 @@ function macWindow(folder) {
   const moving = path.join(out, "demo.webp");
   const made = spawnSync("ffmpeg", [
     "-y", "-loglevel", "error", "-i", video,
-    "-vf", `fps=${options.webpfps || 20},scale=${options.webpwidth || 960}:-2:flags=lanczos`,
-    "-c:v", "libwebp_anim", "-lossless", "0", "-q:v", String(options.webpquality || 72),
+    "-vf", `fps=${options.webpfps || 15},scale=${options.webpwidth || 960}:-2:flags=lanczos`,
+    "-c:v", "libwebp_anim", "-lossless", "0", "-q:v", String(options.webpquality || 60),
     "-compression_level", "6", "-loop", "0", "-an", moving,
   ], { stdio: "inherit" });
   if (made.status !== 0) process.exit(1);

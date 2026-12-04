@@ -81,6 +81,9 @@ if [ "${wide:-0}" -ge 1400 ]; then
 fi
 sleep 1
 events "get {position, size} of window 1" | tee "$out/window.txt"
+# Where the icon is in the Dock, for the video to go close to it.
+limited 20 osascript -e 'tell application "System Events" to tell process "Dock" to get {position, size} of (first UI element of list 1 whose name is "Anything")' |
+    tee "$out/dock.txt" || warn "the Dock does not say where the icon is"
 state
 number=0
 # picture <name>: of the whole screen, numbered in the order they are taken.
