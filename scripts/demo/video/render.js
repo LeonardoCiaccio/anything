@@ -94,7 +94,7 @@ function size(folder) {
   const video = path.join(out, "demo.mp4");
   const ffmpeg = spawn("ffmpeg", [
     "-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", String(fps), "-c:v", "png", "-i", "-",
-    "-c:v", "libx264", "-preset", "slow", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", video,
+    "-c:v", "libx264", "-preset", "slow", "-crf", String(options.crf || 24), "-pix_fmt", "yuv420p", "-movflags", "+faststart", video,
   ], { stdio: ["pipe", "inherit", "inherit"] });
   const total = Math.round(length * fps);
   for (let i = 0; i < total; i++) {
@@ -110,8 +110,8 @@ function size(folder) {
   const moving = path.join(out, "demo.webp");
   const made = spawnSync("ffmpeg", [
     "-y", "-loglevel", "error", "-i", video,
-    "-vf", `fps=${options.webpfps || 15},scale=${options.webpwidth || 960}:-2:flags=lanczos`,
-    "-c:v", "libwebp_anim", "-lossless", "0", "-q:v", String(options.webpquality || 60),
+    "-vf", `fps=${options.webpfps || 15},scale=${options.webpwidth || 880}:-2:flags=lanczos`,
+    "-c:v", "libwebp_anim", "-lossless", "0", "-q:v", String(options.webpquality || 55),
     "-compression_level", "6", "-loop", "0", "-an", moving,
   ], { stdio: "inherit" });
   if (made.status !== 0) process.exit(1);
