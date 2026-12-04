@@ -91,29 +91,48 @@ function size(folder) {
     return;
   }
 
-  const video = path.join(out, "demo.mp4");
-  const ffmpeg = spawn("ffmpeg", [
-    "-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", String(fps), "-c:v", "png", "-i", "-",
-    "-c:v", "libx264", "-preset", "slow", "-crf", String(options.crf || 24), "-pix_fmt", "yuv420p", "-movflags", "+faststart", video,
-  ], { stdio: ["pipe", "inherit", "inherit"] });
-  const total = Math.round(length * fps);
-  for (let i = 0; i < total; i++) {
-    const picture = await frame(i / fps);
-    if (!ffmpeg.stdin.write(picture)) await new Promise((drained) => ffmpeg.stdin.once("drain", drained));
-    if (i % 150 === 0) console.log(`${i} of ${total}`);
+  // Every picture goes into a master without any loss first, and both
+  // files are made from that: what one of them loses, the other does not
+  // inherit.
+  const master = path.resolve(options.master || path.join(out, "master.mkv"));
+  if (options.master && fs.existsSync(master)) {
+    console.log(`from ${master}, which is there already`);
+  } else {
+    const ffmpeg = spawn("ffmpeg", [
+      "-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", String(fps), "-c:v", "png", "-i", "-",
+      "-c:v", "libx264rgb", "-preset", "ultrafast", "-qp", "0", master,
+    ], { stdio: ["pipe", "inherit", "inherit"] });
+    const total = Math.round(length * fps);
+    for (let i = 0; i < total; i++) {
+      const picture = await frame(i / fps);
+      if (!ffmpeg.stdin.write(picture)) await new Promise((drained) => ffmpeg.stdin.once("drain", drained));
+      if (i % 150 === 0) console.log(`${i} of ${total}`);
+    }
+    ffmpeg.stdin.end();
+    const status = await new Promise((closed) => ffmpeg.on("close", closed));
+    if (status !== 0) process.exit(1);
   }
-  ffmpeg.stdin.end();
-  await new Promise((closed) => ffmpeg.on("close", closed));
   await browser.close();
-  console.log(video);
+  const made = (what) => {
+    const done = spawnSync("ffmpeg", ["-y", "-loglevel", "error", "-i", master, ...what], { stdio: "inherit" });
+    if (done.status !== 0) process.exit(1);
+    console.log(what[what.length - 1]);
+  };
 
-  const moving = path.join(out, "demo.webp");
-  const made = spawnSync("ffmpeg", [
-    "-y", "-loglevel", "error", "-i", video,
+  // The video. The colours are written down as the ones of HD video, which
+  // is what a player takes them for; -aq-mode 3 spends more on the dark,
+  // even parts, where the steps of a gradient would show first.
+  made([
+    "-vf", "scale=out_color_matrix=bt709:out_range=tv:flags=lanczos,format=yuv420p",
+    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+    "-c:v", "libx264", "-preset", "slow", "-crf", String(options.crf || 18), "-aq-mode", "3",
+    "-movflags", "+faststart", path.join(out, "demo.mp4"),
+  ]);
+  // The moving picture.
+  made([
     "-vf", `fps=${options.webpfps || 15},scale=${options.webpwidth || 880}:-2:flags=lanczos`,
-    "-c:v", "libwebp_anim", "-lossless", "0", "-q:v", String(options.webpquality || 55),
-    "-compression_level", "6", "-loop", "0", "-an", moving,
-  ], { stdio: "inherit" });
-  if (made.status !== 0) process.exit(1);
-  console.log(moving);
+    "-c:v", "libwebp_anim", "-lossless", "0", "-quality", String(options.webpquality || 80),
+    "-compression_level", "6", "-loop", "0", "-an", path.join(out, "demo.webp"),
+  ]);
+  if (!options.master) fs.rmSync(master);
 })();
