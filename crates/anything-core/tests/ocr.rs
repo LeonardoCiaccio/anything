@@ -206,8 +206,9 @@ fn a_page_the_wrong_way_up_is_read() {
     let Some((recognizer, _)) = reader() else {
         return;
     };
-    // Only Tesseract with its orientation data can tell which way is up.
-    if !recognizer.name.starts_with("Tesseract") {
+    // Tesseract can tell which way is up with its orientation data, and
+    // macOS reads a page whichever way it lies; Windows cannot.
+    if recognizer.name == "Windows" {
         return;
     }
     let (_, page) = read("upside-down.png", 0).unwrap();

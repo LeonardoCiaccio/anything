@@ -242,9 +242,10 @@ choose **Start Anything when I sign in** (it then starts without a window).
 
 On a Mac the keys have other names: the shortcut is `Option+Shift+Space`, and
 `⌘Q` quits. **Start Anything when I sign in** adds Anything to the programs
-that macOS starts for you; macOS shows a notice when that happens and lists
-it under **System Settings › General › Login Items**, where it can be
-switched off as well.
+that macOS starts for you; from macOS 13 on, macOS shows a notice when that
+happens and lists it under **System Settings › General › Login Items**. It
+can be switched off there as well — Anything cannot see that switch, so its
+own box stays ticked.
 
 On Linux the icon needs a desktop with a tray for status icons: KDE, Xfce,
 Cinnamon, LXQt and others have one; GNOME needs the AppIndicator extension. On Wayland,

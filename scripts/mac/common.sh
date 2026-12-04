@@ -50,6 +50,8 @@ state() {
 events() {
     limited 30 osascript -e "tell application \"System Events\" to tell (first process whose bundle identifier is \"$id\") to $1"
 }
+# keys <what to press, in AppleScript>: goes to the program in front.
+keys() { limited 20 osascript -e "tell application \"System Events\" to $1"; }
 # The icon in the menu bar. Up to macOS 15 it is a window of the program
 # on a level of its own; later systems draw it elsewhere, and it can only
 # be asked for.
@@ -64,13 +66,21 @@ press_once() {
 on run arguments
     set wanted to item 1 of arguments
     tell application "System Events" to tell (first process whose bundle identifier is "$id")
-        repeat with element in (entire contents of window 1)
+        set everything to entire contents of window 1
+        repeat with element in everything
+            set called to ""
             try
-                if name of element is wanted then
-                    click element
-                    return "pressed"
-                end if
+                set called to name of element as text
             end try
+            if called is not wanted then
+                try
+                    set called to description of element as text
+                end try
+            end if
+            if called is wanted then
+                click element
+                return "pressed"
+            end if
         end repeat
     end tell
     return "nothing is called that"
@@ -92,13 +102,31 @@ press() {
 }
 # Everything in the window, for when something was not found.
 contents() {
-    limited 60 osascript <<EOF 2>&1 | head -c 4000
+    limited 60 osascript <<EOF 2>&1 | head -c 6000
 tell application "System Events" to tell (first process whose bundle identifier is "$id")
-    set found to ""
-    repeat with element in (entire contents of window 1)
+    set everything to entire contents of window 1
+    set found to "windows: " & (count of windows) & ", in the first: " & (count of everything) & linefeed
+    repeat with element in everything
+        set said to ""
         try
-            set found to found & (role of element) & " \"" & (name of element) & "\"" & linefeed
+            set said to said & (role of element as text)
+        on error problem
+            set said to said & "(" & problem & ")"
         end try
+        try
+            set said to said & " name=\"" & (name of element as text) & "\""
+        end try
+        try
+            set said to said & " description=\"" & (description of element as text) & "\""
+        end try
+        try
+            set said to said & " value=\"" & (value of element as text) & "\""
+        end try
+        try
+            set place to position of element
+            set said to said & " at " & (item 1 of place) & "," & (item 2 of place)
+        end try
+        set found to found & said & linefeed
     end repeat
     return found
 end tell

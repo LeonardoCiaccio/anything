@@ -43,8 +43,11 @@ finish() {
     [ -n "$server" ] && kill "$server" 2>/dev/null
     pkill -f "^$bin" 2>/dev/null
     if [ -n "$trusted" ]; then
-        sudo security remove-trusted-cert -d "$work/server.crt" >/dev/null 2>&1 ||
-            echo "::warning::the certificate of the test is still trusted by this computer"
+        # (It is good for two days, for a key that goes with this folder.)
+        limited 30 sudo -n security remove-trusted-cert -d "$work/server.crt" >/dev/null 2>&1 ||
+            limited 30 sudo -n security delete-certificate -c localhost \
+                /Library/Keychains/System.keychain >/dev/null 2>&1 ||
+            echo "the certificate of the test is still trusted by this computer"
     fi
     verdict
 }
@@ -86,10 +89,21 @@ EOF
     -keyout "$work/server.key" -out "$work/server.crt" 2>/dev/null ||
     give_up "no certificate could be made"
 cat > "$work/serve.py" <<'EOF'
-import functools, http.server, ssl, sys
+import functools, http.server, socketserver, ssl, sys
 folder, certificate, key, port_file = sys.argv[1:5]
+
+
+class Server(http.server.ThreadingHTTPServer):
+    # Without asking for the name of this computer, which takes a Mac
+    # half a minute when nobody has given it one.
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = "localhost"
+        self.server_port = self.server_address[1]
+
+
 handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=folder)
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+server = Server(("127.0.0.1", 0), handler)
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain(certificate, key)
 server.socket = context.wrap_socket(server.socket, server_side=True)
@@ -100,7 +114,7 @@ EOF
 python3 "$work/serve.py" "$work/release" "$work/server.crt" "$work/server.key" "$work/port" \
     > "$out/server.txt" 2>&1 &
 server=$!
-within 20 test -s "$work/port" || give_up "the server did not start"
+within 60 test -s "$work/port" || give_up "the server did not start"
 base="https://localhost:$(cat "$work/port")"
 python3 "$root/packaging/release-manifest.py" "$work/release" "$version" "$base" || give_up "no description"
 minisign -G -W -p "$work/key.pub" -s "$work/key.sec" >/dev/null || give_up "no key could be made"

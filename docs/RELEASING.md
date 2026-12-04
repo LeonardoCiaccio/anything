@@ -312,6 +312,34 @@ packaging/macos/package.sh <folder with anything and anything-cli> dist
 - Signing with a certificate from a file has been run with a self-made
   certificate: both programs, the uninstaller inside the installer, and the
   installer, with a timestamp, all verified afterwards.
+- On macOS nothing has been tried by a person at a Mac: everything there
+  runs on GitHub's Macs, with every push that changes code — macOS 15 on
+  an Intel processor and macOS 26 on one of Apple's. Besides the tests,
+  the application is put together as a release puts it together, its
+  disk image opened and the application copied out of it, and then used
+  through the screen: the window, the menus, the icon in the menu bar,
+  the shortcut, opening and revealing results, the system's dialog for
+  choosing a folder, starting when signing in (the launch agent that the
+  settings write is handed to `launchd`), quitting
+  (`scripts/mac/window-test.sh`).
+- Replacing an installed application on a Mac by a newer one, from the
+  click to the new version running, runs there as well
+  (`scripts/mac/update-test.sh`): against a release served from the same
+  machine over `https`, signed with a key made for the trial.
+- Signing the Mac application with a certificate from a file runs there
+  with a self-made certificate: the programs, the application and the disk
+  image, with the hardened runtime and a timestamp, and the keychains of
+  the machine as they were afterwards.
+- **Signing with a Developer ID certificate and notarizing have not been
+  run.** No membership in the Apple Developer Program was at hand. The
+  calls to `notarytool` and `stapler` in `packaging/macos/sign.sh` are
+  written from Apple's documentation. Expect to look at the log of the
+  first run, and rehearse without publishing.
+- What macOS asks its user cannot be tried on those machines: the question
+  before a downloaded application is opened for the first time (only that
+  `spctl` turns an application without a certificate away, as the README
+  says it would), and the questions about reading Documents, Desktop and
+  Downloads.
 - **Signing through a signing service has not been run.** The call to jsign
   in `packaging/windows/sign.sh` is written from jsign's documentation; no
   account with such a service was at hand. Expect to look at the log of the

@@ -89,6 +89,49 @@ else
     warn "the menus could not be looked at on this machine: $menus"
 fi
 
+say "Results: looked at, shown in the Finder, opened"
+in_front() { [ "$(front)" = "$1" ]; }
+elsewhere() { [ "$(front)" != "$id" ] && [ "$(front)" != com.apple.finder ]; }
+if keys 'key code 125' >/dev/null 2>&1; then
+    sleep 2
+    shot 01-preview-of-text
+    keys 'key code 125'
+    sleep 3
+    shot 01-preview-of-a-picture
+    # Cmd+Return: where the file is kept.
+    keys 'key code 36 using command down'
+    check "Cmd+Return brings up the Finder" within 15 in_front com.apple.finder
+    sleep 2
+    if shown=$(limited 20 osascript -e 'tell application "Finder" to get name of front window' 2>&1); then
+        check "with the folder of the file open (it shows: $shown)" test "$shown" = docs
+        limited 20 osascript -e 'tell application "Finder" to close front window' >/dev/null 2>&1
+    else
+        warn "the Finder could not be asked what it shows: $shown"
+    fi
+    shot 01-shown-in-the-finder
+    open "$app"
+    check "Anything is in front again" within 10 in_front "$id"
+    sleep 1
+    # Return: the file itself, in the program for such files.
+    keys 'key code 126'
+    sleep 1
+    keys 'key code 36'
+    if within 30 elsewhere; then
+        sleep 2
+        ok "Return opens the file in another program: $("$look" front)"
+        shot 01-opened-elsewhere
+        "$look" quit "$("$look" front | cut -d' ' -f3)" >/dev/null 2>&1
+        sleep 2
+    else
+        bad "Return did not open the file in another program"
+    fi
+    open "$app"
+    check "Anything is in front again" within 10 in_front "$id"
+    sleep 1
+else
+    warn "keys cannot be pressed on this machine, so no result was opened"
+fi
+
 say "Stepping back and coming forward, asked for by a second start"
 "$bin" --data-dir "$data" --toggle
 check "the window goes away" "$look" wait-hidden anything 10
@@ -105,13 +148,13 @@ shot 03-back
 say "The shortcut (Option+Shift+Space)"
 grep "global shortcut" "$(log_file)" | tail -n 2
 check "the system took the shortcut" grep -q "global shortcut: Active" "$(log_file)"
-press() { limited 20 osascript -e 'tell application "System Events" to key code 49 using {option down, shift down}'; }
-if pressed=$(press 2>&1); then
+shortcut() { keys 'key code 49 using {option down, shift down}'; }
+if pressed=$(shortcut 2>&1); then
     if "$look" wait-hidden anything 8; then
         ok "pressing it sends the window away"
         sleep 1
         check "and another program is in front" test "$(front)" != "$id"
-        press
+        shortcut
         check "pressing it again brings the window back" "$look" wait-shown anything 8
         sleep 1
         check "with Anything in front" test "$(front)" = "$id"
