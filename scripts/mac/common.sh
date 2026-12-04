@@ -38,6 +38,21 @@ within() {
     done
 }
 front() { "$look" front | cut -d' ' -f1; }
+# copies <pattern for pgrep -f>: how many copies of a program run. The
+# processes that one of them started itself (it reads documents in
+# processes of their own) are not copies.
+copies() {
+    local all pid parent n=0
+    all=" $(pgrep -f "$1" | tr '\n' ' ')"
+    for pid in $all; do
+        parent=$(ps -o ppid= -p "$pid" | tr -d ' ')
+        case "$all" in
+            *" $parent "*) ;;
+            *) n=$((n + 1)) ;;
+        esac
+    done
+    echo "$n"
+}
 state() {
     "$look" list anything | sed 's/^/   window: /'
     echo "   in front: $("$look" front)"

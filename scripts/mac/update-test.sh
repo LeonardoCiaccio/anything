@@ -182,7 +182,10 @@ check "its signature holds" codesign --verify --deep --strict "$installed"
 check "nothing of the old one is left next to it" test "$(ls "$work/Applications")" = "Anything.app"
 check "the window of the new version comes up" "$look" wait-shown anything 40
 sleep 3
-check "one copy runs" test "$(processes | wc -w | tr -d ' ')" = 1
+check "one copy runs" test "$(copies "^$bin")" = 1
+# Started the way the Finder starts applications, the system knows it as one.
+launchctl list | grep -i "application.$id" | sed 's/^/   known to the system as: /' ||
+    echo "   (started as a program, not as an application)"
 check "it was started with the index of the old one" \
     test -n "$(pgrep -f "^$bin.*--data-dir $data")"
 check "its icon is in the menu bar" in_menu_bar

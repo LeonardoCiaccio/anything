@@ -565,10 +565,17 @@ takes notes.
   `Anything.app`, and asks the window system (`scripts/mac/look.swift`)
   what there is to see — the window, the program in front, the icon in the
   menu bar — after showing and hiding, the shortcut, a second opening,
-  the menus, a start in the background, and quitting. The screenshots are
-  kept with the run. The same job builds the downloads from a debug build
-  and checks them (`iconutil`, `codesign`, the disk image), and signs with
-  a certificate made on the spot to try the path a real one would take.
+  the menus, and quitting. Buttons are pressed the way a screen reader
+  presses them (egui describes its widgets to the system through
+  AccessKit), which is how the script ticks the box for starting when
+  signing in, hands the launch agent that this writes to `launchd` and
+  watches what `launchd` starts, and how it gets to the system's dialog
+  for choosing a folder. `scripts/mac/update-test.sh` lets the installed
+  application replace itself by a build that claims a later version,
+  served as a release from the same machine. The screenshots are kept
+  with the run. The same job builds the downloads from a debug build and
+  checks them (`iconutil`, `codesign`, the disk image), and signs with a
+  certificate made on the spot to try the path a real one would take.
 
 The same tests run on Windows and macOS in CI. Locally they can be run for Windows
 under Wine:

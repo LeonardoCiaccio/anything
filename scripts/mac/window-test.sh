@@ -174,7 +174,7 @@ open "$app"
 check "opening it again brings the window back" "$look" wait-shown anything 10
 sleep 1
 check "with Anything in front" test "$(front)" = "$id"
-check "and no second copy" test "$(pgrep -f "$bin" | wc -l | tr -d ' ')" = 1
+check "and no second copy" test "$(copies "$bin")" = 1
 
 say "Settings from the menu"
 if events 'click menu item "Settings…" of menu 1 of menu bar item "Anything" of menu bar 1' >/dev/null 2>&1; then
@@ -319,7 +319,9 @@ if press "Choose another folder…"; then
             bad "the folder chosen in the dialog did not arrive"
             cat "$fresh/config.json" 2>/dev/null
         fi
-        indexed() { grep -q "scan of .*files/docs finished" "$fresh/anything.log" 2>/dev/null; }
+        indexed() {
+            grep -q "scan of .*files/docs finished" "$(find "$fresh" -name '*.log' | head -n 1)" 2>/dev/null
+        }
         check "and has been gone through" within 30 indexed
         sleep 2
         shot 11-after-choosing
