@@ -1,6 +1,21 @@
-# Anything
+<p align="center">
+  <img src="assets/logo.svg" width="128" height="128" alt="The icon of Anything: a magnifier with a bolt in its lens, and lines of text on their way into it">
+</p>
 
-**Find any file the moment you start typing — by its name or by the text inside it.**
+<h1 align="center">Anything</h1>
+
+<p align="center">
+  <b>Find any file the moment you start typing — by its name or by the text inside it.</b>
+</p>
+
+<p align="center">
+  <a href="docs/demo.mp4"><img src="docs/demo.webp" width="880" alt="Anything in fifty seconds: results on every keystroke over forty thousand files, the page of a PDF with every match marked, words found in a photographed receipt, a misspelt word forgiven, filters, and the application on a Mac"></a>
+</p>
+
+<p align="center">
+  <sub>Fifty seconds of the real program, on Linux and on a Mac; the times in it are the ones it shows.
+  The same video in full size: <a href="docs/demo.mp4"><code>docs/demo.mp4</code></a>.</sub>
+</p>
 
 Anything is a desktop search tool for Linux, Windows and macOS, written in Rust. Like
 [Everything](https://www.voidtools.com/), it lists files as fast as you can
@@ -8,10 +23,10 @@ type. Unlike Everything, it also looks *inside* your files: PDF, Word, Excel,
 PowerPoint, OpenDocument, RTF, e-books, web pages, plain text and source code
 — and scanned documents and pictures, which it reads with text recognition.
 
-![Anything searching a Documents folder](docs/screenshot-dark.png)
-
 <details>
-<summary>Light theme</summary>
+<summary>Screenshots</summary>
+
+![Anything searching a Documents folder](docs/screenshot-dark.png)
 
 ![Anything in the light theme](docs/screenshot-light.png)
 
@@ -621,7 +636,8 @@ and can be regenerated with `scripts/make_fixtures.py` (documents),
 `scripts/make_ntfs_fixtures.py` (NTFS volumes). The icon is drawn in
 `assets/logo.svg` and `assets/logo-small.svg`; the icon files under
 `assets/` are made from the two by
-`cargo run -p anything --example make_icons`.
+`cargo run -p anything --example make_icons`. The demo video at
+the top of this page is made by what is in `scripts/demo`, which says how.
 
 ### Building the downloads
 
