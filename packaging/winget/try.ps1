@@ -8,6 +8,13 @@
 #
 # The setup program is served from this machine, so nothing has to be
 # published first.
+#
+# Meant for a machine that is thrown away afterwards, such as GitHub's:
+# for the time of the trial it turns SmartScreen off (and on again). winget
+# trusts what it installs from the catalogue once the SHA-256 is right, and
+# hands it to Windows as trusted; a manifest from a folder it does not
+# trust, and Windows then asks "Windows protected your PC" about a setup
+# program without a signature - in a window, where nobody is, for ever.
 param(
     [Parameter(Mandatory)] [string] $Version,
     [Parameter(Mandatory)] [string] $Folder
@@ -16,6 +23,8 @@ $ErrorActionPreference = "Stop"
 $setup = "anything-$Version-windows-x64-setup.exe"
 $where = "$env:LOCALAPPDATA\Programs\Anything"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$policy = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System"
+$asked = $false
 
 # What is running, when something does not end: who started what.
 function Show-Processes {
@@ -52,6 +61,10 @@ try {
     winget --version
     Invoke-Patiently "winget validate" 120 winget @("validate", "--manifest", $manifest)
     winget settings --enable LocalManifestFiles
+    New-Item -Path $policy -Force | Out-Null
+    $before = (Get-ItemProperty -Path $policy -Name EnableSmartScreen -ErrorAction SilentlyContinue).EnableSmartScreen
+    Set-ItemProperty -Path $policy -Name EnableSmartScreen -Value 0 -Type DWord
+    $asked = $true
     Invoke-Patiently "winget install" 300 winget @(
         "install", "--manifest", $manifest, "--silent", "--accept-package-agreements",
         "--accept-source-agreements", "--disable-interactivity")
@@ -66,4 +79,8 @@ try {
     Write-Host "winget installed it, found it and removed it"
 } finally {
     Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+    if ($asked) {
+        if ($null -eq $before) { Remove-ItemProperty -Path $policy -Name EnableSmartScreen -ErrorAction SilentlyContinue }
+        else { Set-ItemProperty -Path $policy -Name EnableSmartScreen -Value $before -Type DWord }
+    }
 }
