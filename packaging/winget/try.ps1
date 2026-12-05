@@ -66,9 +66,16 @@ try {
         "--accept-source-agreements", "--disable-interactivity")
     & "$where\anything-cli.exe" --version
     if ($LASTEXITCODE -ne 0) { throw "the installed program does not start" }
-    # winget has to know what it installed by what the setup program wrote
-    # among the installed programs, or it could never update it.
-    Invoke-Patiently "winget list" 120 winget @("list", "--id", "prash-p.Anything", "--exact", "--accept-source-agreements", "--disable-interactivity")
+    # winget knows a program it installed again by what the setup program
+    # wrote among the installed programs; the manifest says what that is,
+    # and it has to be so, or winget could never update it.
+    $listed = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Anything"
+    "listed as: $($listed.DisplayName), $($listed.DisplayVersion), by $($listed.Publisher)"
+    if ($listed.DisplayName -ne "Anything" -or $listed.Publisher -ne "Anything contributors" -or $listed.DisplayVersion -ne $Version) {
+        throw "the installed program is not listed as the manifest says"
+    }
+    Invoke-Patiently "winget list" 120 winget @("list", "--name", "Anything", "--exact", "--accept-source-agreements", "--disable-interactivity")
+    # (By the manifest's ProductCode, which is how it finds what to remove.)
     Invoke-Patiently "winget uninstall" 300 winget @("uninstall", "--manifest", $manifest, "--silent", "--accept-source-agreements", "--disable-interactivity")
     Start-Sleep -Seconds 5
     if (Test-Path "$where\anything.exe") { throw "the program is still there after winget removed it" }
