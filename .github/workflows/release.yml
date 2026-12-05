@@ -292,33 +292,9 @@ jobs:
         with:
           name: downloads
           path: dist
-      # The same description as for the catalogue, but with the setup
-      # program at an address on this machine.
       - name: winget installs it and removes it again
         shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $server = Start-Process python -ArgumentList "-m", "http.server", "8765", "--bind", "127.0.0.1", "--directory", "dist" -PassThru -WindowStyle Hidden
-          $try = "$env:RUNNER_TEMP\winget-try"
-          python packaging/winget/manifest.py $env:VERSION "dist/$env:SETUP" "http://127.0.0.1:8765/$env:SETUP" $try
-          winget --version
-          winget validate --manifest $try
-          if ($LASTEXITCODE -ne 0) { throw "winget does not accept the manifest" }
-          winget settings --enable LocalManifestFiles
-          winget install --manifest $try --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
-          if ($LASTEXITCODE -ne 0) { throw "winget could not install it" }
-          $where = "$env:LOCALAPPDATA\Programs\Anything"
-          & "$where\anything-cli.exe" --version
-          if ($LASTEXITCODE -ne 0) { throw "the installed program does not start" }
-          # winget has to know what it installed by what the setup program
-          # wrote among the installed programs, or it could never update it.
-          winget list --id prash-p.Anything --exact --disable-interactivity
-          if ($LASTEXITCODE -ne 0) { throw "winget does not find what it installed" }
-          winget uninstall --manifest $try --silent --disable-interactivity
-          if ($LASTEXITCODE -ne 0) { throw "winget could not remove it" }
-          Start-Sleep -Seconds 5
-          if (Test-Path "$where\anything.exe") { throw "the program is still there after removing it" }
-          Stop-Process -Id $server.Id
+        run: packaging/winget/try.ps1 $env:VERSION dist
       - name: The tool that proposes it starts
         shell: pwsh
         run: |
