@@ -406,6 +406,19 @@ in a fork of the catalogue, and a pull request from there.
   in `packaging/windows/sign.sh` is written from jsign's documentation; no
   account with such a service was at hand. Expect to look at the log of the
   first run, and rehearse without publishing.
+- With winget, the trial of the job *winget* runs on GitHub's Windows
+  machines with every rehearsal (`packaging/winget/try.ps1`): winget 1.11
+  accepts the manifest, installs the setup program by it without a window,
+  the program is listed as the manifest says, and winget removes it again.
+  The trial has to ask Windows not to question the setup program, which
+  has no signature: winget does not trust a manifest from a folder as it
+  trusts the catalogue, and Windows then asks, in a window that nobody
+  sees there.
+- **Nothing has been proposed to the catalogue yet.** That wingetcreate
+  starts on those machines and takes a folder with a manifest is checked
+  with every rehearsal; the proposing itself needs the token and a
+  published release. How Microsoft's own check takes a setup program
+  without a signature is not known before the first one.
 - No release has been published by this workflow yet; the steps up to the
   publishing itself run with every rehearsal — the job for macOS among
   them, whose two builds take about half an hour together.
