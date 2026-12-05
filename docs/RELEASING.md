@@ -11,6 +11,8 @@ what has to be set up once so that it arrives signed.
   the "Windows protected your PC" notice
 - [Code signing for macOS](#code-signing-for-macos) — once, to be rid of
   the "Apple could not verify" notice
+- [winget](#winget) — once, so that `winget install prash-p.Anything`
+  installs each release on Windows
 - [What has been tried, and what has not](#what-has-been-tried-and-what-has-not)
 
 Nothing here is required. Without an update key the programs announce new
@@ -46,6 +48,7 @@ The workflow (`.github/workflows/release.yml`):
 | Build for Windows | `anything.exe`, `anything-cli.exe` |
 | Build for macOS | on a Mac: the programs for Apple's processors and for Intel's, joined into one; `Anything.app`, signed (and notarized, if that is set up), as a `.dmg` and a `.tar.gz` |
 | Package and publish | signs the Windows programs, builds the `.zip` and the installer and signs it, writes `SHA256SUMS.txt`, writes and signs `latest.json`, publishes |
+| winget | has winget install the setup program, find it and remove it; proposes a published release to Microsoft's catalogue, if that is set up |
 
 A version can be published once. To change a release, raise the version.
 
@@ -297,6 +300,65 @@ Or without GitHub, on a Mac:
 export MACOS_CERTIFICATE="$(base64 -i certificate.p12)" MACOS_CERTIFICATE_PASSWORD=…
 packaging/macos/package.sh <folder with anything and anything-cli> dist
 ```
+
+## winget
+
+[winget](https://learn.microsoft.com/windows/package-manager/) is the
+package manager that comes with Windows 10 and 11. What it can install is
+listed in a catalogue that Microsoft keeps as a repository,
+[microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs): for each
+version of a program three small files, its *manifest*, which say where the
+setup program is, what its SHA-256 is and how it installs. A version gets
+into the catalogue by a pull request there; Microsoft's machines download
+the setup program, check it, install it, and a person of theirs approves.
+From then on
+
+```
+winget install prash-p.Anything
+```
+
+installs it, without a browser and without the notice that a downloaded
+setup program gets. It costs nothing and needs no certificate.
+
+`packaging/winget/manifest.py` writes the manifest of a release, and the
+job *winget* of the release workflow uses it twice. In every run, rehearsals
+included, it lets winget install the setup program by that manifest, from an
+address on the same machine, find it among the installed programs, and
+remove it: what Microsoft's machines will do. And when a release was
+published, it proposes it to the catalogue with Microsoft's
+[wingetcreate](https://github.com/microsoft/winget-create) — if it has a
+token to do that with:
+
+1. On GitHub, signed in as the account the pull requests should come from:
+   Settings → Developer settings → Personal access tokens → **Tokens
+   (classic)** → Generate new token, with the scope **public_repo** and
+   nothing else. (wingetcreate does not take fine-grained tokens.)
+2. In this repository's settings — Secrets and variables → Actions →
+   Secrets — add it as `WINGET_TOKEN`.
+
+With the token, wingetcreate makes a copy (a fork) of the catalogue in that
+account, puts the manifest there and opens the pull request. Without it the
+job stops after its trial and says nothing.
+
+What to expect of the first one: a new program is looked at by a person, and
+that takes days rather than hours. Their machines also ask Microsoft's
+SmartScreen and Defender about the setup program, and one without a
+signature and without a history is sometimes held back there ("Validation
+Defender Error", "Binary validation error"); a comment on the pull request
+asking for a second look is the usual way through, a signature the certain
+one. Later versions of a program that is in the catalogue mostly pass
+without anybody.
+
+To propose a release by hand instead, with the setup program downloaded
+from its page:
+
+```sh
+python3 packaging/winget/manifest.py 0.3.0 anything-0.3.0-windows-x64-setup.exe \
+    https://github.com/prash-p/anything/releases/download/v0.3.0/anything-0.3.0-windows-x64-setup.exe \
+    manifests/p/prash-p/Anything/0.3.0
+```
+
+in a fork of the catalogue, and a pull request from there.
 
 ## What has been tried, and what has not
 
