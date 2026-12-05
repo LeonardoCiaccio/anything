@@ -21,6 +21,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -32,6 +33,7 @@ env:
 jobs:
   check:
     name: Check before building
+    if: false
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -73,6 +75,7 @@ jobs:
 
   linux:
     name: Build for Linux
+    if: false
     needs: check
     # An older Ubuntu, so the programs also run on older distributions.
     runs-on: ubuntu-22.04
@@ -104,6 +107,7 @@ jobs:
 
   windows:
     name: Build for Windows
+    if: false
     needs: check
     runs-on: windows-latest
     steps:
@@ -134,6 +138,7 @@ jobs:
 
   macos:
     name: Build for macOS
+    if: false
     needs: check
     runs-on: macos-latest
     outputs:
@@ -198,6 +203,7 @@ jobs:
 
   publish:
     name: Package and publish
+    if: false
     needs: [check, linux, windows, macos]
     runs-on: ubuntu-latest
     env:
@@ -280,11 +286,11 @@ jobs:
   # (docs/RELEASING.md, "winget").
   winget:
     name: winget
-    needs: [check, publish]
     runs-on: windows-latest
+    timeout-minutes: 20
     env:
-      VERSION: ${{ needs.check.outputs.version }}
-      SETUP: anything-${{ needs.check.outputs.version }}-windows-x64-setup.exe
+      VERSION: "0.3.0"
+      SETUP: anything-0.3.0-windows-x64-setup.exe
       WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
     steps:
       - uses: actions/checkout@v7
@@ -292,6 +298,8 @@ jobs:
         with:
           name: downloads
           path: dist
+          run-id: 47477239102
+          github-token: ${{ github.token }}
       - name: winget installs it and removes it again
         shell: pwsh
         run: packaging/winget/try.ps1 $env:VERSION dist
