@@ -21,7 +21,6 @@ on:
 
 permissions:
   contents: write
-  actions: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -33,7 +32,6 @@ env:
 jobs:
   check:
     name: Check before building
-    if: false
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -75,7 +73,6 @@ jobs:
 
   linux:
     name: Build for Linux
-    if: false
     needs: check
     # An older Ubuntu, so the programs also run on older distributions.
     runs-on: ubuntu-22.04
@@ -107,7 +104,6 @@ jobs:
 
   windows:
     name: Build for Windows
-    if: false
     needs: check
     runs-on: windows-latest
     steps:
@@ -138,7 +134,6 @@ jobs:
 
   macos:
     name: Build for macOS
-    if: false
     needs: check
     runs-on: macos-latest
     outputs:
@@ -203,7 +198,6 @@ jobs:
 
   publish:
     name: Package and publish
-    if: false
     needs: [check, linux, windows, macos]
     runs-on: ubuntu-latest
     env:
@@ -286,11 +280,14 @@ jobs:
   # (docs/RELEASING.md, "winget").
   winget:
     name: winget
+    needs: [check, publish]
     runs-on: windows-latest
-    timeout-minutes: 20
+    # Windows asking something in a window would otherwise be waited for
+    # for six hours.
+    timeout-minutes: 30
     env:
-      VERSION: "0.3.0"
-      SETUP: anything-0.3.0-windows-x64-setup.exe
+      VERSION: ${{ needs.check.outputs.version }}
+      SETUP: anything-${{ needs.check.outputs.version }}-windows-x64-setup.exe
       WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
     steps:
       - uses: actions/checkout@v7
@@ -298,8 +295,6 @@ jobs:
         with:
           name: downloads
           path: dist
-          run-id: 47477239102
-          github-token: ${{ github.token }}
       - name: winget installs it and removes it again
         shell: pwsh
         run: packaging/winget/try.ps1 $env:VERSION dist
@@ -307,7 +302,11 @@ jobs:
         shell: pwsh
         run: |
           Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
-          .\wingetcreate.exe submit --help
+          # (It ends its help with an error; what counts is that it gave it.)
+          $help = .\wingetcreate.exe submit --help | Out-String
+          $help
+          if ($help -notmatch "directory containing the manifests") { throw "wingetcreate does not take a folder of manifests any more" }
+          exit 0
       - name: Propose the release to the catalogue
         if: needs.check.outputs.publish == 'true' && env.WINGET_CREATE_GITHUB_TOKEN != ''
         shell: pwsh
