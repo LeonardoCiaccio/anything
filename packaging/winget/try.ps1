@@ -68,8 +68,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "the installed program does not start" }
     # winget has to know what it installed by what the setup program wrote
     # among the installed programs, or it could never update it.
-    Invoke-Patiently "winget list" 120 winget @("list", "--id", "prash-p.Anything", "--exact", "--disable-interactivity")
-    Invoke-Patiently "winget uninstall" 300 winget @("uninstall", "--manifest", $manifest, "--silent", "--disable-interactivity")
+    Invoke-Patiently "winget list" 120 winget @("list", "--id", "prash-p.Anything", "--exact", "--accept-source-agreements", "--disable-interactivity")
+    Invoke-Patiently "winget uninstall" 300 winget @("uninstall", "--manifest", $manifest, "--silent", "--accept-source-agreements", "--disable-interactivity")
     Start-Sleep -Seconds 5
     if (Test-Path "$where\anything.exe") { throw "the program is still there after winget removed it" }
     Write-Host "winget installed it, found it and removed it"
