@@ -101,7 +101,10 @@ typed() {
     done
 }
 down() { keys 'key code 125'; }
+# Back to the search box (Command+A in the list selects all results), and
+# empty it.
 cleared() {
+    keys 'keystroke "l" using command down'
     keys 'keystroke "a" using command down'
     keys 'key code 51'
     sleep 0.5
