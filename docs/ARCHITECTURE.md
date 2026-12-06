@@ -421,6 +421,31 @@ The window is an immediate-mode egui application.
   forms that file managers read. On Windows and macOS the clipboard
   library of the window toolkit does it. Moving to the trash is the
   `trash` crate on all three.
+- `dragout/` — dragging files out of the window, which the window
+  toolkit cannot do: it only takes drops. `results.rs` decides that a
+  drag began (the mouse went eight points from where it was pressed on a
+  line; a finger scrolls instead), `app.rs` starts it at the end of the
+  frame and hears how it ended. Each system has its own source, all of
+  them offering the files to be copied or linked to and never moved:
+  - `x11.rs` speaks the drag protocol (XDND, version 5 down to 3) itself,
+    on a connection and a thread of its own. The window toolkit keeps the
+    pointer for as long as the button is down, so the thread asks the
+    server where the pointer is, finds the window under it that takes
+    drops, and tells it what `fileclip.rs` would put on the clipboard. The
+    window sets the pointer's shape from what the target answers.
+  - `wayland.rs` joins the toolkit's connection with a queue of its own,
+    as the clipboard library does, to hear the serial of the last press
+    of the button — a drag has to be started with it — and hands the
+    compositor a data source and a small picture.
+  - `windows.rs` asks the shell for the object that stands for the files,
+    the one a folder window drags, and lets the shell run the drag; the
+    call returns when it is over.
+  - `macos.rs` begins a dragging session of the window's view with the
+    files' addresses and icons.
+
+  Where the system carries the drag (all but X11) the window never sees
+  the button come up; `app.rs` tells the toolkit that it did, or the next
+  click would be taken for the end of this one.
 - `recall.rs` — recent and saved searches (`searches.json` next to the
   settings) and the list of them under the search box. When a search
   counts as one is decided in `app.rs` (something was done with a result,
@@ -620,6 +645,21 @@ takes notes.
   says so and passes. With a display — `Xvfb` will do — it runs.)
 - The keys of the list of searches are tested by running the toolkit
   without a window and handing it key presses (`recall.rs`).
+- Dragging out is tested by dragging: the scripts in `scripts/drag` start
+  the program with an index of three files, move the pointer the way a
+  hand does — press on a line, go in steps, let go — and drop on a window
+  of another program that writes down what it was given. Then they read
+  that: which files arrived, that they were to be copied, that the window
+  saw them coming; and that nothing arrives after `Esc`, over a window
+  that takes no files, or over nothing. `linux-test.sh` does it on screens
+  that nobody sees, once under X11 (`Xvfb`, `xdotool`; windows made with
+  GTK 3 and with Qt 5, which speak the protocol in their own words) and
+  once under Wayland (`sway` without a screen; the hand is
+  `virtual-pointer/`, a small program for compositors that let programs
+  move the pointer). `windows-test.ps1` and `mac-test.sh` move the real
+  pointer of the CI machines, into a window made with Windows Forms and
+  one made with AppKit. CI runs all three after the tests and keeps their
+  screenshots.
 
 - On a Mac nothing is tried by hand: nobody who works on Anything has one.
   The whole suite runs in CI on both kinds of Mac (Apple's processors and

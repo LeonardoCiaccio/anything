@@ -194,9 +194,11 @@ impl DragOut {
     }
 
     /// End the drag without a drop, where that is the program's to do.
-    pub fn cancel(&self) {
+    pub fn cancel(&mut self) {
         if let Some((progress, _)) = &self.current {
             progress.cancel.store(true, Ordering::Relaxed);
+            #[cfg(all(unix, not(target_os = "macos")))]
+            self.wayland.cancel();
         }
     }
 

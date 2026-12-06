@@ -16,6 +16,9 @@
 - **Copy the files themselves.** `Ctrl+C`, or **Copy** in the menu, puts
   the selected files on the clipboard, to paste them into a folder, a
   letter or a chat. `Ctrl+Shift+C` copies their paths, as before.
+- **Drag results out of the window.** Drop a result, or the selection it
+  is part of, on a folder, a letter, a chat or an editor. The files are
+  offered to be copied or linked to, never moved.
 - **Open with.** The menu of a result offers the programs that open that
   kind of file (on Windows, the system's dialog for choosing one).
 - **Move to trash.** In the menu of a result, always after asking; the

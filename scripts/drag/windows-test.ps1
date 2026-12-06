@@ -29,6 +29,29 @@ public static class Hand {
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int which);
+    public delegate bool Each(IntPtr window, IntPtr extra);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(Each each, IntPtr extra);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    // The window of a program that people see: the largest one that is
+    // shown. (It has others, for its icon next to the clock and for its
+    // shortcut, which nobody sees.)
+    public static IntPtr WindowOf(uint process) {
+        IntPtr found = IntPtr.Zero;
+        long largest = 0;
+        EnumWindows(delegate(IntPtr window, IntPtr extra) {
+            uint owner;
+            GetWindowThreadProcessId(window, out owner);
+            Rect rect;
+            if (owner == process && IsWindowVisible(window) && GetWindowRect(window, out rect)) {
+                long area = (long)(rect.Right - rect.Left) * (rect.Bottom - rect.Top);
+                if (area > largest) { largest = area; found = window; }
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
 }
 "@
 [void][Hand]::SetProcessDPIAware()
@@ -75,7 +98,7 @@ function Key([byte[]]$keys) {
     foreach ($key in $keys) { [Hand]::keybd_event($key, 0, 2, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40 }
     Start-Sleep -Milliseconds 300
 }
-$escape = 0x1B; $control = 0x11; $letterA = 0x41
+$keyEscape = 0x1B; $keyControl = 0x11; $keyA = 0x41
 function Click($x, $y) {
     Move-To $x $y; Start-Sleep -Milliseconds 200
     Press; Start-Sleep -Milliseconds 80; Let-Go
@@ -92,7 +115,7 @@ function Drag($x1, $y1, $x2, $y2, $Picture = $null, [switch]$Escape) {
     }
     Start-Sleep -Milliseconds 500
     if ($Picture) { Shot $Picture }
-    if ($Escape) { Key @($escape) }
+    if ($Escape) { Key @($keyEscape) }
     Let-Go
     Start-Sleep -Milliseconds 1500
 }
@@ -161,7 +184,8 @@ $window = [IntPtr]::Zero
 foreach ($try in 1..120) {
     $program.Refresh()
     if ($program.HasExited) { break }
-    if ($program.MainWindowHandle -ne [IntPtr]::Zero) { $window = $program.MainWindowHandle; break }
+    $window = [Hand]::WindowOf($program.Id)
+    if ($window -ne [IntPtr]::Zero) { break }
     Start-Sleep -Milliseconds 500
 }
 Check "the window comes up" ($window -ne [IntPtr]::Zero)
@@ -176,6 +200,14 @@ Start-Sleep -Seconds 3
 [void][Hand]::SetWindowPos($window, [IntPtr](-1), 0, 0, 0, 0, 3)
 [void][Hand]::SetForegroundWindow($window)
 Start-Sleep -Seconds 1
+# (Asked for again: the largest window may have been another a moment ago.)
+$window = [Hand]::WindowOf($program.Id)
+[void][Hand]::MoveWindow($window, 0, 0, [Math]::Min(700, $wide - 320), [Math]::Min(600, $high - 60), $true)
+[void][Hand]::SetWindowPos($window, [IntPtr](-1), 0, 0, 0, 0, 3)
+Start-Sleep -Seconds 1
+$place = New-Object Hand+Rect
+[void][Hand]::GetWindowRect($window, [ref]$place)
+Write-Host "the window: $($place.Right - $place.Left)x$($place.Bottom - $place.Top) at $($place.Left),$($place.Top)"
 $corner = New-Object Hand+Point
 [void][Hand]::ClientToScreen($window, [ref]$corner)
 $inside = New-Object Hand+Rect
@@ -222,7 +254,7 @@ Away
 Say "Three files at once"
 # Into the list, and all of it.
 Click $rowX $rowY
-Key @($control, $letterA)
+Key @($keyControl, $keyA)
 Start-Sleep -Milliseconds 500
 Target "three"
 Drag $rowX $rowY $dropX $dropY -Picture "drag-4-three"

@@ -35,6 +35,8 @@ const BTN_LEFT: u32 = 0x110;
 pub struct Listener {
     link: Option<Link>,
     looked: bool,
+    /// What was dragged last, to take it back if the drag is called off.
+    dragged: Option<wl_data_source::WlDataSource>,
 }
 
 /// What the listening thread and the window share.
@@ -150,6 +152,7 @@ impl Listener {
         source.set_actions(DndAction::Copy);
         link.device
             .start_drag(Some(&source), &surface, shown.as_ref(), serial);
+        self.dragged = Some(source);
         if let Some(shown) = &shown {
             // Shown from now on: a surface has to be told so after it was
             // given its part.
@@ -159,6 +162,24 @@ impl Listener {
             log::warn!("cannot drag: {e}");
             unable()
         })
+    }
+}
+
+impl Listener {
+    /// Call the drag off, if one is on its way: what is dragged is taken
+    /// back, which ends it. (Whether a key reaches the window during a
+    /// drag is the compositor's affair; many call a drag off on Escape
+    /// themselves.)
+    pub fn cancel(&mut self) {
+        let (Some(source), Some(link)) = (self.dragged.take(), self.link.as_ref()) else {
+            return;
+        };
+        if let Some(dragged) = source.data::<Dragged>() {
+            dragged.end(&source, Ended::Cancelled);
+        }
+        if let Err(e) = link.connection.flush() {
+            log::debug!("calling a drag off: {e}");
+        }
     }
 }
 

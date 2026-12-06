@@ -63,13 +63,17 @@ fresh() { rm -f "$work/$1.txt"; }
 running() { pgrep -f "$bin/anything --data-dir $work" > /dev/null; }
 stop() { pkill -f "$bin/anything --data-dir $work" 2>/dev/null; pkill -f "drop_target_.*$work" 2>/dev/null; }
 
+# ours <command>...: run with a home of its own, so that nothing of whoever
+# runs this is read or written, and drawn without a graphics card.
+ours() {
+    HOME="$work/home" XDG_DATA_HOME="$work/xdg-data" XDG_CONFIG_HOME="$work/xdg-config" \
+        LIBGL_ALWAYS_SOFTWARE=1 "$@"
+}
 # A home with three files to find, and an index of them.
 setup() {
     mkdir -p "$files"
     for name in one two three; do echo "dragged out, $name" > "$files/dragme-$name.txt"; done
-    export HOME="$work/home" XDG_DATA_HOME="$work/xdg-data" XDG_CONFIG_HOME="$work/xdg-config"
-    export LIBGL_ALWAYS_SOFTWARE=1
-    "$bin/anything-cli" --data-dir "$work/data-$1" index "$files" > /dev/null 2>&1 || bad "indexing failed"
+    ours "$bin/anything-cli" --data-dir "$work/data-$1" index "$files" > /dev/null 2>&1 || bad "indexing failed"
 }
 # What the program remembers of files that were used.
 used() { cat "$work/data-$1/opened.json" 2>/dev/null; }
@@ -87,7 +91,7 @@ x11() {
     local manager=$!
     sleep 0.5
     setup x11
-    (cd "$work" && WINIT_X11_SCALE_FACTOR=1 exec "$bin/anything" --data-dir "$work/data-x11" dragme-one \
+    (cd "$work" && WINIT_X11_SCALE_FACTOR=1 ours "$bin/anything" --data-dir "$work/data-x11" dragme-one \
         > "$out/x11-program.txt" 2>&1) &
     local window= n
     for n in $(seq 60); do
@@ -267,7 +271,7 @@ EOF
     SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.* | head -n 1)
     export SWAYSOCK
     setup wayland
-    (cd "$work" && exec "$bin/anything" --data-dir "$work/data-wayland" dragme-one \
+    (cd "$work" && ours "$bin/anything" --data-dir "$work/data-wayland" dragme-one \
         > "$out/wayland-program.txt" 2>&1) &
     # rect <name or app id>: where a window is, as RX RY RW RH.
     rect() {

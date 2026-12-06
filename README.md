@@ -61,8 +61,8 @@ PowerPoint, OpenDocument, RTF, e-books, web pages, plain text and source code
 - **Learns what you open.** Among results that match equally well, the
   files you opened before come first.
 - **More than finding.** Select several results and open them, open one
-  with another program, copy the files themselves to paste them into a
-  folder or a letter, or move them to the trash.
+  with another program, drag them into a folder or a letter, copy the
+  files themselves to paste them there, or move them to the trash.
 - **Remembers your searches.** `↑` in the search box brings back what you
   searched for before, and a search you need again and again can be saved.
 - **Powerful when you need it.** Phrases, wildcards, regular expressions,
@@ -258,9 +258,20 @@ Right-click for what can be done with the selection, or use the keys:
   file on a drive that has no trash of its own cannot be moved to one;
   Anything says so and leaves the file where it is.
 
-Dragging a result out of the window is not possible: the window toolkit
-cannot start a drag that other programs accept. **Copy** and paste does
-the same in two steps.
+**Drag** a result out of the window and drop it where files are taken: a
+folder, a letter, a chat, an editor. The line under the pointer goes, or
+the whole selection if that line is part of it. The files are offered to
+be copied (or linked to), never to be moved: they stay where they were
+found, whatever is done with them where they are dropped. `Esc` calls a
+drag off, and so does letting go over something that takes no files. A
+drop counts as a use of the file, like opening it (see
+[What you open comes first](#what-you-open-comes-first)).
+
+What goes along under the pointer is the system's affair: the files' icons
+on Windows and on a Mac, a small sheet of paper under Wayland. Under X11
+nothing goes along; the pointer itself shows whether what is under it
+takes the files. On a touch screen a finger on the list scrolls it, as
+before: dragging out takes a mouse or a touchpad.
 
 ### Recent and saved searches
 
@@ -375,6 +386,7 @@ instead (the settings window shows the exact command and copies it for you).
 | `Ctrl+A` | select all results (after moving into them; while typing, the text) |
 | `Enter` | open what is selected (or the first result); a PDF at the page the preview shows |
 | `Ctrl+Enter` | show it in the file manager |
+| drag with the mouse | take the result, or the selection it is part of, to another program |
 | `Ctrl+C` | copy the selected files themselves |
 | `Ctrl+Shift+C` | copy their full paths |
 | `↑` in the search box, or `Alt+↓` | recent and saved searches |
@@ -746,7 +758,10 @@ The documents used by the tests are in `crates/anything-core/tests/fixtures`
 and can be regenerated with `scripts/make_fixtures.py` (documents),
 `scripts/make_ocr_fixtures.py` (scans and pictures),
 `scripts/make_page_fixtures.py` (turned and cropped pages) and
-`scripts/make_ntfs_fixtures.py` (NTFS volumes). The icon is drawn in
+`scripts/make_ntfs_fixtures.py` (NTFS volumes). `scripts/drag` drags files
+out of the window for real, on screens that nobody sees
+(`scripts/drag/linux-test.sh target/debug /tmp/drag` says what it needs).
+The icon is drawn in
 `assets/logo.svg` and `assets/logo-small.svg`; the icon files under
 `assets/` are made from the two by
 `cargo run -p anything --example make_icons`. The demo video at
