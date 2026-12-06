@@ -4,7 +4,11 @@
 full size, are made by what is in this folder. Nothing in the video is
 drawn by hand: the pictures of the program are of the real program,
 searching a home folder that is made for the purpose, and the times it
-shows are the times it took.
+shows are the times it took. The one exception is the pointer that drags
+files out of the window, and the line it carries: on a screen that
+nobody sits at there is no pointer to photograph. The drag itself is
+real; the files arrive in the folder of the file manager beside the
+window, which is photographed before and after.
 
 ## To make it again
 
@@ -21,14 +25,19 @@ shows are the times it took.
    and LibreOffice for the older and the OpenDocument formats.
 
 2. **The pictures on Linux.** The program runs on a screen of its own
-   (Xvfb), is typed into, and photographed after every key.
+   (Xvfb), is typed into, and photographed after every key. At the end
+   three results are dragged into a folder of PCManFM, a file manager,
+   beside the window.
 
    ```sh
    cargo build --release -p anything -p anything-cli
    scripts/demo/linux-shots.sh target/release /home/demo pictures/linux
    ```
 
-   Needs `Xvfb`, `xdotool`, ImageMagick and Tesseract.
+   Needs `Xvfb`, Openbox, `xdotool`, ImageMagick, Tesseract and PCManFM.
+   The time of the first search is said again in large letters in the
+   video (`callout` in `video/video.html`): it has to be the time that
+   the picture `budget-6` shows.
 
 3. **The pictures on a Mac.** `scripts/demo/mac-shots.sh` does the same on
    a Mac. The CI workflow runs it on GitHub's Macs when it is started by
@@ -58,5 +67,7 @@ shows are the times it took.
 
 What the video says and when is at the top of the script in
 `video/video.html`: the times of the scenes (`S`), what is typed (`reel`),
-where the camera looks (`camera`) and the words below (`captions`). The
-icon in it is read from `assets/logo.svg`.
+where the camera looks (`camera`), the words below (`captions`), the
+frames around things (`marks`) and the keys that are pressed
+(`presses`). The scenes from `S.rank` to `S.recent` show what version
+0.4 added. The icon in it is read from `assets/logo.svg`.

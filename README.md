@@ -9,11 +9,11 @@
 </p>
 
 <p align="center">
-  <a href="docs/demo.mp4"><img src="docs/demo.webp" width="880" alt="Anything in a minute: results on every keystroke over forty thousand files, the page of a PDF with every match marked, words found in a photographed receipt, a misspelt word forgiven, filters, and the application on a Mac"></a>
+  <a href="docs/demo.mp4"><img src="docs/demo.webp" width="880" alt="Anything in a minute and a half: results on every keystroke over forty thousand files, the page of a PDF with every match marked, words found in a photographed receipt, a misspelt word forgiven, filters, a file that was opened coming first, three results chosen at once with their menu, the three dragged into a folder of a file manager, recent and saved searches, and the application on a Mac"></a>
 </p>
 
 <p align="center">
-  <sub>A minute of the real program, on Linux and on a Mac; the times in it are the ones it shows.
+  <sub>A minute and a half of the real program, on Linux and on a Mac; the times in it are the ones it shows.
   The same video in full size: <a href="docs/demo.mp4"><code>docs/demo.mp4</code></a>.</sub>
 </p>
 
