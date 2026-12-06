@@ -282,13 +282,37 @@ Say "After all that the window works as before"
 Target "again"
 # Held for a while this time. While the system carries the files the
 # program has nothing to do, and must not be busy doing it.
-$program.Refresh()
-$before = $program.TotalProcessorTime.TotalMilliseconds
+function Work {
+    $program.Refresh()
+    $threads = @{}
+    foreach ($thread in $program.Threads) {
+        try { $threads[$thread.Id] = $thread.TotalProcessorTime.TotalMilliseconds } catch {}
+    }
+    @{ All = $program.TotalProcessorTime.TotalMilliseconds; Threads = $threads }
+}
+function Since($before) {
+    $now = Work
+    $by = foreach ($id in $now.Threads.Keys) {
+        $was = if ($before.Threads.ContainsKey($id)) { $before.Threads[$id] } else { 0 }
+        [pscustomobject]@{ Thread = $id; Worked = [int]($now.Threads[$id] - $was) }
+    }
+    $busiest = @($by | Sort-Object Worked -Descending | Select-Object -First 4 | ForEach-Object { "$($_.Worked)" }) -join ", "
+    Write-Host "   $([int]($now.All - $before.All)) ms of work; its busiest threads: $busiest ms"
+    [int]($now.All - $before.All)
+}
+# With the pointer at rest over the other window, for comparison.
+Move-To $dropX $dropY
+Start-Sleep -Seconds 2
+$before = Work
+Start-Sleep -Seconds 5
+Write-Host "at rest for 5 s:"
+$atRest = Since $before
+$before = Work
 Drag $rowX $rowY $dropX $dropY -Hold 4000
-$program.Refresh()
-$worked = [int]($program.TotalProcessorTime.TotalMilliseconds - $before)
+Write-Host "a drag of about 7 s, held for 4 s:"
+$worked = Since $before
 Check "files can be dragged again" ((Dropped "again") -ne "")
-Check "the program rested while they were held ($worked ms of work in about 7 s)" ($worked -lt 2500)
+Check "the program rested while they were held ($worked ms of work; $atRest ms in 5 s at rest)" ($worked -lt 2500)
 Away
 $program.Refresh()
 Check "the program is still running" (-not $program.HasExited)
