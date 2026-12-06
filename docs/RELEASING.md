@@ -340,6 +340,21 @@ With the token, wingetcreate makes a copy (a fork) of the catalogue in that
 account, puts the manifest there and opens the pull request. Without it the
 job stops after its trial and says nothing.
 
+Two things happen only the first time:
+
+- The catalogue is a very large repository, and its copy is not there the
+  moment it is asked for: the first attempt can end with "Server Error".
+  **Re-run failed jobs** on the run's page a few minutes later does it; the
+  release itself is not made again.
+- Microsoft asks whoever proposes something to agree to its Contributor
+  License Agreement, once per account: a bot says so in the pull request,
+  and the answer is a comment there with the line it names
+  (`@microsoft-github-policy-service agree`). Nothing is checked before
+  that. It has to be written by the account's owner.
+
+If the job ends with "Resource not accessible by personal access token",
+the token is a fine-grained one.
+
 What to expect of the first one: a new program is looked at by a person, and
 that takes days rather than hours. Their machines also ask Microsoft's
 SmartScreen and Defender about the setup program, and one without a
@@ -414,11 +429,11 @@ in a fork of the catalogue, and a pull request from there.
   has no signature: winget does not trust a manifest from a folder as it
   trusts the catalogue, and Windows then asks, in a window that nobody
   sees there.
-- **Nothing has been proposed to the catalogue yet.** That wingetcreate
-  starts on those machines and takes a folder with a manifest is checked
-  with every rehearsal; the proposing itself needs the token and a
-  published release. How Microsoft's own check takes a setup program
-  without a signature is not known before the first one.
-- No release has been published by this workflow yet; the steps up to the
-  publishing itself run with every rehearsal — the job for macOS among
-  them, whose two builds take about half an hour together.
+- Version 0.3.0 was proposed to the catalogue by the job, as pull request
+  498268 of microsoft/winget-pkgs. What is written above about the first
+  time is what happened. How Microsoft's own check takes a setup program
+  without a signature was not known when this was written.
+- Version 0.3.0 was the first release published by this workflow, without
+  an update key and without certificates. The steps up to the publishing
+  itself run with every rehearsal — the job for macOS among them, whose two
+  builds take about half an hour together.
