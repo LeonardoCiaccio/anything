@@ -155,7 +155,7 @@ impl DragOut {
         let feedback;
         #[cfg(windows)]
         {
-            windows::drag(paths, &progress)?;
+            windows::drag(paths, progress.clone())?;
             feedback = Feedback::Systems;
             let _ = frame;
         }

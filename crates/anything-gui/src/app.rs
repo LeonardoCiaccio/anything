@@ -288,8 +288,6 @@ pub struct AnythingApp {
     dragout: DragOut,
     /// The user began to drag the selected results this frame.
     drag_wanted: bool,
-    /// The frame in which a drag was asked for has been drawn (Windows).
-    drag_shown: bool,
     /// What is being dragged.
     dragged: Vec<Item>,
     /// The recent and the saved searches, and the list of them under the
@@ -385,7 +383,6 @@ impl AnythingApp {
             confirm: None,
             dragout: DragOut::default(),
             drag_wanted: false,
-            drag_shown: false,
             dragged: Vec::new(),
             searches: Searches::load(&engine.paths().config_file.with_file_name("searches.json")),
             recall: recall::List::default(),
@@ -975,14 +972,7 @@ impl AnythingApp {
     /// the drag that was asked for this frame, and show how one that is
     /// under way stands.
     fn drag_out(&mut self, frame: &eframe::Frame, ctx: &egui::Context) {
-        // On Windows the drag is a call that returns when it is over, and
-        // nothing is drawn until then: the frame in which it was asked for
-        // is shown first, with what is dragged marked in the list.
-        let shown = !cfg!(windows) || std::mem::replace(&mut self.drag_shown, self.drag_wanted);
-        if self.drag_wanted && !shown {
-            ctx.request_repaint();
-        } else if std::mem::take(&mut self.drag_wanted) && !self.dragout.is_dragging() {
-            self.drag_shown = false;
+        if std::mem::take(&mut self.drag_wanted) && !self.dragout.is_dragging() {
             let held = ctx.input(|input| input.pointer.primary_down());
             let chosen = self.results.selected_count();
             if !held {

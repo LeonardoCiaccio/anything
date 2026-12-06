@@ -438,10 +438,16 @@ The window is an immediate-mode egui application.
     of the button — a drag has to be started with it — and hands the
     compositor a data source and a small picture.
   - `windows.rs` asks the shell for the object that stands for the files,
-    the one a folder window drags, and lets the shell run the drag; the
-    call returns when it is over.
+    the one a folder window drags, and lets the shell run the drag. That
+    is a call that returns when the drag is over, and hands out the
+    thread's messages itself until then. It is made between frames, from
+    a message to a window that nobody sees: made while a frame is being
+    drawn, it kept that frame from being finished and one processor busy
+    asking for it again. The window itself takes no drops, so that what
+    is let go of at home has gone nowhere.
   - `macos.rs` begins a dragging session of the window's view with the
-    files' addresses and icons.
+    files' addresses and icons, and looks at where it ended: the window
+    toolkit takes files dropped on its own window.
 
   Where the system carries the drag (all but X11) the window never sees
   the button come up; `app.rs` tells the toolkit that it did, or the next

@@ -3,11 +3,14 @@
 //! The shell makes the object that stands for the files: the very one a
 //! folder window drags, with every form in it that anything on Windows
 //! takes files in. The shell also runs the drag, and draws what goes along
-//! under the pointer. The call returns when the button is let go or Escape
-//! is pressed; until then the system hands out the window's messages
-//! itself, as it does while a window is being moved.
+//! under the pointer. The call that does so returns when the button is let
+//! go or Escape is pressed; until then the system hands out the window's
+//! messages itself, as it does while a window is being moved, and the
+//! window goes on being drawn.
 
+use std::cell::{Cell, RefCell};
 use std::os::windows::ffi::OsStrExt as _;
+use std::sync::Arc;
 
 use windows::core::PCWSTR;
 use windows::Win32::System::Com::{IBindCtx, IDataObject};
@@ -20,19 +23,83 @@ use windows::Win32::UI::Shell::{
     BHID_DataObject, ILCreateFromPathW, ILFree, SHCreateShellItemArrayFromIDLists, SHDoDragDrop,
 };
 
-use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, GetSystemMetrics, PostMessageW, SetWindowLongPtrW,
+    GWLP_WNDPROC, HWND_MESSAGE, SM_SWAPBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+};
 
 use super::{Ended, Progress};
+
+/// The message that tells the window below to begin the drag.
+const BEGIN: u32 = WM_APP + 0x0d;
+
+thread_local! {
+    /// A window that nobody sees, of the window's thread. The system runs
+    /// a drag as a call that returns when the drag is over, and hands out
+    /// the thread's messages itself until then. Made from within the
+    /// drawing of a frame, that call would keep the frame from ever being
+    /// finished, and the window asked to draw it again and again. A
+    /// message to this window is handled between frames.
+    static STARTER: Cell<Option<HWND>> = const { Cell::new(None) };
+    /// What is to be dragged once the message arrives, and who hears the
+    /// end.
+    static WAITING: RefCell<Option<(IDataObject, Arc<Progress>)>> = const { RefCell::new(None) };
+}
 
 /// Make this thread, the window's, ready for dragging. Early, as the
 /// window toolkit would do it for a window that takes drops: before
 /// anything else decides how this thread talks to the system's objects.
 pub fn prepare() {
-    // SAFETY: a plain call. It is never undone: the thread lives as long
-    // as the program.
-    if let Err(e) = unsafe { OleInitialize(None) } {
-        log::warn!("files cannot be dragged out of the window: {e}");
+    // SAFETY: plain calls. Neither is ever undone: the thread lives as
+    // long as the program. `starter` is a window procedure, and is given
+    // to a window of this thread.
+    unsafe {
+        if let Err(e) = OleInitialize(None) {
+            log::warn!("files cannot be dragged out of the window: {e}");
+            return;
+        }
+        // A window of a kind the system has, that only takes messages.
+        match CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            windows::core::w!("STATIC"),
+            PCWSTR::null(),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            None,
+            None,
+        ) {
+            Ok(window) => {
+                let starter: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
+                    starter;
+                SetWindowLongPtrW(window, GWLP_WNDPROC, starter as usize as isize);
+                STARTER.set(Some(window));
+            }
+            Err(e) => log::warn!("files cannot be dragged out of the window: {e}"),
+        }
     }
+}
+
+/// The procedure of the window that nobody sees.
+unsafe extern "system" fn starter(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if message == BEGIN {
+        if let Some((files, progress)) = WAITING.take() {
+            run(&files, &progress);
+        }
+        return LRESULT(0);
+    }
+    // SAFETY: what the system handed in is handed on.
+    unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
 
 /// Whether the button that drags is down, as the system knows it now.
@@ -48,28 +115,44 @@ fn held() -> bool {
     }
 }
 
-/// Drag these files until they are dropped or the drag is called off; then
-/// `progress` knows which.
-pub fn drag(paths: &[String], progress: &Progress) -> Result<(), String> {
+/// Begin to drag these files out of the window. Returns at once; the drag
+/// begins when the frame that is being drawn is done, and `progress`
+/// hears how it ends.
+pub fn drag(paths: &[String], progress: Arc<Progress>) -> Result<(), String> {
     let failed = |e: windows::core::Error| {
         log::warn!("cannot drag: {e}");
         "Cannot drag the files".to_string()
     };
+    let Some(window) = STARTER.get() else {
+        return Err("Files cannot be dragged out of the window".to_string());
+    };
+    // SAFETY: the thread was made ready in `prepare`.
+    let files = unsafe { data_object(paths) }.map_err(failed)?;
+    WAITING.set(Some((files, progress)));
+    // SAFETY: a message to a window of this thread.
+    unsafe { PostMessageW(Some(window), BEGIN, WPARAM(0), LPARAM(0)) }.map_err(|e| {
+        WAITING.set(None);
+        failed(e)
+    })
+}
+
+/// Drag the files until they are dropped or the drag is called off; then
+/// `progress` knows which.
+fn run(files: &IDataObject, progress: &Progress) {
     if !held() {
         // Let go of already. The system would take that for the end of
         // the drag, and drop the files on whatever the pointer is over.
         progress.end(Ended::Cancelled);
-        return Ok(());
+        return;
     }
-    // SAFETY: plain calls into the system, with what they ask for; the
-    // thread was made ready in `prepare`.
+    // SAFETY: a plain call into the system, with what it asks for; the
+    // thread was made ready in `prepare`. No source of our own: the
+    // shell's ends the drag when the button is let go, and calls it off
+    // on Escape.
     let effect = unsafe {
-        let files = data_object(paths).map_err(failed)?;
-        // No source of our own: the shell's ends the drag when the button
-        // is let go, and calls it off on Escape.
         SHDoDragDrop(
             None,
-            &files,
+            files,
             None::<&IDropSource>,
             DROPEFFECT_COPY | DROPEFFECT_LINK,
         )
@@ -78,7 +161,6 @@ pub fn drag(paths: &[String], progress: &Progress) -> Result<(), String> {
         Ok(effect) if effect != DROPEFFECT_NONE => Ended::Dropped,
         _ => Ended::Cancelled,
     });
-    Ok(())
 }
 
 /// The names the shell knows files by, let go of when this is.
