@@ -127,8 +127,14 @@ pub enum RowAction {
     CopyPaths,
     CopyNames,
     Trash,
+    /// The selected files are being dragged out of the window.
+    DragOut,
     Sort(SortKey),
 }
+
+/// How far the pointer has to go with the button down before the files
+/// under it are taken along: farther than a hand trembles in a click.
+const DRAG_DISTANCE: f32 = 8.0;
 
 /// The programs that the file of the menu on screen can be opened with.
 /// They are looked for on a thread of their own, once for each file.
@@ -183,6 +189,10 @@ pub struct ResultsView {
     selection: Selection,
     /// The row whose menu was opened, and the entry that was there then.
     menu_of: Option<(usize, u64)>,
+    /// A drag out of the window was begun with the button that is down.
+    drag_begun: bool,
+    /// How far a finger has moved the list since the last frame.
+    finger_scroll: f32,
     programs: ProgramList,
     scroll_to: Option<usize>,
     rows: HashMap<u64, Option<Arc<RowInfo>>>,
@@ -217,6 +227,8 @@ impl ResultsView {
             set: None,
             selection: Selection::default(),
             menu_of: None,
+            drag_begun: false,
+            finger_scroll: 0.0,
             programs: ProgramList::default(),
             scroll_to: None,
             rows: HashMap::new(),
@@ -371,6 +383,21 @@ impl ResultsView {
         // Snippets may run under the other columns up to the scroll bar.
         let full_right = ui.available_rect_before_wrap().right() - 14.0;
         let modifiers = ui.input(|input| input.modifiers);
+        // A row that is dragged with the mouse is on its way out of the
+        // window; one that is dragged with a finger moves the list, as
+        // everything under a finger does.
+        let (button_down, far, finger) = ui.input(|input| {
+            let far = input
+                .pointer
+                .press_origin()
+                .zip(input.pointer.latest_pos())
+                .is_some_and(|(from, to)| from.distance(to) >= DRAG_DISTANCE);
+            (input.pointer.any_down(), far, input.any_touches())
+        });
+        if !button_down {
+            self.drag_begun = false;
+        }
+        let finger_scroll = std::mem::take(&mut self.finger_scroll);
         let ctx = ui.ctx().clone();
         // Column separators run through the snippet lines: keep them faint.
         let line = &mut ui.visuals_mut().widgets.noninteractive.bg_stroke.color;
@@ -380,7 +407,7 @@ impl ResultsView {
             .id_salt("results")
             .striped(false)
             .resizable(true)
-            .sense(Sense::click())
+            .sense(Sense::click_and_drag())
             .cell_layout(Layout::left_to_right(Align::Center))
             .auto_shrink(false)
             .min_scrolled_height(0.0)
@@ -436,7 +463,13 @@ impl ResultsView {
                     });
                 }
             })
-            .body(|body| {
+            .body(|mut body| {
+                if finger_scroll != 0.0 {
+                    body.ui_mut().scroll_with_delta_animation(
+                        egui::vec2(0.0, finger_scroll),
+                        egui::style::ScrollAnimation::none(),
+                    );
+                }
                 body.rows(row_height, total, |mut row| {
                     let index = row.index();
                     let hit = set.results.hits[index];
@@ -585,6 +618,18 @@ impl ResultsView {
                     } else if response.secondary_clicked() {
                         self.selection.pick(index, Pick::Menu);
                         self.menu_of = Some((index, hit.id));
+                    }
+                    if response.dragged_by(egui::PointerButton::Primary) {
+                        if finger {
+                            self.finger_scroll += response.drag_delta().y;
+                        } else if far && !self.drag_begun {
+                            self.drag_begun = true;
+                            // What is dragged is what is selected, if the
+                            // row is part of it, and the row alone if not:
+                            // as a right click has it.
+                            self.selection.pick(index, Pick::Menu);
+                            actions.push(RowAction::DragOut);
+                        }
                     }
                     response.context_menu(|ui| {
                         // The list may have changed under the open menu,

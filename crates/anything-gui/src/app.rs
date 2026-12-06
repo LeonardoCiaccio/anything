@@ -14,6 +14,7 @@ use eframe::egui::{self, Align, Align2, FontId, Key, Layout, Modifiers, RichText
 use serde::{Deserialize, Serialize};
 
 use crate::desktop::{Activation, Command, Desktop};
+use crate::dragout::{DragOut, Ended, Feedback};
 use crate::icons::{self, Symbol};
 use crate::openwith::{self, Program};
 use crate::platform;
@@ -279,6 +280,12 @@ pub struct AnythingApp {
     reports: (mpsc::Sender<Report>, mpsc::Receiver<Report>),
     /// A question that is on screen.
     confirm: Option<Confirm>,
+    /// Files on their way out of the window.
+    dragout: DragOut,
+    /// The user began to drag the selected results this frame.
+    drag_wanted: bool,
+    /// What is being dragged.
+    dragged: Vec<Item>,
     /// The recent and the saved searches, and the list of them under the
     /// search box.
     searches: Searches,
@@ -370,6 +377,9 @@ impl AnythingApp {
             ctx: ctx.clone(),
             reports: mpsc::channel(),
             confirm: None,
+            dragout: DragOut::default(),
+            drag_wanted: false,
+            dragged: Vec::new(),
             searches: Searches::load(&engine.paths().config_file.with_file_name("searches.json")),
             recall: recall::List::default(),
             search_box: None,
@@ -954,6 +964,53 @@ impl AnythingApp {
         });
     }
 
+    /// Files leave the window with the pointer, or are on their way: begin
+    /// the drag that was asked for this frame, and show how one that is
+    /// under way stands.
+    fn drag_out(&mut self, frame: &eframe::Frame, ctx: &egui::Context) {
+        if std::mem::take(&mut self.drag_wanted) && !self.dragout.is_dragging() {
+            // Only what is still there can be dropped anywhere.
+            let items: Vec<Item> = self
+                .targets()
+                .into_iter()
+                .filter(|item| std::fs::symlink_metadata(&item.path).is_ok())
+                .collect();
+            let paths: Vec<String> = items.iter().map(|item| item.path.clone()).collect();
+            if paths.is_empty() {
+                self.toast("The file no longer exists", true);
+            } else {
+                match self.dragout.start(frame, ctx, &paths) {
+                    Ok(()) => self.dragged = items,
+                    Err(failure) => self.toast(failure, true),
+                }
+            }
+        }
+        match self.dragout.feedback() {
+            // The pointer is the program's to draw: with a plus over
+            // whatever takes the files, barred over what does not, and as
+            // a hand that holds something while it is still at home.
+            Some(Feedback::Ours { accepted }) => {
+                let at_home = ctx
+                    .input(|input| input.pointer.latest_pos())
+                    .is_some_and(|at| ctx.content_rect().contains(at));
+                ctx.set_cursor_icon(match (accepted, at_home) {
+                    (true, _) => egui::CursorIcon::Copy,
+                    (false, true) => egui::CursorIcon::Grabbing,
+                    (false, false) => egui::CursorIcon::NoDrop,
+                });
+            }
+            Some(Feedback::Systems) | None => {}
+        }
+        if let Some(ended) = self.dragout.poll() {
+            let items = std::mem::take(&mut self.dragged);
+            if ended == Ended::Dropped {
+                // They were what was looked for.
+                self.used(&items);
+                self.note_search(true);
+            }
+        }
+    }
+
     /// Ask whether what is selected is to go to the trash.
     fn ask_about_trash(&mut self) {
         let items = self.targets();
@@ -1010,6 +1067,14 @@ impl AnythingApp {
     /// Global keyboard shortcuts. Consumed before any widget sees them.
     fn handle_keys(&mut self, ctx: &egui::Context) {
         if self.settings.is_open() || self.confirm.is_some() {
+            return;
+        }
+        // While files are dragged, the one key that means anything is the
+        // one that calls it off.
+        if self.dragout.is_dragging() {
+            if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.dragout.cancel();
+            }
             return;
         }
         // Another text field (not the search box) is being edited: leave
@@ -1582,6 +1647,9 @@ impl AnythingApp {
                 RowAction::CopyPaths => self.copy_paths(&ctx),
                 RowAction::CopyNames => self.copy_names(&ctx),
                 RowAction::Trash => self.ask_about_trash(),
+                // (Begun at the end of the frame, where the window is at
+                // hand: see `drag_out`.)
+                RowAction::DragOut => self.drag_wanted = true,
                 RowAction::Sort(key) => self.change_sort(key),
             }
         }
@@ -2062,9 +2130,29 @@ impl eframe::App for AnythingApp {
         self.handle_commands(ctx);
         self.handle_close(ctx);
         self.keep_raising(ctx);
+        self.dragout.attach(frame);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// The system has taken the pointer away to drag files with it, the
+    /// button still down, and does not say when it is let go. As far as
+    /// the window is concerned it was let go then and there.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if self.dragout.take_release() {
+            let pos = ctx
+                .input(|input| input.pointer.latest_pos())
+                .unwrap_or_default();
+            raw_input.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            });
+            raw_input.events.push(egui::Event::PointerGone);
+            ctx.request_repaint();
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if self.presence == Presence::Hidden {
             // The toolkit also runs the interface of a hidden window when
             // something asks for a repaint. There is nobody to show it to,
@@ -2172,6 +2260,9 @@ impl eframe::App for AnythingApp {
         }
         self.problems_window(&ctx, &palette);
         self.toast_ui(&ctx, &palette);
+        // Last: on Windows this is where the program stands still until
+        // the files are dropped.
+        self.drag_out(frame, &ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -2183,6 +2274,9 @@ impl eframe::App for AnythingApp {
         // to decide.
         self.stop_reloader.store(true, Ordering::Relaxed);
         self.desktop.detach();
+        // Before the window toolkit lets go of its connection, on which
+        // this listens.
+        self.dragout.detach();
     }
 }
 

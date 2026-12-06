@@ -27,9 +27,9 @@ use x11rb::wrapper::ConnectionExt as _;
 use crate::platform::file_uri;
 
 /// One form of the contents: its name, and the bytes.
-type Form = (&'static str, Vec<u8>);
+pub(crate) type Form = (&'static str, Vec<u8>);
 
-const URI_LIST: &str = "text/uri-list";
+pub(crate) const URI_LIST: &str = "text/uri-list";
 const COPIED_FILES: &str = "x-special/gnome-copied-files";
 /// The names that text goes by, the last being X11's own. (Its older ones,
 /// `STRING` and `TEXT`, promise an encoding that the name of a file need
@@ -55,6 +55,14 @@ fn forms(paths: &[&str]) -> Vec<Form> {
         (COPIED_FILES, copied.into_bytes()),
     ];
     forms.extend(TEXT.map(|name| (name, text.clone().into_bytes())));
+    forms
+}
+
+/// What is offered for files that are dragged: the same, without the form
+/// that says what pasting is to do with them, which is the clipboard's.
+pub(crate) fn drag_forms(paths: &[&str]) -> Vec<Form> {
+    let mut forms = forms(paths);
+    forms.retain(|(name, _)| *name != COPIED_FILES);
     forms
 }
 
@@ -94,10 +102,21 @@ fn wayland(forms: &[Form]) -> Result<(), String> {
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
-        CLIPBOARD,
         TARGETS,
         TIMESTAMP,
     }
+}
+
+/// What is handed out to those who ask for a selection of an X server (the
+/// clipboard is one, what is being dragged another), and since when.
+pub(crate) struct Offer {
+    pub selection: Atom,
+    /// The forms by their names as the server numbers them.
+    pub forms: Vec<(Atom, Vec<u8>)>,
+    /// When the selection became ours, by the server's clock.
+    pub since: u32,
+    targets: Atom,
+    timestamp: Atom,
 }
 
 /// The clipboard of an X server, owned through a window that is never
@@ -105,11 +124,7 @@ x11rb::atom_manager! {
 struct Owner {
     connection: RustConnection,
     window: Window,
-    atoms: Atoms,
-    /// The forms by their names as the server numbers them.
-    forms: Vec<(Atom, Vec<u8>)>,
-    /// When the clipboard became ours, by the server's clock.
-    since: u32,
+    offer: Offer,
 }
 
 fn x11(forms: Vec<Form>) -> Result<(), String> {
@@ -130,32 +145,42 @@ fn x11(forms: Vec<Form>) -> Result<(), String> {
     })
 }
 
-type X11Result<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(crate) type X11Result<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-impl Owner {
-    /// Become the owner of the clipboard.
-    fn take(forms: Vec<Form>) -> X11Result<Owner> {
-        let (connection, screen) = RustConnection::connect(None)?;
-        let root = connection.setup().roots[screen].root;
-        let window = connection.generate_id()?;
-        connection
-            .create_window(
-                x11rb::COPY_DEPTH_FROM_PARENT,
-                window,
-                root,
-                0,
-                0,
-                1,
-                1,
-                0,
-                WindowClass::INPUT_OUTPUT,
-                x11rb::COPY_FROM_PARENT,
-                &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
-            )?
-            .check()?;
-        let atoms = Atoms::new(&connection)?.reply()?;
+/// A window that is never shown, to own a selection through.
+pub(crate) fn hidden_window(connection: &RustConnection, screen: usize) -> X11Result<Window> {
+    let root = connection.setup().roots[screen].root;
+    let window = connection.generate_id()?;
+    connection
+        .create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            window,
+            root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            x11rb::COPY_FROM_PARENT,
+            &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+        )?
+        .check()?;
+    Ok(window)
+}
+
+impl Offer {
+    /// Become the owner of `selection` through `window` (one of
+    /// `hidden_window`), to hand out `forms`.
+    pub fn take(
+        connection: &RustConnection,
+        window: Window,
+        selection: Atom,
+        forms: Vec<Form>,
+    ) -> X11Result<Offer> {
+        let atoms = Atoms::new(connection)?.reply()?;
         // Everything is sent in one piece; a list too long for that is
-        // refused here and not when somebody pastes.
+        // refused here and not when somebody asks for it.
         let room = connection.maximum_request_bytes().saturating_sub(256);
         if forms.iter().any(|(_, bytes)| bytes.len() > room) {
             return Err("too many files for one piece".into());
@@ -183,54 +208,36 @@ impl Owner {
                 break event.time;
             }
         };
-        connection.set_selection_owner(window, atoms.CLIPBOARD, since)?;
-        if connection
-            .get_selection_owner(atoms.CLIPBOARD)?
-            .reply()?
-            .owner
-            != window
-        {
-            return Err("the clipboard went to somebody else".into());
+        connection.set_selection_owner(window, selection, since)?;
+        if connection.get_selection_owner(selection)?.reply()?.owner != window {
+            return Err("the selection went to somebody else".into());
         }
-        Ok(Owner {
-            connection,
-            window,
-            atoms,
+        Ok(Offer {
+            selection,
             forms: numbered,
             since,
+            targets: atoms.TARGETS,
+            timestamp: atoms.TIMESTAMP,
         })
     }
 
-    /// Answer those who paste, until somebody else copies.
-    fn serve(self) -> X11Result<()> {
-        loop {
-            match self.connection.wait_for_event()? {
-                Event::SelectionClear(event)
-                    if event.selection == self.atoms.CLIPBOARD && event.owner == self.window =>
-                {
-                    return Ok(());
-                }
-                Event::SelectionRequest(event) => {
-                    self.answer(event)?;
-                    self.connection.flush()?;
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn answer(&self, request: SelectionRequestEvent) -> X11Result<()> {
+    /// Answer one who asks for the selection.
+    pub fn answer(
+        &self,
+        connection: &RustConnection,
+        request: SelectionRequestEvent,
+    ) -> X11Result<()> {
         // Askers from before 1989 name no property; the target stands in.
         let property = match request.property {
             x11rb::NONE => request.target,
             property => property,
         };
-        let written = if request.selection != self.atoms.CLIPBOARD {
+        let written = if request.selection != self.selection {
             false
-        } else if request.target == self.atoms.TARGETS {
-            let mut targets = vec![self.atoms.TARGETS, self.atoms.TIMESTAMP];
+        } else if request.target == self.targets {
+            let mut targets = vec![self.targets, self.timestamp];
             targets.extend(self.forms.iter().map(|(atom, _)| *atom));
-            self.connection
+            connection
                 .change_property32(
                     PropMode::REPLACE,
                     request.requestor,
@@ -240,8 +247,8 @@ impl Owner {
                 )?
                 .check()
                 .is_ok()
-        } else if request.target == self.atoms.TIMESTAMP {
-            self.connection
+        } else if request.target == self.timestamp {
+            connection
                 .change_property32(
                     PropMode::REPLACE,
                     request.requestor,
@@ -256,7 +263,7 @@ impl Owner {
         {
             // (The asker's window may be gone by now: then nothing is
             // written and nothing answered that anyone hears.)
-            self.connection
+            connection
                 .change_property8(PropMode::REPLACE, request.requestor, property, *atom, bytes)?
                 .check()
                 .is_ok()
@@ -272,9 +279,41 @@ impl Owner {
             target: request.target,
             property: if written { property } else { x11rb::NONE },
         };
-        self.connection
-            .send_event(false, request.requestor, EventMask::NO_EVENT, answer)?;
+        connection.send_event(false, request.requestor, EventMask::NO_EVENT, answer)?;
         Ok(())
+    }
+}
+
+impl Owner {
+    /// Become the owner of the clipboard.
+    fn take(forms: Vec<Form>) -> X11Result<Owner> {
+        let (connection, screen) = RustConnection::connect(None)?;
+        let window = hidden_window(&connection, screen)?;
+        let clipboard = connection.intern_atom(false, b"CLIPBOARD")?.reply()?.atom;
+        let offer = Offer::take(&connection, window, clipboard, forms)?;
+        Ok(Owner {
+            connection,
+            window,
+            offer,
+        })
+    }
+
+    /// Answer those who paste, until somebody else copies.
+    fn serve(self) -> X11Result<()> {
+        loop {
+            match self.connection.wait_for_event()? {
+                Event::SelectionClear(event)
+                    if event.selection == self.offer.selection && event.owner == self.window =>
+                {
+                    return Ok(());
+                }
+                Event::SelectionRequest(event) => {
+                    self.offer.answer(&self.connection, event)?;
+                    self.connection.flush()?;
+                }
+                _ => {}
+            }
+        }
     }
 }
 

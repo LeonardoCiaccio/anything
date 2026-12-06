@@ -48,6 +48,18 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# Dragging files out of the window: the shell's own way of doing it, in the
+# version that moving files to the Recycle Bin brings along.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 # What kind of window the window toolkit made.
@@ -61,6 +73,10 @@ ksni = { version = "0.3.8", default-features = false, features = ["async-io", "b
 x11rb = "0.13.2"
 # Files on the clipboard under Wayland.
 wl-clipboard-rs = "0.9.5"
+# Dragging files out of the window under Wayland: on the connection of the
+# window toolkit, in the versions it uses, as its clipboard does.
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 # Files on the clipboard. (The window toolkit brings it along; on Linux the
@@ -75,6 +91,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "NSArray",
     "NSBundle",
+    "NSDate",
+    "NSGeometry",
     "NSNotification",
     "NSString",
     "NSURL",
@@ -84,10 +102,15 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSApplication",
     "NSButton",
     "NSControl",
+    "NSDragging",
+    "NSDraggingItem",
+    "NSDraggingSession",
     "NSEvent",
+    "NSGraphicsContext",
     "NSImage",
     "NSMenu",
     "NSMenuItem",
+    "NSPasteboard",
     "NSResponder",
     "NSRunningApplication",
     "NSStatusBar",

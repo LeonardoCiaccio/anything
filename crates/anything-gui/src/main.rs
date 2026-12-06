@@ -4,6 +4,7 @@
 
 mod app;
 mod desktop;
+mod dragout;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod fileclip;
 mod icons;

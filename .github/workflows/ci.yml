@@ -214,6 +214,37 @@ jobs:
       - name: The window on a Mac
         if: runner.os == 'macOS'
         run: scripts/mac/window-test.sh "$RUNNER_TEMP/Applications/Anything.app" "$RUNNER_TEMP/mac"
+      # Files dragged out of the window by a hand that is a program, into
+      # the window of another program, which writes down what it was given.
+      - name: Dragging files out of the window on a Mac
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: scripts/drag/mac-test.sh "$RUNNER_TEMP/Applications/Anything.app" "$RUNNER_TEMP/mac"
+      # The same on Linux, where there are two window systems, on screens
+      # that nobody sees: under X11 the program speaks the drag protocol
+      # itself, under Wayland the compositor (sway here) carries the drag.
+      - name: Dragging files out of the window on Linux
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          sudo apt-get install -y -q --no-install-recommends \
+            xvfb openbox xdotool x11-utils imagemagick \
+            libgl1-mesa-dri libglx-mesa0 libegl-mesa0 libegl1 libgles2 libvulkan1 mesa-vulkan-drivers \
+            python3-gi gir1.2-gtk-3.0 python3-pyqt5 sway grim jq
+          cargo build --locked --config .github/cargo-ci.toml -p anything -p anything-cli
+          scripts/drag/linux-test.sh target/debug "$RUNNER_TEMP/drag"
+      - name: Dragging files out of the window on Windows
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          cargo build --locked --config .github/cargo-ci.toml -p anything -p anything-cli
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          scripts/drag/windows-test.ps1 target/debug "$env:RUNNER_TEMP/drag"
+      - name: Keep the pictures of the drags
+        if: ${{ !cancelled() && runner.os != 'macOS' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: drag-${{ matrix.os }}
+          path: ${{ runner.temp }}/drag
+          if-no-files-found: warn
       # From the click on "Install and restart" to the new version running:
       # the application installed above, and a build that says it is a
       # later version, packaged and served as a release.
