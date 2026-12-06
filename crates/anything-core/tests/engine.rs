@@ -530,3 +530,215 @@ fn every_file_is_read_exactly_once() {
     assert!(engine.wait_idle(WAIT));
     assert_eq!(engine.status().files_read, status.files_read);
 }
+
+/// The names found for `text`, best first; with `favor_used`, what was
+/// opened before counts.
+fn ranked(engine: &Engine, text: &str, favor_used: bool) -> Vec<String> {
+    let request = SearchRequest {
+        text: text.into(),
+        options: SearchOptions {
+            favor_used,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let results = engine.search(&request, &AtomicBool::new(false)).unwrap();
+    results
+        .hits
+        .iter()
+        .map(|hit| engine.entry(hit.id).unwrap().name)
+        .collect()
+}
+
+fn id_of(engine: &Engine, name: &str) -> u64 {
+    let results = run(engine, name, SearchMode::Names);
+    results
+        .hits
+        .iter()
+        .find(|hit| engine.entry(hit.id).is_some_and(|info| info.name == name))
+        .unwrap_or_else(|| panic!("{name} is not in the index"))
+        .id
+}
+
+/// Three files that match "plan" equally well, the same age.
+fn plans(env: &Env) {
+    let old = std::time::SystemTime::now() - Duration::from_secs(3 * 86_400);
+    for name in ["plan-a.txt", "plan-b.txt", "plan-c.txt"] {
+        let path = env.docs.join("notes").join(name);
+        std::fs::write(&path, "nothing in particular").unwrap();
+        let handle = std::fs::File::options().write(true).open(&path).unwrap();
+        handle.set_modified(old).unwrap();
+    }
+}
+
+#[test]
+fn what_was_opened_is_listed_first_and_remembered() {
+    let env = env();
+    plans(&env);
+    let usage_file = DataPaths::in_dir(&env.home).usage_file();
+    {
+        let engine = open(&env, false);
+        engine.add_root(&root_of(&env)).unwrap();
+        assert!(engine.wait_idle(WAIT));
+        let plain = ["plan-a.txt", "plan-b.txt", "plan-c.txt"];
+        assert_eq!(ranked(&engine, "plan", false), plain);
+        assert_eq!(ranked(&engine, "plan", true), plain);
+        assert_eq!(engine.used_count(), 0);
+        // Asking does not make a file.
+        assert!(!usage_file.exists());
+
+        engine.record_use(&[id_of(&engine, "plan-c.txt")]).unwrap();
+        assert_eq!(engine.used_count(), 1);
+        assert!(usage_file.exists());
+        assert_eq!(
+            ranked(&engine, "plan", true),
+            ["plan-c.txt", "plan-a.txt", "plan-b.txt"]
+        );
+        // Only for those who ask.
+        assert_eq!(ranked(&engine, "plan", false), plain);
+
+        // Twice counts for more than once.
+        let b = id_of(&engine, "plan-b.txt");
+        engine.record_use(&[b]).unwrap();
+        engine.record_use(&[b]).unwrap();
+        assert_eq!(
+            ranked(&engine, "plan", true),
+            ["plan-b.txt", "plan-c.txt", "plan-a.txt"]
+        );
+        // An entry that is gone is passed over.
+        engine.record_use(&[u64::MAX]).unwrap();
+        engine.record_use(&[]).unwrap();
+        assert_eq!(engine.used_count(), 2);
+    }
+    // The next time the program runs.
+    {
+        let engine = open(&env, false);
+        assert!(engine.wait_idle(WAIT));
+        assert_eq!(
+            ranked(&engine, "plan", true),
+            ["plan-b.txt", "plan-c.txt", "plan-a.txt"]
+        );
+        // A file that is deleted leaves the results, and nothing breaks.
+        std::fs::remove_file(env.docs.join("notes/plan-b.txt")).unwrap();
+        engine.rescan();
+        assert!(engine.wait_idle(WAIT));
+        assert_eq!(ranked(&engine, "plan", true), ["plan-c.txt", "plan-a.txt"]);
+
+        engine.forget_uses().unwrap();
+        assert_eq!(engine.used_count(), 0);
+        assert!(!usage_file.exists());
+        assert_eq!(ranked(&engine, "plan", true), ["plan-a.txt", "plan-c.txt"]);
+        // Forgetting twice is not an error.
+        engine.forget_uses().unwrap();
+    }
+}
+
+#[test]
+fn what_was_opened_outlives_the_index() {
+    let env = env();
+    plans(&env);
+    let paths = DataPaths::in_dir(&env.home);
+    {
+        let engine = open(&env, false);
+        engine.add_root(&root_of(&env)).unwrap();
+        assert!(engine.wait_idle(WAIT));
+        engine.record_use(&[id_of(&engine, "plan-c.txt")]).unwrap();
+        assert_eq!(ranked(&engine, "plan", true)[0], "plan-c.txt");
+    }
+    // The index is deleted, as the README says it may be.
+    std::fs::remove_dir_all(&paths.data_dir).unwrap();
+    let file = paths.usage_file();
+    assert!(file.exists());
+    // In an index built anew the entries are numbered anew. Which number
+    // the file gets is for the file system to say (it decides the order
+    // in which a folder is gone through), so the record is given a number
+    // here that is certainly not the file's any more: once another file's,
+    // once nobody's.
+    for stale in [None, Some(123_456_789u64)] {
+        let _ = std::fs::remove_dir_all(&paths.data_dir);
+        let engine = open(&env, false);
+        // Asked before the folders have been gone through again: nothing
+        // is found yet, and nothing is lost.
+        let _ = ranked(&engine, "plan", true);
+        assert!(engine.wait_idle(WAIT));
+        let stale = stale.unwrap_or_else(|| id_of(&engine, "plan-a.txt"));
+        drop(engine);
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let opened = record["opened"].as_array_mut().unwrap();
+        assert_eq!(opened.len(), 1);
+        assert!(opened[0]["path"].as_str().unwrap().ends_with("plan-c.txt"));
+        opened[0]["id"] = stale.into();
+        std::fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
+
+        // The file is found by its path, whatever the number says.
+        let engine = open(&env, false);
+        assert!(engine.wait_idle(WAIT));
+        assert_eq!(
+            ranked(&engine, "plan", true),
+            ["plan-c.txt", "plan-a.txt", "plan-b.txt"],
+            "with the number {stale}"
+        );
+        assert_eq!(engine.used_count(), 1);
+    }
+}
+
+#[test]
+fn a_second_instance_ranks_and_records_as_well() {
+    let env = env();
+    plans(&env);
+    let first = open(&env, false);
+    first.add_root(&root_of(&env)).unwrap();
+    assert!(first.wait_idle(WAIT));
+    first.record_use(&[id_of(&first, "plan-b.txt")]).unwrap();
+
+    let second = open(&env, false);
+    assert!(second.is_read_only());
+    assert_eq!(
+        ranked(&second, "plan", true),
+        ["plan-b.txt", "plan-a.txt", "plan-c.txt"]
+    );
+    // The index is not its own, the record of what was opened is anybody's.
+    let c = id_of(&second, "plan-c.txt");
+    second.record_use(&[c]).unwrap();
+    second.record_use(&[c]).unwrap();
+    assert_eq!(
+        ranked(&second, "plan", true),
+        ["plan-c.txt", "plan-b.txt", "plan-a.txt"]
+    );
+    // It follows the index of the first as that changes.
+    std::fs::remove_file(env.docs.join("notes/plan-a.txt")).unwrap();
+    std::fs::write(env.docs.join("notes/plan-d.txt"), "late").unwrap();
+    first.rescan();
+    assert!(first.wait_idle(WAIT));
+    second.reload().unwrap();
+    assert_eq!(
+        ranked(&second, "plan", true)[..2],
+        ["plan-c.txt", "plan-b.txt"]
+    );
+    assert_eq!(ranked(&second, "plan", true).len(), 3);
+}
+
+#[test]
+fn a_change_the_caller_knows_of_is_applied_without_a_watcher() {
+    let env = env();
+    let engine = open(&env, false);
+    engine.add_root(&root_of(&env)).unwrap();
+    assert!(engine.wait_idle(WAIT));
+    assert_eq!(engine.status().watch, WatchStatus::Off);
+    assert_eq!(all(&engine, "plumber"), ["todo.txt"]);
+
+    let gone = env.docs.join("notes/todo.txt");
+    std::fs::remove_file(&gone).unwrap();
+    let new = env.docs.join("notes/fresh.txt");
+    std::fs::write(&new, "a fresh start").unwrap();
+    engine.paths_changed(vec![gone, new]);
+    wait_for("the change to reach the index", || {
+        all(&engine, "plumber").is_empty() && all(&engine, "fresh") == ["fresh.txt"]
+    });
+    // Paths outside the indexed folders, and none at all, are no matter.
+    engine.paths_changed(vec![PathBuf::from("/nowhere/at/all.txt")]);
+    engine.paths_changed(Vec::new());
+    assert!(engine.wait_idle(WAIT));
+    assert_eq!(all(&engine, "capacitor"), ["design.md", "main.rs"]);
+}

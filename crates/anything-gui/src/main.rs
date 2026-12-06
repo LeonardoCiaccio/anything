@@ -4,11 +4,17 @@
 
 mod app;
 mod desktop;
+mod dragout;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod fileclip;
 mod icons;
 mod openpage;
+mod openwith;
 mod platform;
 mod preview;
+mod recall;
 mod results;
+mod selection;
 mod settings;
 mod theme;
 mod update;
@@ -389,6 +395,11 @@ fn run(
             .with_app_id("anything")
             .with_inner_size([1180.0, 720.0])
             .with_min_inner_size([680.0, 380.0])
+            // Nothing is done with files dropped on the window, and a
+            // window that takes them would take its own results back as
+            // if they had gone somewhere. (This is heeded on Windows;
+            // elsewhere `dragout` knows its own window.)
+            .with_drag_and_drop(false)
             .with_icon(Arc::new(icons::app_icon(icons::WINDOW_ICON)));
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut options = eframe::NativeOptions {

@@ -1,0 +1,13 @@
+# A hand for the drag test under Wayland (see ../linux-test.sh). Not part of
+# the programs, nor of their workspace.
+[package]
+name = "virtual-pointer"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
+[workspace]

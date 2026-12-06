@@ -25,6 +25,7 @@ rfd = "0.18.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11"
+trash = "5.4"
 # Looks for new versions and fetches them, over HTTPS only and with the
 # certificates and the proxy of the system.
 ureq = { version = "3.5.2", default-features = false, features = ["rustls", "platform-verifier", "win-system-proxy"] }
@@ -43,7 +44,22 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# Dragging files out of the window: the shell's own way of doing it, in the
+# version that moving files to the Recycle Bin brings along.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
@@ -55,8 +71,20 @@ raw-window-handle = "0.6.2"
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 # The tray icon (StatusNotifierItem over D-Bus; no GTK involved).
 ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
-# The global shortcut under X11, and telling X11 windows from others.
+# The global shortcut under X11, telling X11 windows from others, and files
+# on the clipboard there.
 x11rb = "0.13.2"
+# Files on the clipboard under Wayland.
+wl-clipboard-rs = "0.9.5"
+# Dragging files out of the window under Wayland: on the connection of the
+# window toolkit, in the versions it uses, as its clipboard does.
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+# Files on the clipboard. (The window toolkit brings it along; on Linux the
+# program hands files out itself, see src/fileclip.rs.)
+arboard = { version = "3.7", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The menu bar icon, the menus and what the Dock asks for, in the versions
@@ -66,6 +94,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "NSArray",
     "NSBundle",
+    "NSDate",
+    "NSGeometry",
     "NSNotification",
     "NSString",
     "NSURL",
@@ -75,10 +105,15 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSApplication",
     "NSButton",
     "NSControl",
+    "NSDragging",
+    "NSDraggingItem",
+    "NSDraggingSession",
     "NSEvent",
+    "NSGraphicsContext",
     "NSImage",
     "NSMenu",
     "NSMenuItem",
+    "NSPasteboard",
     "NSResponder",
     "NSRunningApplication",
     "NSStatusBar",
@@ -99,6 +134,10 @@ minisign = "0.10.0"
 # the drawings there.
 resvg = { version = "0.50", default-features = false }
 tempfile = "3.27.0"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dev-dependencies]
+# Reads the clipboard back in the tests.
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 
 # The example has a test that the icon files are those of the drawings.
 [[example]]

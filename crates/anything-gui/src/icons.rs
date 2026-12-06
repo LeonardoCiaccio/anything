@@ -113,6 +113,12 @@ pub enum Symbol {
     Close,
     /// A cog wheel, for settings.
     Gear,
+    /// The outline of a star: something that can be kept.
+    Star,
+    /// A star: something that is kept.
+    StarFilled,
+    /// A clock face, for what was before.
+    Clock,
 }
 
 /// Paint `symbol` centred in `rect`, as large as the smaller side allows.
@@ -168,6 +174,50 @@ pub fn paint_symbol(painter: &Painter, rect: Rect, symbol: Symbol, color: Color3
                 let dir = vec2(angle.cos(), angle.sin());
                 painter.line_segment([c + dir * (r * 0.62), c + dir * r], stroke);
             }
+        }
+        Symbol::Star | Symbol::StarFilled => {
+            // The star with five points whose sides are straight lines from
+            // point to point: its ten corners, a point first.
+            const INNER: f32 = 0.381_966;
+            let r = r * 1.1;
+            let corner = |index: usize| {
+                let angle =
+                    index as f32 * std::f32::consts::TAU / 10.0 - std::f32::consts::FRAC_PI_2;
+                let radius = if index.is_multiple_of(2) {
+                    r
+                } else {
+                    r * INNER
+                };
+                c + vec2(angle.cos(), angle.sin()) * radius
+            };
+            if symbol == Symbol::StarFilled {
+                // Five triangles, each from a point to the two corners
+                // across from it. They lie over one another in the middle,
+                // so that no seam shows between them.
+                for point in (0..10).step_by(2) {
+                    painter.add(Shape::convex_polygon(
+                        vec![
+                            corner(point),
+                            corner((point + 3) % 10),
+                            corner((point + 7) % 10),
+                        ],
+                        color,
+                        Stroke::NONE,
+                    ));
+                }
+            } else {
+                painter.add(Shape::closed_line(
+                    (0..10).map(corner).collect(),
+                    Stroke::new((r * 0.18).max(1.1), color),
+                ));
+            }
+        }
+        Symbol::Clock => {
+            let stroke = Stroke::new((r * 0.22).max(1.2), color);
+            painter.circle_stroke(c, r * 0.95, stroke);
+            // Three o'clock, which reads at any size.
+            painter.line_segment([c, c - vec2(0.0, r * 0.55)], stroke);
+            painter.line_segment([c, c + vec2(r * 0.45, 0.0)], stroke);
         }
     }
 }

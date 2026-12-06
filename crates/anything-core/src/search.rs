@@ -8,7 +8,9 @@
 //!   and filters its hits through the query's metadata constraints.
 //!
 //! Name matches rank above content-only matches; within each class results
-//! are ordered by match quality, then by modification time.
+//! are ordered by match quality, then by modification time. Where the
+//! request asks for it, a file that was opened before counts as a better
+//! match within its class (see [`crate::usage`]).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -156,10 +158,30 @@ pub fn search(
     now: Now,
     cancel: &AtomicBool,
 ) -> Result<SearchResults, SearchError> {
+    search_favoring(table, content, request, &[], now, cancel)
+}
+
+/// [`search`], with the rows that were opened before: `used` holds rows of
+/// `table`, ascending, each with what having been opened adds to its score
+/// (see [`crate::usage::Usage::rows`]). It matters only to a request that
+/// orders by relevance and has `favor_used` set.
+pub fn search_favoring(
+    table: &FileTable,
+    content: Option<&ContentIndex>,
+    request: &SearchRequest,
+    used: &[(u32, f32)],
+    now: Now,
+    cancel: &AtomicBool,
+) -> Result<SearchResults, SearchError> {
     let started = Instant::now();
     let options = &request.options;
+    let used = if options.favor_used && request.sort == SortKey::Relevance {
+        used
+    } else {
+        &[]
+    };
     let query = parse(&request.text, options, now);
-    let mut results = run_query(table, content, request, &query, now, cancel)?;
+    let mut results = run_query(table, content, request, &query, used, now, cancel)?;
     if results.hits.is_empty() {
         for rare_too in [false, true] {
             let Some((corrected, corrections)) =
@@ -167,7 +189,7 @@ pub fn search(
             else {
                 continue;
             };
-            let mut again = run_query(table, content, request, &corrected, now, cancel)?;
+            let mut again = run_query(table, content, request, &corrected, used, now, cancel)?;
             if !again.hits.is_empty() {
                 again.corrections = corrections;
                 results = again;
@@ -211,11 +233,13 @@ pub fn suggest(
     if text == request.text {
         return None;
     }
+    // Only the number of results is asked for: their order does not matter.
     let again = run_query(
         table,
         content,
         request,
         &parse(&text, options, now),
+        &[],
         now,
         cancel,
     )
@@ -232,6 +256,7 @@ fn run_query(
     content: Option<&ContentIndex>,
     request: &SearchRequest,
     query: &Query,
+    used: &[(u32, f32)],
     now: Now,
     cancel: &AtomicBool,
 ) -> Result<SearchResults, SearchError> {
@@ -348,6 +373,7 @@ fn run_query(
     }
     drop(name_hits);
     drop(content_hits);
+    favor(&mut merged, used);
 
     sort_hits(table, &mut merged, request.sort, request.reverse);
     if cancelled() {
@@ -373,6 +399,28 @@ fn run_query(
         corrections: Vec::new(),
         elapsed: Duration::ZERO,
     })
+}
+
+/// Add to the scores of the hits that were opened before. `hits` and `used`
+/// are both ascending by row.
+///
+/// A file that matches only by its text stays below every file that
+/// matches by name, however often it was opened: which of the two classes
+/// a result is in tells the user why it is listed, and that must not
+/// depend on what they did last week.
+fn favor(hits: &mut [Merged], used: &[(u32, f32)]) {
+    if hits.is_empty() {
+        return;
+    }
+    for &(row, boost) in used {
+        if let Ok(at) = hits.binary_search_by_key(&row, |hit| hit.index) {
+            let hit = &mut hits[at];
+            hit.score += boost;
+            if hit.flags & HIT_NAME == 0 {
+                hit.score = hit.score.min(NAME_BASE_SCORE - 1.0);
+            }
+        }
+    }
 }
 
 /// Groups of alternatives that are split up for the content side, at most.
@@ -1748,5 +1796,115 @@ mod tests {
         let name = "Budget 2026.txt";
         let marks = highlight_name(name, &results.name_terms, &results.name_globs, false);
         assert_eq!(marks, [(0, 6)]);
+    }
+
+    /// The names found for `text`, best first, when the files in `used`
+    /// were opened before; each with what that adds to its score.
+    fn favoring(f: &Fixture, text: &str, favor_used: bool, used: &[(&str, f32)]) -> Vec<String> {
+        favoring_sorted(f, text, favor_used, SortKey::Relevance, used)
+    }
+
+    fn favoring_sorted(
+        f: &Fixture,
+        text: &str,
+        favor_used: bool,
+        sort: SortKey,
+        used: &[(&str, f32)],
+    ) -> Vec<String> {
+        let mut rows: Vec<(u32, f32)> = used
+            .iter()
+            .map(|(name, boost)| {
+                let row = (0..f.table.len() as u32)
+                    .find(|&row| f.table.name(row) == *name)
+                    .unwrap();
+                (row, *boost)
+            })
+            .collect();
+        rows.sort_by_key(|(row, _)| *row);
+        let request = SearchRequest {
+            text: text.into(),
+            options: SearchOptions {
+                favor_used,
+                ..Default::default()
+            },
+            sort,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let results =
+            search_favoring(&f.table, Some(&f.content), &request, &rows, NOW, &cancel).unwrap();
+        f.names_of(&results)
+    }
+
+    #[test]
+    fn what_was_opened_comes_first_among_its_like() {
+        let f = fixture();
+        let plain = favoring(&f, "report", true, &[]);
+        assert_eq!(
+            &plain[..3],
+            ["report.png", "Report Final.docx", "report-draft.docx"]
+        );
+        assert_eq!(plain, f.find("report"));
+        // Opened once, lately: the draft passes the file that was changed
+        // more recently, and even the one whose name is the search.
+        let once = crate::usage::boost(1.0);
+        let names = favoring(&f, "report", true, &[("report-draft.docx", once)]);
+        assert_eq!(
+            &names[..3],
+            ["report-draft.docx", "report.png", "Report Final.docx"]
+        );
+        assert_eq!(names[3..], plain[3..]);
+        // Opened long ago, it only passes its neighbour.
+        let names = favoring(&f, "report", true, &[("report-draft.docx", 3.0)]);
+        assert_eq!(
+            &names[..3],
+            ["report.png", "report-draft.docx", "Report Final.docx"]
+        );
+        // Nothing is added to or taken from the results.
+        let mut sorted = names.clone();
+        sorted.sort();
+        let mut plain_sorted = plain.clone();
+        plain_sorted.sort();
+        assert_eq!(sorted, plain_sorted);
+    }
+
+    #[test]
+    fn a_match_in_the_text_stays_below_the_matches_by_name() {
+        let f = fixture();
+        let plain = favoring(&f, "report", true, &[]);
+        let last = plain.last().unwrap().clone();
+        assert!(["Budget.xlsx", "notes.txt"].contains(&last.as_str()));
+        // However often it was opened.
+        for boost in [crate::usage::MAX_BOOST, 5000.0] {
+            let names = favoring(&f, "report", true, &[(&last, boost)]);
+            assert_eq!(names[..3], plain[..3]);
+            assert_eq!(names[3], last);
+        }
+    }
+
+    #[test]
+    fn nothing_is_favoured_unless_asked_for() {
+        let f = fixture();
+        let used = [
+            ("report-draft.docx", crate::usage::MAX_BOOST),
+            ("notes.txt", crate::usage::MAX_BOOST),
+        ];
+        assert_eq!(favoring(&f, "report", false, &used), f.find("report"));
+        // Sorted by something else, the order is that of the column.
+        for sort in [SortKey::Name, SortKey::Size, SortKey::Modified] {
+            assert_eq!(
+                favoring_sorted(&f, "report", true, sort, &used),
+                favoring_sorted(&f, "report", false, sort, &[]),
+            );
+        }
+        // Rows that are not among the results change nothing.
+        assert_eq!(
+            favoring(&f, "report", true, &[("main.rs", 60.0)]),
+            f.find("report")
+        );
+        assert_eq!(
+            favoring(&f, "nothing-like-this", true, &used),
+            Vec::<String>::new()
+        );
     }
 }

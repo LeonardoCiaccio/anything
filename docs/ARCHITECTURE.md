@@ -80,6 +80,32 @@ The number of groups split this way is capped.
 A wildcard pattern matches a whole word (in a name or in the text), a whole
 file name, or a file name without its extension — never a part of a word.
 
+### What was opened (`usage.rs`)
+
+The window tells the engine which results the user opened, showed in their
+folder or copied (`Engine::record_use`), and a search that asks for it
+(`SearchOptions::favor_used`; the window does, the command line does not)
+lists those entries higher when it sorts by relevance.
+
+Each use adds one to a weight that halves every thirty days, so that a
+file opened daily last year gives way to one opened twice this week. The
+weight becomes a bonus of `20 · log2(1 + weight)`, at most 60 — about the
+difference between a name that *is* the word and one that merely contains
+it, so use decides between results that match about equally well and does
+not overrule the match. A result found only in the text stays below every
+result found by name, as before.
+
+The record is a small JSON file next to the settings (`opened.json`), not
+part of the index: it is the user's, and it outlives an index that is
+deleted and rebuilt. It names files by their path. For searching, the
+weights are needed by row of the file table; they are worked out once for
+each state of the table and hour of the clock and kept (`Usage::rows`).
+An entry also carries the row id it had, as a hint that is believed only
+if the path at that row is still the entry's; when the hints are stale —
+the index was rebuilt — one pass over the table finds the rows again
+(`Usage::repair`). Entries too light to matter are dropped, and the
+lightest ones when there are more than 2,000.
+
 `textmatch.rs` answers "where in this text": it produces the snippets in the
 result list and the highlight ranges in the preview.
 
@@ -378,6 +404,59 @@ The window is an immediate-mode egui application.
   everything else is opened the ordinary way (on macOS always: Preview
   cannot be told a page). The table of viewers and the
   building of command lines are plain functions with tests.
+- `selection.rs` — which rows are selected: the rules of every file
+  manager (click, Ctrl, Shift, the keyboard) as plain functions over row
+  numbers. When the list changes under a selection, `results.rs` carries
+  it over by the ids of its entries.
+- `openwith.rs` — the programs a file can be opened with. On Linux that is
+  what the desktop's own files say: the kind of the file from the MIME
+  database's `globs2`, kinds that are a special case of another from
+  `subclasses`, and the programs for a kind from `mimeapps.list` and
+  `mimeinfo.cache`, in the order the specification gives them. On macOS
+  the system is asked; Windows only has a dialog to show.
+- `fileclip.rs` — files on the clipboard of a Linux desktop, where the
+  program that copied hands out the contents itself: a thread that owns
+  the X11 selection (or, where Wayland lets a program without the
+  keyboard set the clipboard, the library for that) and answers in the
+  forms that file managers read. On Windows and macOS the clipboard
+  library of the window toolkit does it. Moving to the trash is the
+  `trash` crate on all three.
+- `dragout/` — dragging files out of the window, which the window
+  toolkit cannot do: it only takes drops. `results.rs` decides that a
+  drag began (the mouse went eight points from where it was pressed on a
+  line; a finger scrolls instead), `app.rs` starts it at the end of the
+  frame and hears how it ended. Each system has its own source, all of
+  them offering the files to be copied or linked to and never moved:
+  - `x11.rs` speaks the drag protocol (XDND, version 5 down to 3) itself,
+    on a connection and a thread of its own. The window toolkit keeps the
+    pointer for as long as the button is down, so the thread asks the
+    server where the pointer is, finds the window under it that takes
+    drops, and tells it what `fileclip.rs` would put on the clipboard. The
+    window sets the pointer's shape from what the target answers.
+  - `wayland.rs` joins the toolkit's connection with a queue of its own,
+    as the clipboard library does, to hear the serial of the last press
+    of the button — a drag has to be started with it — and hands the
+    compositor a data source and a small picture.
+  - `windows.rs` asks the shell for the object that stands for the files,
+    the one a folder window drags, and lets the shell run the drag. That
+    is a call that returns when the drag is over, and hands out the
+    thread's messages itself until then. It is made between frames, from
+    a message to a window that nobody sees: made while a frame is being
+    drawn, it kept that frame from being finished and one processor busy
+    asking for it again. The window itself takes no drops, so that what
+    is let go of at home has gone nowhere.
+  - `macos.rs` begins a dragging session of the window's view with the
+    files' addresses and icons, and looks at where it ended: the window
+    toolkit takes files dropped on its own window.
+
+  Where the system carries the drag (all but X11) the window never sees
+  the button come up; `app.rs` tells the toolkit that it did, or the next
+  click would be taken for the end of this one.
+- `recall.rs` — recent and saved searches (`searches.json` next to the
+  settings) and the list of them under the search box. When a search
+  counts as one is decided in `app.rs` (something was done with a result,
+  or it stood for a while with results) and what is kept of the typing
+  that led to it in `Searches::remember`.
 - `settings.rs` — the settings dialog and the first-run screen.
 - `workers.rs` — two tiny primitives: `Latest` (a worker that only ever runs
   the newest job; used for searches and previews, so typing never waits for
@@ -563,6 +642,30 @@ takes notes.
   the network — only where `ANYTHING_TEST_NETWORK` is set, as it is in CI —
   to see that the system's certificates are consulted the way they should
   be, on Windows in particular.
+
+- Two tests in `crates/anything-gui/src/platform.rs` move real files to
+  the trash and put real files on the clipboard, and read both back. They
+  change what belongs to whoever sits at the computer, so they run only
+  where `ANYTHING_TEST_DESKTOP` is set, as it is in CI. (A Linux build
+  machine has no desktop, hence no clipboard: there the clipboard test
+  says so and passes. With a display — `Xvfb` will do — it runs.)
+- The keys of the list of searches are tested by running the toolkit
+  without a window and handing it key presses (`recall.rs`).
+- Dragging out is tested by dragging: the scripts in `scripts/drag` start
+  the program with an index of three files, move the pointer the way a
+  hand does — press on a line, go in steps, let go — and drop on a window
+  of another program that writes down what it was given. Then they read
+  that: which files arrived, that they were to be copied, that the window
+  saw them coming; and that nothing arrives after `Esc`, over a window
+  that takes no files, or over nothing. `linux-test.sh` does it on screens
+  that nobody sees, once under X11 (`Xvfb`, `xdotool`; windows made with
+  GTK 3 and with Qt 5, which speak the protocol in their own words) and
+  once under Wayland (`sway` without a screen; the hand is
+  `virtual-pointer/`, a small program for compositors that let programs
+  move the pointer). `windows-test.ps1` and `mac-test.sh` move the real
+  pointer of the CI machines, into a window made with Windows Forms and
+  one made with AppKit. CI runs all three after the tests and keeps their
+  screenshots.
 
 - On a Mac nothing is tried by hand: nobody who works on Anything has one.
   The whole suite runs in CI on both kinds of Mac (Apple's processors and

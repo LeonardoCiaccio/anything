@@ -14,9 +14,12 @@ use eframe::egui::{self, Align, Align2, FontId, Key, Layout, Modifiers, RichText
 use serde::{Deserialize, Serialize};
 
 use crate::desktop::{Activation, Command, Desktop};
+use crate::dragout::{DragOut, Ended, Feedback};
 use crate::icons::{self, Symbol};
+use crate::openwith::{self, Program};
 use crate::platform;
 use crate::preview::{PreviewAction, PreviewPane};
+use crate::recall::{self, Chosen, Search, Searches};
 use crate::results::{ResultSet, ResultsView, RowAction};
 use crate::settings::{self, SettingsDialog, Welcome};
 use crate::theme::{self, Palette, ThemeChoice};
@@ -38,6 +41,11 @@ pub struct UiState {
     pub typo_tolerance: bool,
     /// Preview PDFs and pictures as they look (and not as their text).
     pub preview_pages: bool,
+    /// List files that were opened before above others that match as
+    /// well, and keep the record that takes.
+    pub favor_used: bool,
+    /// Remember what was searched for, to offer it again.
+    pub remember_searches: bool,
 }
 
 impl Default for UiState {
@@ -51,6 +59,8 @@ impl Default for UiState {
             regex: false,
             typo_tolerance: true,
             preview_pages: true,
+            favor_used: true,
+            remember_searches: true,
         }
     }
 }
@@ -191,6 +201,35 @@ struct Toast {
     lifetime: Duration,
 }
 
+/// One entry of the results that something is to be done with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Item {
+    id: u64,
+    path: String,
+    name: String,
+    is_dir: bool,
+}
+
+/// Something that is only done once the user has said yes to it.
+enum Confirm {
+    /// Opening so many files at once that it may not be meant.
+    Open(Vec<Item>),
+    Trash(Vec<Item>),
+}
+
+/// A search that has stood this long with results on screen is taken to be
+/// one that was meant.
+const SETTLED: Duration = Duration::from_millis(2500);
+/// More files than this are opened at once only after asking.
+const OPEN_WITHOUT_ASKING: usize = 10;
+/// Doing something with more files than this at once says nothing about
+/// which of them the user is fond of.
+const USES_AT_ONCE: usize = 20;
+/// Up to so many files are dragged out of the window at once. Each has to
+/// be looked at before it goes, and named to whatever takes it, while the
+/// window waits.
+const DRAGGED_AT_ONCE: usize = 5_000;
+
 /// How a new window comes up.
 #[derive(Clone, Debug, Default)]
 pub struct Start {
@@ -240,8 +279,32 @@ pub struct AnythingApp {
     show_problems: bool,
     stop_reloader: Arc<AtomicBool>,
     ctx: egui::Context,
-    /// Failures of actions that ran in the background (see `launch`).
-    failures: (mpsc::Sender<String>, mpsc::Receiver<String>),
+    /// What actions that ran in the background have to say (see `launch`):
+    /// a failure, or that it is done.
+    reports: (mpsc::Sender<Report>, mpsc::Receiver<Report>),
+    /// A question that is on screen.
+    confirm: Option<Confirm>,
+    /// Files on their way out of the window.
+    dragout: DragOut,
+    /// The user began to drag the selected results this frame.
+    drag_wanted: bool,
+    /// What is being dragged.
+    dragged: Vec<Item>,
+    /// The recent and the saved searches, and the list of them under the
+    /// search box.
+    searches: Searches,
+    recall: recall::List,
+    /// Where the search box is on screen.
+    search_box: Option<egui::Rect>,
+    /// When the search was last changed, and whether it has been
+    /// remembered since.
+    query_changed: Instant,
+    query_noted: bool,
+    /// The user's attention is on the results (they moved through them or
+    /// clicked one) and not on the text of the search, although the
+    /// keyboard stays in the search box so that typing goes on searching.
+    /// Ctrl+A then means all results, and not all of the text.
+    in_list: bool,
     desktop: Desktop,
     presence: Presence,
     /// The window system can hide this window and show it again. If not,
@@ -316,7 +379,17 @@ impl AnythingApp {
             show_problems: false,
             stop_reloader,
             ctx: ctx.clone(),
-            failures: mpsc::channel(),
+            reports: mpsc::channel(),
+            confirm: None,
+            dragout: DragOut::default(),
+            drag_wanted: false,
+            dragged: Vec::new(),
+            searches: Searches::load(&engine.paths().config_file.with_file_name("searches.json")),
+            recall: recall::List::default(),
+            search_box: None,
+            query_changed: Instant::now(),
+            query_noted: false,
+            in_list: false,
             // A new window may need the same help to get the keyboard as
             // one that is shown again.
             raise: (!start.hidden).then(|| (Instant::now() + RAISE_FOR, desktop.take_activation())),
@@ -483,6 +556,7 @@ impl AnythingApp {
                 whole_word: self.state.whole_word,
                 regex: self.state.regex,
                 no_fuzzy: !self.state.typo_tolerance,
+                favor_used: self.state.favor_used,
             },
             sort,
             reverse,
@@ -497,6 +571,97 @@ impl AnythingApp {
 
     fn submit_search(&mut self, keep_selection: bool) {
         self.search.submit(self.request(), keep_selection);
+        if !keep_selection {
+            // Another search than before.
+            self.query_changed = Instant::now();
+            self.query_noted = false;
+            self.in_list = false;
+        }
+    }
+
+    /// What is being searched for, and how.
+    fn current_search(&self) -> Search {
+        Search {
+            text: self.query.trim().to_string(),
+            mode: self.state.mode,
+            match_case: self.state.match_case,
+            whole_word: self.state.whole_word,
+            regex: self.state.regex,
+        }
+    }
+
+    /// The search on screen is one to offer again later. `firm`: the user
+    /// did something with a result of it.
+    fn note_search(&mut self, firm: bool) {
+        if self.state.remember_searches {
+            self.searches.remember(self.current_search(), firm);
+            self.query_noted = true;
+        }
+    }
+
+    /// A search that has stood for a moment with results on screen is one
+    /// that was meant.
+    fn note_settled_search(&mut self, ctx: &egui::Context) {
+        if !self.state.remember_searches || self.query_noted || self.query.trim().is_empty() {
+            return;
+        }
+        // Whether searches are remembered is being decided right now, and
+        // may be taken back with Cancel.
+        if self.settings.is_open() {
+            return;
+        }
+        let found = !self.search.is_pending()
+            && self
+                .results
+                .set()
+                .is_some_and(|set| !set.results.hits.is_empty());
+        if !found {
+            return;
+        }
+        match SETTLED.checked_sub(self.query_changed.elapsed()) {
+            None => self.note_search(false),
+            Some(left) => ctx.request_repaint_after(left),
+        }
+    }
+
+    /// Search for one of the remembered searches again.
+    fn search_again(&mut self, search: Search) {
+        self.query = search.text.clone();
+        self.state.mode = search.mode;
+        self.state.match_case = search.match_case;
+        self.state.whole_word = search.whole_word;
+        self.state.regex = search.regex;
+        self.focus_search = true;
+        self.submit_search(false);
+        // Asked for by name: no need to wait and see whether it is meant.
+        self.note_search(true);
+    }
+
+    /// Keep the search on screen, or no longer.
+    fn toggle_saved(&mut self) {
+        let search = self.current_search();
+        if search.text.is_empty() {
+            return;
+        }
+        let saved = self
+            .searches
+            .toggle_saved(&search, self.state.remember_searches);
+        self.toast(
+            if saved {
+                "Search saved"
+            } else {
+                "Search no longer saved"
+            },
+            false,
+        );
+    }
+
+    fn chosen(&mut self, chosen: Option<Chosen>) {
+        match chosen {
+            Some(Chosen::Search(search)) => self.search_again(search),
+            Some(Chosen::ForgetRecent) => self.searches.forget_recent(),
+            None => {}
+        }
     }
 
     fn toast(&mut self, text: impl Into<String>, error: bool) {
@@ -542,8 +707,11 @@ impl AnythingApp {
             self.status = self.engine.status();
             self.status_at = Instant::now();
         }
-        while let Ok(message) = self.failures.1.try_recv() {
-            self.toast(message, true);
+        while let Ok(report) = self.reports.1.try_recv() {
+            match report {
+                Ok(done) => self.toast(done, false),
+                Err(failure) => self.toast(failure, true),
+            }
         }
         if let Some(hint) = self.search.take_hint() {
             self.hint = Some(hint);
@@ -564,6 +732,7 @@ impl AnythingApp {
                 Err(message) => self.last_error = Some(message),
             }
         }
+        self.note_settled_search(ctx);
         // Keep the list current while files are indexed or change on disk.
         let changes = self.engine.change_count();
         if changes != self.seen_changes
@@ -585,21 +754,49 @@ impl AnythingApp {
         });
     }
 
-    fn path_of_row(&mut self, row: usize) -> Option<String> {
+    /// The entry of a row; `None` if it is no longer in the index.
+    fn item_of_row(&mut self, row: usize) -> Option<Item> {
         let id = self.results.id_at(row)?;
-        Some(self.results.row_info(id)?.path.clone())
+        let info = self.results.row_info(id)?;
+        Some(Item {
+            id,
+            path: info.path.clone(),
+            name: info.info.name.clone(),
+            is_dir: info.info.is_dir,
+        })
+    }
+
+    /// The entries that a command is about: the selected ones, or the top
+    /// hit when none is selected.
+    fn targets(&mut self) -> Vec<Item> {
+        let mut rows = self.results.selected_rows();
+        if rows.is_empty() && self.results.len() > 0 {
+            rows.push(0);
+        }
+        rows.into_iter()
+            .filter_map(|row| self.item_of_row(row))
+            .collect()
     }
 
     /// Starting another program can take a moment, so it happens off the UI
     /// thread; a failure is shown when it arrives (see `poll`).
     fn launch(&self, action: impl FnOnce() -> Result<(), String> + Send + 'static) {
-        let failures = self.failures.0.clone();
+        self.launch_reporting(move || match action() {
+            Ok(()) => None,
+            Err(failure) => Some(Err(failure)),
+        });
+    }
+
+    /// As `launch`, for an action that may also have something to say when
+    /// it went well.
+    fn launch_reporting(&self, action: impl FnOnce() -> Option<Report> + Send + 'static) {
+        let reports = self.reports.0.clone();
         let ctx = self.ctx.clone();
         let spawned = std::thread::Builder::new()
             .name("launch".into())
             .spawn(move || {
-                if let Err(message) = action() {
-                    let _ = failures.send(message);
+                if let Some(report) = action() {
+                    let _ = reports.send(report);
                     ctx.request_repaint();
                 }
             });
@@ -608,53 +805,266 @@ impl AnythingApp {
         }
     }
 
-    fn open_row(&mut self, row: usize) {
-        if let Some(path) = self.path_of_row(row) {
-            // A document that is being previewed opens where the preview is.
-            let page = self
-                .results
-                .id_at(row)
-                .filter(|_| self.state.show_preview)
-                .and_then(|id| self.preview.page_to_open(id));
-            self.launch(move || match page {
-                Some(page) => platform::open_at_page(&path, page),
-                None => platform::open_path(&path),
-            });
+    /// The user did something with these entries that shows they were the
+    /// ones looked for. Remembered for the order of later results, unless
+    /// that is switched off.
+    fn used(&self, items: &[Item]) {
+        if !self.state.favor_used || items.is_empty() || items.len() > USES_AT_ONCE {
+            return;
         }
+        let ids: Vec<u64> = items.iter().map(|item| item.id).collect();
+        let engine = self.engine.clone();
+        // Off this thread: the record is written to disk.
+        self.launch(move || {
+            if let Err(e) = engine.record_use(&ids) {
+                log::warn!("cannot remember what was opened: {e}");
+            }
+            Ok(())
+        });
+    }
+
+    /// Forget which files were opened.
+    fn forget_uses(&self) {
+        let engine = self.engine.clone();
+        // Off this thread: the index may be busy, and a file is deleted.
+        self.launch(move || {
+            if let Err(e) = engine.forget_uses() {
+                log::warn!("cannot forget what was opened: {e}");
+            }
+            Ok(())
+        });
+    }
+
+    /// Open what is selected, after asking if that is a great many files.
+    fn open_targets(&mut self) {
+        let items = self.targets();
+        if items.len() > OPEN_WITHOUT_ASKING {
+            self.confirm = Some(Confirm::Open(items));
+        } else {
+            self.open_items(items);
+        }
+    }
+
+    fn open_items(&mut self, items: Vec<Item>) {
+        if items.is_empty() {
+            return;
+        }
+        self.used(&items);
+        self.note_search(true);
+        // A document that is being previewed opens where the preview is.
+        let page = match items.as_slice() {
+            [one] if self.state.show_preview => self.preview.page_to_open(one.id),
+            _ => None,
+        };
+        self.launch(move || {
+            let mut failure = None;
+            for item in &items {
+                let opened = match page {
+                    Some(page) => platform::open_at_page(&item.path, page),
+                    None => platform::open_path(&item.path),
+                };
+                if let Err(e) = opened {
+                    failure.get_or_insert(e);
+                }
+            }
+            failure.map_or(Ok(()), Err)
+        });
+    }
+
+    fn open_with(&mut self, program: Program) {
+        let Some(item) = self.targets().into_iter().next() else {
+            return;
+        };
+        self.used(std::slice::from_ref(&item));
+        self.note_search(true);
+        self.launch(move || openwith::open_with(&program, &item.path));
+    }
+
+    fn choose_program(&mut self) {
+        let Some(item) = self.targets().into_iter().next() else {
+            return;
+        };
+        self.used(std::slice::from_ref(&item));
+        self.note_search(true);
+        self.launch(move || openwith::choose_program(&item.path));
     }
 
     fn reveal_row(&mut self, row: usize) {
-        if let Some(path) = self.path_of_row(row) {
-            self.launch(move || platform::reveal_path(&path));
+        if let Some(item) = self.item_of_row(row) {
+            self.used(std::slice::from_ref(&item));
+            self.note_search(true);
+            self.launch(move || platform::reveal_path(&item.path));
         }
     }
 
-    fn copy_path(&mut self, ctx: &egui::Context, row: usize) {
-        if let Some(path) = self.path_of_row(row) {
-            ctx.copy_text(path);
-            self.toast("Path copied", false);
+    /// The full paths of what is selected, one to a line.
+    fn copy_paths(&mut self, ctx: &egui::Context) {
+        let items = self.targets();
+        if items.is_empty() {
+            return;
+        }
+        let paths: Vec<&str> = items.iter().map(|item| item.path.as_str()).collect();
+        ctx.copy_text(paths.join("\n"));
+        self.note_search(true);
+        self.toast(
+            match items.len() {
+                1 => "Path copied".to_string(),
+                count => format!("{} paths copied", format_count(count as u64)),
+            },
+            false,
+        );
+    }
+
+    fn copy_names(&mut self, ctx: &egui::Context) {
+        let items = self.targets();
+        if items.is_empty() {
+            return;
+        }
+        let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
+        ctx.copy_text(names.join("\n"));
+        self.note_search(true);
+        self.toast(
+            match items.len() {
+                1 => "Name copied".to_string(),
+                count => format!("{} names copied", format_count(count as u64)),
+            },
+            false,
+        );
+    }
+
+    /// The files themselves, for pasting into a folder, a letter, a chat.
+    fn copy_files(&mut self) {
+        let items = self.targets();
+        if items.is_empty() {
+            return;
+        }
+        self.note_search(true);
+        let record =
+            (self.state.favor_used && items.len() <= USES_AT_ONCE).then(|| self.engine.clone());
+        // Off this thread: each file is looked at, and there may be many.
+        self.launch_reporting(move || {
+            let paths: Vec<String> = items.iter().map(|item| item.path.clone()).collect();
+            let copied = match platform::copy_files(&paths) {
+                Ok(copied) => copied,
+                Err(failure) => return Some(Err(failure)),
+            };
+            if let Some(engine) = record {
+                let ids: Vec<u64> = items.iter().map(|item| item.id).collect();
+                if let Err(e) = engine.record_use(&ids) {
+                    log::warn!("cannot remember what was copied: {e}");
+                }
+            }
+            let mut text = match (copied, items.as_slice()) {
+                (1, [one]) => format!("{} copied", one.name),
+                _ => format!("{} copied", items_text(copied)),
+            };
+            if copied < items.len() {
+                text.push_str(&format!(
+                    " ({} no longer exist)",
+                    format_count((items.len() - copied) as u64)
+                ));
+            }
+            Some(Ok(text))
+        });
+    }
+
+    /// Files leave the window with the pointer, or are on their way: begin
+    /// the drag that was asked for this frame, and show how one that is
+    /// under way stands.
+    fn drag_out(&mut self, frame: &eframe::Frame, ctx: &egui::Context) {
+        if std::mem::take(&mut self.drag_wanted) && !self.dragout.is_dragging() {
+            let held = ctx.input(|input| input.pointer.primary_down());
+            let chosen = self.results.selected_count();
+            if !held {
+                // Let go of in the meantime: there is nothing to carry.
+            } else if chosen > DRAGGED_AT_ONCE {
+                self.toast(
+                    format!(
+                        "{} are too many to drag at once (up to {})",
+                        items_text(chosen),
+                        format_count(DRAGGED_AT_ONCE as u64)
+                    ),
+                    true,
+                );
+            } else {
+                // Only what is still there can be dropped anywhere.
+                let items: Vec<Item> = self
+                    .targets()
+                    .into_iter()
+                    .filter(|item| std::fs::symlink_metadata(&item.path).is_ok())
+                    .collect();
+                let paths: Vec<String> = items.iter().map(|item| item.path.clone()).collect();
+                if paths.is_empty() {
+                    self.toast("The file no longer exists", true);
+                } else {
+                    match self.dragout.start(frame, ctx, &paths) {
+                        Ok(()) => self.dragged = items,
+                        Err(failure) => self.toast(failure, true),
+                    }
+                }
+            }
+        }
+        match self.dragout.feedback() {
+            // The pointer is the program's to draw: with a plus over
+            // whatever takes the files, barred over what does not, and as
+            // a hand that holds something while it is still at home.
+            Some(Feedback::Ours { accepted }) => {
+                let at_home = ctx
+                    .input(|input| input.pointer.latest_pos())
+                    .is_some_and(|at| ctx.content_rect().contains(at));
+                ctx.set_cursor_icon(match (accepted, at_home) {
+                    (true, _) => egui::CursorIcon::Copy,
+                    (false, true) => egui::CursorIcon::Grabbing,
+                    (false, false) => egui::CursorIcon::NoDrop,
+                });
+            }
+            Some(Feedback::Systems) | None => {}
+        }
+        if let Some(ended) = self.dragout.poll() {
+            let items = std::mem::take(&mut self.dragged);
+            if ended == Ended::Dropped {
+                // They were what was looked for.
+                self.used(&items);
+                self.note_search(true);
+            }
         }
     }
 
-    fn copy_name(&mut self, ctx: &egui::Context, row: usize) {
-        let name = self
-            .results
-            .id_at(row)
-            .and_then(|id| self.results.row_info(id))
-            .map(|info| info.info.name.clone());
-        if let Some(name) = name {
-            ctx.copy_text(name);
-            self.toast("Name copied", false);
+    /// Ask whether what is selected is to go to the trash.
+    fn ask_about_trash(&mut self) {
+        let items = self.targets();
+        if !items.is_empty() {
+            self.confirm = Some(Confirm::Trash(items));
         }
     }
 
-    /// The row keyboard commands act on: the selection, else the top hit.
-    fn target_row(&self) -> Option<usize> {
-        self.results.selected().or(if self.results.len() > 0 {
-            Some(0)
-        } else {
-            None
-        })
+    fn trash_items(&mut self, items: Vec<Item>) {
+        self.note_search(true);
+        let engine = self.engine.clone();
+        self.launch_reporting(move || {
+            let paths: Vec<String> = items.iter().map(|item| item.path.clone()).collect();
+            let outcome = platform::move_to_trash(&paths);
+            // The index hears of it now, and not when the folders are next
+            // gone through.
+            engine.paths_changed(outcome.moved.iter().map(std::path::PathBuf::from).collect());
+            Some(
+                match (outcome.moved.len(), outcome.failed, outcome.reason) {
+                    (moved, 0, _) => Ok(format!(
+                        "{} moved to {}",
+                        items_text(moved),
+                        platform::TRASH
+                    )),
+                    (0, 1, Some(reason)) => Err(reason),
+                    (moved, failed, reason) => Err(format!(
+                        "{} moved to {}, {} not. {}",
+                        items_text(moved),
+                        platform::TRASH,
+                        format_count(failed as u64),
+                        reason.unwrap_or_default()
+                    )),
+                },
+            )
+        });
     }
 
     fn change_sort(&mut self, key: SortKey) {
@@ -675,7 +1085,15 @@ impl AnythingApp {
 
     /// Global keyboard shortcuts. Consumed before any widget sees them.
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        if self.settings.is_open() {
+        if self.settings.is_open() || self.confirm.is_some() {
+            return;
+        }
+        // While files are dragged, the one key that means anything is the
+        // one that calls it off.
+        if self.dragout.is_dragging() {
+            if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.dragout.cancel();
+            }
             return;
         }
         // Another text field (not the search box) is being edited: leave
@@ -685,18 +1103,69 @@ impl AnythingApp {
         if ctx.text_edit_focused() && focused != Some(search_box) {
             return;
         }
+        // A menu that is open has the keys: Escape closes it, and nothing
+        // moves or opens behind it.
+        if egui::Popup::is_any_open(ctx) {
+            return;
+        }
+        // So has the list of searches; typing puts it away.
+        if self.recall.is_open() {
+            let chosen = self
+                .recall
+                .keys(ctx, &mut self.searches, self.state.remember_searches);
+            self.chosen(chosen);
+            if self.recall.is_open() {
+                return;
+            }
+        }
+        // Copying means the text that is marked, if any is: in the preview
+        // or, for whoever is not among the results, in the search box.
+        // Otherwise it means the files that are selected.
+        let query_marked = focused == Some(search_box)
+            && TextEdit::load_state(ctx, search_box)
+                .and_then(|state| state.cursor.char_range())
+                .is_some_and(|range| !range.is_empty());
+        let label_marked = ctx
+            .plugin_opt::<egui::text_selection::LabelSelectionState>()
+            .is_some_and(|labels| labels.lock().has_selection());
+        let copies_files = copy_means_files(
+            self.results.selected_count(),
+            self.in_list,
+            query_marked,
+            label_marked,
+        );
         let command_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let mut open = false;
         let mut reveal = false;
         let mut copy = false;
+        let mut copy_files = false;
+        let mut select_all = false;
         let mut escape = false;
+        let mut recall = false;
+        let mut keep_search = false;
         let mut step_match: Option<bool> = None;
         let mut movement: isize = 0;
+        // Shift was held: the selection grows instead of moving.
+        let mut extend = false;
         let mut jump: Option<bool> = None;
         ctx.input_mut(|input| {
             // More specific shortcuts first.
             if input.consume_key(command_shift, Key::C) {
                 copy = true;
+            }
+            if copies_files {
+                let before = input.events.len();
+                input
+                    .events
+                    .retain(|event| !matches!(event, egui::Event::Copy));
+                copy_files = input.events.len() != before;
+            }
+            // All results, for whoever is among them; all of the text, for
+            // whoever is at the text (the search box does that itself).
+            if (self.in_list || focused != Some(search_box))
+                && input.consume_key(Modifiers::COMMAND, Key::A)
+            {
+                select_all = true;
             }
             if input.consume_key(Modifiers::COMMAND, Key::Enter) {
                 reveal = true;
@@ -713,6 +1182,7 @@ impl AnythingApp {
             {
                 self.focus_search = true;
                 self.select_all = true;
+                self.in_list = false;
             }
             if input.consume_key(Modifiers::COMMAND, Key::P) {
                 self.state.show_preview = !self.state.show_preview;
@@ -726,41 +1196,86 @@ impl AnythingApp {
             if input.consume_key(Modifiers::NONE, Key::F5) {
                 self.engine.rescan();
             }
-            if input.consume_key(Modifiers::COMMAND, Key::Home) {
-                jump = Some(true);
+            if input.consume_key(Modifiers::COMMAND, Key::D) {
+                keep_search = true;
             }
-            if input.consume_key(Modifiers::COMMAND, Key::End) {
-                jump = Some(false);
+            // Before the arrow alone, which is taken with Alt held too.
+            if input.consume_key(Modifiers::ALT, Key::ArrowDown) {
+                recall = true;
             }
-            movement += input.count_and_consume_key(Modifiers::NONE, Key::ArrowDown) as isize;
-            movement -= input.count_and_consume_key(Modifiers::NONE, Key::ArrowUp) as isize;
-            movement += 12 * input.count_and_consume_key(Modifiers::NONE, Key::PageDown) as isize;
-            movement -= 12 * input.count_and_consume_key(Modifiers::NONE, Key::PageUp) as isize;
+            for (key, to_first) in [(Key::Home, true), (Key::End, false)] {
+                if input.consume_key(command_shift, key) {
+                    jump = Some(to_first);
+                    extend = true;
+                } else if input.consume_key(Modifiers::COMMAND, key) {
+                    jump = Some(to_first);
+                }
+            }
+            for (key, rows) in [
+                (Key::ArrowDown, 1),
+                (Key::ArrowUp, -1),
+                (Key::PageDown, 12),
+                (Key::PageUp, -12),
+            ] {
+                // With Shift first: a key without it is taken whether or
+                // not Shift is held.
+                let extending = input.count_and_consume_key(Modifiers::SHIFT, key) as isize;
+                let moving = input.count_and_consume_key(Modifiers::NONE, key) as isize;
+                movement += rows * (extending + moving);
+                extend |= extending > 0;
+            }
             if input.consume_key(Modifiers::NONE, Key::Escape) {
                 escape = true;
             }
         });
-        if movement != 0 {
-            self.results.move_selection(movement);
+        // Up from the search box, as in a terminal: what was searched for
+        // before. (If nothing was, up goes to the end of the list.)
+        if movement < 0 && !extend && self.results.selected_count() == 0 {
+            recall = true;
         }
-        match jump {
-            Some(true) => self.results.select(Some(0), true),
-            Some(false) => self.results.select(self.results.len().checked_sub(1), true),
-            None => {}
+        if recall
+            && self
+                .recall
+                .open(&self.searches, self.state.remember_searches, ctx)
+        {
+            movement = 0;
+        }
+        if keep_search {
+            self.toggle_saved();
+        }
+        if movement != 0 {
+            self.results.move_selection(movement, extend);
+        }
+        if let Some(to_first) = jump {
+            self.results.jump(to_first, extend);
+        }
+        if movement != 0 || jump.is_some() {
+            self.in_list = self.results.selected_count() > 0;
+        }
+        if select_all {
+            self.results.select_all();
         }
         if let Some(forward) = step_match {
             self.preview.step_match(forward);
         }
-        if let Some(row) = self.target_row() {
-            if open {
-                self.open_row(row);
-            }
-            if reveal {
+        if open {
+            self.open_targets();
+        }
+        if reveal {
+            // One folder window, for the main row.
+            if let Some(row) = self
+                .results
+                .selected()
+                .or((self.results.len() > 0).then_some(0))
+            {
                 self.reveal_row(row);
             }
-            if copy {
-                self.copy_path(ctx, row);
-            }
+        }
+        if copy {
+            self.copy_paths(ctx);
+        }
+        if copy_files {
+            self.copy_files();
         }
         if escape {
             if !self.query.is_empty() {
@@ -841,6 +1356,42 @@ impl AnythingApp {
                     self.focus_search = true;
                     changed = true;
                 }
+                let remember = self.state.remember_searches;
+                if !self.query.trim().is_empty() {
+                    let saved = self.searches.is_saved(&self.current_search());
+                    let symbol = if saved {
+                        Symbol::StarFilled
+                    } else {
+                        Symbol::Star
+                    };
+                    if icons::symbol_button(ui, symbol, side - 4.0, false)
+                        .on_hover_text(format!(
+                            "{} ({}+D)",
+                            if saved {
+                                "No longer keep this search"
+                            } else {
+                                "Keep this search"
+                            },
+                            platform::CMD
+                        ))
+                        .clicked()
+                    {
+                        self.toggle_saved();
+                        self.focus_search = true;
+                    }
+                }
+                if !recall::List::lines(&self.searches, remember).is_empty()
+                    && icons::symbol_button(ui, Symbol::Clock, side - 4.0, false)
+                        .on_hover_text("Recent and saved searches (Up, or Alt+Down)")
+                        .clicked()
+                {
+                    if self.recall.is_open() {
+                        self.recall.close();
+                    } else {
+                        self.recall.open(&self.searches, remember, ui.ctx());
+                    }
+                    self.focus_search = true;
+                }
                 let id = egui::Id::unique(SEARCH_BOX);
                 let edit = TextEdit::singleline(&mut self.query)
                     .id(id)
@@ -849,8 +1400,12 @@ impl AnythingApp {
                     .margin(egui::Margin::symmetric(10, 7))
                     .desired_width(f32::INFINITY);
                 let output = edit.show(ui);
+                self.search_box = Some(output.response.response.rect);
                 if output.response.response.changed() {
                     changed = true;
+                }
+                if output.response.response.clicked() {
+                    self.in_list = false;
                 }
                 if std::mem::take(&mut self.focus_search) {
                     output.response.response.request_focus();
@@ -905,6 +1460,12 @@ impl AnythingApp {
                         "results"
                     },
                 );
+                if self.results.selected_count() > 1 {
+                    text.push_str(&format!(
+                        "  \u{B7}  {} selected",
+                        format_count(self.results.selected_count() as u64)
+                    ));
+                }
                 if results.content_hits > 0 && !set.request.text.trim().is_empty() {
                     text.push_str(&format!(
                         "  ·  {} by name, {} by content",
@@ -1089,18 +1650,124 @@ impl AnythingApp {
                 self.submit_search(false);
             }
         }
-        for action in self.results.ui(ui, palette) {
+        let selected = (self.results.selected(), self.results.selected_count());
+        let actions = self.results.ui(ui, palette);
+        if selected != (self.results.selected(), self.results.selected_count()) {
+            // A row was clicked.
+            self.in_list = self.results.selected_count() > 0;
+        }
+        for action in actions {
             match action {
-                RowAction::Select(row) => self.results.select(Some(row), false),
-                RowAction::Open(row) => {
-                    self.results.select(Some(row), false);
-                    self.open_row(row);
-                }
+                RowAction::Open => self.open_targets(),
+                RowAction::OpenWith(program) => self.open_with(program),
+                RowAction::ChooseProgram => self.choose_program(),
                 RowAction::Reveal(row) => self.reveal_row(row),
-                RowAction::CopyPath(row) => self.copy_path(&ctx, row),
-                RowAction::CopyName(row) => self.copy_name(&ctx, row),
+                RowAction::CopyFiles => self.copy_files(),
+                RowAction::CopyPaths => self.copy_paths(&ctx),
+                RowAction::CopyNames => self.copy_names(&ctx),
+                RowAction::Trash => self.ask_about_trash(),
+                // (Begun at the end of the frame, where the window is at
+                // hand: see `drag_out`.)
+                RowAction::DragOut => self.drag_wanted = true,
                 RowAction::Sort(key) => self.change_sort(key),
             }
+        }
+    }
+
+    /// A question about what is selected: opening a great many files, or
+    /// moving files to the trash.
+    fn confirm_question(&mut self, ctx: &egui::Context, palette: &Palette) {
+        let Some(confirm) = &self.confirm else {
+            return;
+        };
+        let (items, heading, yes) = match confirm {
+            Confirm::Open(items) => (
+                items,
+                format!("Open {}?", items_text(items.len())),
+                "Open".to_string(),
+            ),
+            Confirm::Trash(items) => (
+                items,
+                match items.as_slice() {
+                    [one] => format!("Move \u{201C}{}\u{201D} to {}?", one.name, platform::TRASH),
+                    _ => format!("Move {} to {}?", items_text(items.len()), platform::TRASH),
+                },
+                platform::MOVE_TO_TRASH.to_string(),
+            ),
+        };
+        let is_trash = matches!(confirm, Confirm::Trash(_));
+        let mut answer: Option<bool> = None;
+        let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(18));
+        let modal = egui::Modal::new(egui::Id::unique("confirm")).frame(frame);
+        let response = modal.show(ctx, |ui| {
+            ui.set_width(460.0_f32.min(ctx.content_rect().width() - 72.0));
+            ui.heading(heading);
+            ui.add_space(6.0);
+            const SHOWN: usize = 8;
+            if items.len() > 1 {
+                for item in items.iter().take(SHOWN) {
+                    ui.add(
+                        egui::Label::new(RichText::new(&item.name).color(palette.dim)).truncate(),
+                    );
+                }
+                if items.len() > SHOWN {
+                    ui.label(
+                        RichText::new(format!(
+                            "\u{2026} and {} more",
+                            format_count((items.len() - SHOWN) as u64)
+                        ))
+                        .color(palette.faint),
+                    );
+                }
+                ui.add_space(6.0);
+            } else if let [one] = items.as_slice() {
+                ui.add(
+                    egui::Label::new(small(&crate::results::shorten_home(&one.path), palette.dim))
+                        .truncate(),
+                );
+                ui.add_space(6.0);
+            }
+            if is_trash {
+                let folders = items.iter().filter(|item| item.is_dir).count();
+                if folders > 0 {
+                    ui.label(if folders == 1 && items.len() == 1 {
+                        "The folder goes with everything in it."
+                    } else {
+                        "Folders go with everything in them."
+                    });
+                }
+                ui.label(small(
+                    &format!("You can put them back from {}.", platform::TRASH),
+                    palette.faint,
+                ));
+            } else {
+                ui.label(small(
+                    "Each opens in the program for its kind of file.",
+                    palette.faint,
+                ));
+            }
+            ui.add_space(8.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button(&yes).clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        });
+        if answer.is_none() && response.should_close() {
+            answer = Some(false);
+        }
+        match (answer, self.confirm.take()) {
+            (Some(true), Some(Confirm::Open(items))) => self.open_items(items),
+            (Some(true), Some(Confirm::Trash(items))) => self.trash_items(items),
+            (Some(_), _) => {}
+            // Not answered yet.
+            (None, confirm) => self.confirm = confirm,
         }
     }
 
@@ -1307,12 +1974,17 @@ impl AnythingApp {
             return;
         }
         ctx.request_repaint_after(Duration::from_millis(200));
-        egui::Area::new(egui::Id::unique("toast"))
+        // An area keeps the width it was first given: one for each text, or
+        // a long text is folded into the width of the short one before it.
+        let width = (ctx.content_rect().width() - 80.0).clamp(120.0, 640.0);
+        egui::Area::new(egui::Id::unique("toast").with(&toast.text))
             .anchor(Align2::CENTER_BOTTOM, [0.0, -44.0])
             .order(egui::Order::Foreground)
             .interactable(false)
+            .default_width(width)
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_width(width);
                     let color = if toast.error {
                         palette.error
                     } else {
@@ -1398,6 +2070,31 @@ fn corrections_notice(ui: &mut Ui, corrections: &[Correction], palette: &Palette
     ui.separator();
 }
 
+/// What an action in the background has to say: that it is done, or why
+/// it failed.
+type Report = Result<String, String>;
+
+/// "3 items", "1 item".
+fn items_text(count: usize) -> String {
+    if count == 1 {
+        "1 item".to_string()
+    } else {
+        format!("{} items", format_count(count as u64))
+    }
+}
+
+/// Whether the key for copying is about the selected files, and not about
+/// text that is marked: marked text of the preview always goes first, that
+/// of the search box only for whoever has not gone on to the results.
+fn copy_means_files(
+    selected: usize,
+    in_list: bool,
+    query_marked: bool,
+    label_marked: bool,
+) -> bool {
+    selected > 0 && !label_marked && (in_list || !query_marked)
+}
+
 fn small(text: &str, color: egui::Color32) -> RichText {
     RichText::new(text).size(12.5).color(color)
 }
@@ -1452,9 +2149,29 @@ impl eframe::App for AnythingApp {
         self.handle_commands(ctx);
         self.handle_close(ctx);
         self.keep_raising(ctx);
+        self.dragout.attach(frame);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// The system has taken the pointer away to drag files with it, the
+    /// button still down, and does not say when it is let go. As far as
+    /// the window is concerned it was let go then and there.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if self.dragout.take_release() {
+            let pos = ctx
+                .input(|input| input.pointer.latest_pos())
+                .unwrap_or_default();
+            raw_input.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            });
+            raw_input.events.push(egui::Event::PointerGone);
+            ctx.request_repaint();
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if self.presence == Presence::Hidden {
             // The toolkit also runs the interface of a hidden window when
             // something asks for a repaint. There is nobody to show it to,
@@ -1496,40 +2213,75 @@ impl eframe::App for AnythingApp {
                         let action = self.preview.ui(ui, &palette);
                         self.state.preview_pages = self.preview.as_pages;
                         if let Some(action) = action {
+                            // The preview shows the main row, and its
+                            // buttons are about that file alone.
                             if let Some(row) = self.results.selected() {
                                 match action {
-                                    PreviewAction::Open => self.open_row(row),
+                                    PreviewAction::Open => {
+                                        let item = self.item_of_row(row);
+                                        self.open_items(item.into_iter().collect());
+                                    }
                                     PreviewAction::Reveal => self.reveal_row(row),
-                                    PreviewAction::CopyPath => self.copy_path(&ctx, row),
+                                    PreviewAction::CopyPath => {
+                                        if let Some(item) = self.item_of_row(row) {
+                                            ctx.copy_text(item.path);
+                                            self.toast("Path copied", false);
+                                        }
+                                    }
                                 }
                             }
                         }
                     });
             }
             egui::CentralPanel::default().show(ui, |ui| self.central(ui, &palette));
+            if let Some(search_box) = self.search_box {
+                let chosen = self.recall.ui(
+                    &ctx,
+                    search_box,
+                    &mut self.searches,
+                    self.state.remember_searches,
+                    &palette,
+                );
+                self.chosen(chosen);
+            }
         }
 
         let status = self.status.clone();
-        let typo_tolerance = self.state.typo_tolerance;
+        let (typo_tolerance, favor_used) = (self.state.typo_tolerance, self.state.favor_used);
         let program = settings::Program {
             engine: &self.engine,
             desktop: &self.desktop,
             updater: &self.updater,
+            recent_searches: self.searches.recent().len(),
         };
         if self
             .settings
             .ui(&ctx, &program, &status, &mut self.state, &palette)
         {
+            // What is no longer wanted is not kept either.
+            if !self.state.remember_searches {
+                self.searches.forget_recent();
+            }
+            if !self.state.favor_used {
+                self.forget_uses();
+            }
             self.toast("Settings saved", false);
+        }
+        if self.settings.take_forget_searches() {
+            self.searches.forget_recent();
         }
         let link = self.settings.take_link();
         self.follow(link.map(update::ui::Action::Open));
         self.closing_question(&ctx, &palette);
-        if self.state.typo_tolerance != typo_tolerance {
+        self.confirm_question(&ctx, &palette);
+        if self.state.typo_tolerance != typo_tolerance || self.state.favor_used != favor_used {
             self.submit_search(true);
         }
         self.problems_window(&ctx, &palette);
         self.toast_ui(&ctx, &palette);
+        // Last: on Windows this is where the program stands still until
+        // the files are dropped.
+        self.drag_out(frame, &ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1541,5 +2293,31 @@ impl eframe::App for AnythingApp {
         // to decide.
         self.stop_reloader.store(true, Ordering::Relaxed);
         self.desktop.detach();
+        // Before the window toolkit lets go of its connection, on which
+        // this listens.
+        self.dragout.detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copying_is_about_marked_text_before_it_is_about_files() {
+        // Nothing selected: nothing of ours to copy.
+        assert!(!copy_means_files(0, false, false, false));
+        assert!(!copy_means_files(0, true, false, false));
+        // Files selected and no text marked.
+        assert!(copy_means_files(1, false, false, false));
+        assert!(copy_means_files(3, true, false, false));
+        // Text marked in the search box, and the user still there.
+        assert!(!copy_means_files(1, false, true, false));
+        // The user went on to the results; the text of the box stayed
+        // marked behind them.
+        assert!(copy_means_files(1, true, true, false));
+        // Text marked in the preview is what the user last pointed at.
+        assert!(!copy_means_files(1, true, false, true));
+        assert!(!copy_means_files(1, false, true, true));
     }
 }

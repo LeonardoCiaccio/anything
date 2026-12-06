@@ -58,11 +58,18 @@ PowerPoint, OpenDocument, RTF, e-books, web pages, plain text and source code
   every match marked where it is written; step from match to match, and
   `Enter` opens the document at that very page.
 - **Forgives typing mistakes.** `recieve` finds `receive`, and says so.
+- **Learns what you open.** Among results that match equally well, the
+  files you opened before come first.
+- **More than finding.** Select several results and open them, open one
+  with another program, drag them into a folder or a letter, copy the
+  files themselves to paste them there, or move them to the trash.
+- **Remembers your searches.** `↑` in the search box brings back what you
+  searched for before, and a search you need again and again can be saved.
 - **Powerful when you need it.** Phrases, wildcards, regular expressions,
   exclusions, and filters for type, extension, size and date.
-- **Private.** Everything stays on your computer. The one thing Anything
-  ever asks the network is which version is the newest, and that can be
-  switched off.
+- **Private.** Everything stays on your computer, what it remembers about
+  your searches included. The one thing Anything ever asks the network is
+  which version is the newest, and that can be switched off.
 - **Keeps itself current.** It says when there is a new version, and one
   click installs it.
 - **Small.** Two self-contained programs, no runtime to install, no services.
@@ -192,6 +199,112 @@ The buttons next to the search box change that:
 Click a column header to sort by name, folder, size or date; click again to
 reverse, and a third time to return to sorting by relevance.
 
+### What you open comes first
+
+Sorted by relevance, results are ordered by how well they match: a name
+that is the word you typed before a name that begins with it, names before
+text. Among results that match equally well, the ones you used before come
+first — the more often and the more recently you used them, the more so.
+Type `rep`, open `report-2024.xlsx` a few times, and `rep` lists it first.
+
+"Used" means opened, shown in its folder or copied from Anything; what
+you open elsewhere is not known to it. A file used once counts half as
+much a month later. A file that only contains your words never passes one
+that has them in its name, however often it was opened, and the list on
+screen is not rearranged the moment you open something: the new order
+shows from the next search on. Sorting by a column and `anything-cli` are
+not affected.
+
+Anything keeps this record for itself, in a file next to its settings
+(see [Where things are kept](#where-things-are-kept)). **Settings →
+General → Show files I open often first** switches it off and forgets the
+record; **Forget** next to it forgets without switching off.
+
+### Doing something with a result
+
+Results are selected as in a file manager: a click selects one, `Ctrl`
+with a click adds or removes one, `Shift` with a click selects everything
+from the last one clicked. `Shift` with the arrow keys does the same from
+the keyboard, and `Ctrl+A` selects all results once you are among them —
+after an arrow key or a click on a result; while you are typing it selects
+the text of the search, as everywhere. The status bar says how many are
+selected; the preview shows the one the keyboard is on.
+
+Right-click for what can be done with the selection, or use the keys:
+
+- **Open** (`Enter`, or a double click) opens every selected file with the
+  program for its kind. More than ten at once are opened only after asking.
+- **Open with** offers the programs that say they open that kind of file,
+  for one file at a time. On Linux these are the programs the desktop
+  knows of (their desktop entries), on a Mac the ones the system offers
+  (on macOS 11 only the one that opens the file anyway); on Windows,
+  **Open with…** shows the system's own dialog for choosing.
+- **Show in folder** (`Ctrl+Enter`) opens the file manager with the file
+  selected.
+- **Copy** (`Ctrl+C`) puts the files themselves on the clipboard, to paste
+  them into a folder, a letter or a chat — a copy, as from the file
+  manager. (With text selected in the preview, or in the search box while
+  you are typing there, `Ctrl+C` copies that text.) On Linux the files are
+  handed out by Anything itself for as long as it runs, which is how a
+  clipboard works there: paste before you quit it. File managers disagree
+  about the form files are copied in; Anything
+  offers the one that GNOME Files and Dolphin read and the one that Nemo,
+  Caja, Thunar and PCManFM read. GNOME Files before version 43 reads
+  neither.
+- **Copy full path** (`Ctrl+Shift+C`) and **Copy name** copy text, one line
+  for each selected file.
+- **Move to trash** (to the Recycle Bin on Windows) always asks first, and
+  has no key of its own. The files can be put back from there. On Linux a
+  file on a drive that has no trash of its own cannot be moved to one;
+  Anything says so and leaves the file where it is.
+
+**Drag** a result out of the window and drop it where files are taken: a
+folder, a letter, a chat, an editor. The line under the pointer goes, or
+the whole selection if that line is part of it. The files are offered to
+be copied (or linked to), never to be moved: they stay where they were
+found, whatever is done with them where they are dropped. `Esc` calls a
+drag off, and so does letting go over something that takes no files. A
+drop counts as a use of the file, like opening it (see
+[What you open comes first](#what-you-open-comes-first)).
+
+What goes along under the pointer is the system's affair: the files' icons
+on Windows and on a Mac, a small sheet of paper under Wayland. Under X11
+nothing goes along; the pointer itself shows whether what is under it
+takes the files. On a touch screen a finger on the list scrolls it, as
+before: dragging out takes a mouse or a touchpad. No more than 5,000 files
+go at once.
+
+On Linux, what is dropped (or pasted) is the address of the file, as
+from a file manager. A program that is kept from your files — one
+installed as a Flatpak without leave to read them — is told where the
+file is and still cannot open it.
+
+### Recent and saved searches
+
+Press `↑` in the search box — or `Alt+↓`, or the clock next to the box —
+for the searches you made before: the newest is marked, `↓` goes to older
+ones, and `Enter` searches for the marked one again, in the manner it was
+searched for (names or contents, upper and lower case, whole words,
+regular expression). Typing puts the list away.
+
+There is no key that says "this is my search" in a program that searches
+while you type. Anything takes a search to be one when you do something
+with one of its results, or when it has stood for two and a half seconds
+with results on screen; what you typed on the way to it is not kept. The
+last fifty are remembered.
+
+A search you need again and again can be **saved**: the star next to the
+search box, or `Ctrl+D`. Saved searches are listed above the recent ones
+and stay until you take the star off again.
+
+In the list, `Shift+Delete` forgets the marked search (a saved one becomes
+a recent one first, and is not touched by this key where recent searches
+are not remembered), `Ctrl+D` saves it or takes it off, and the star and
+the cross at the end of a line do the same for the mouse. **Forget recent
+searches** at the bottom forgets them all; the saved ones stay.
+**Settings → General → Remember recent searches** switches remembering
+off, which also forgets them.
+
 ### The preview
 
 Select a result, and the pane on the right shows what was found in it.
@@ -275,9 +388,15 @@ instead (the settings window shows the exact command and copies it for you).
 | `Alt+Shift+Space` | show or hide Anything, from anywhere (can be changed) |
 | just type | search, from anywhere in the window |
 | `↑` `↓` `PgUp` `PgDn` `Ctrl+Home` `Ctrl+End` | move through the results |
-| `Enter` | open the selected file (or the first result); a PDF at the page the preview shows |
+| the same with `Shift` | select more than one result |
+| `Ctrl+A` | select all results (after moving into them; while typing, the text) |
+| `Enter` | open what is selected (or the first result); a PDF at the page the preview shows |
 | `Ctrl+Enter` | show it in the file manager |
-| `Ctrl+Shift+C` | copy its full path |
+| drag with the mouse | take the result, or the selection it is part of, to another program |
+| `Ctrl+C` | copy the selected files themselves |
+| `Ctrl+Shift+C` | copy their full paths |
+| `↑` in the search box, or `Alt+↓` | recent and saved searches |
+| `Ctrl+D` | save the search, or no longer |
 | `F3` / `Shift+F3` | next / previous match in the preview |
 | `Ctrl` + mouse wheel | make the page in the preview larger or smaller |
 | `Ctrl+P` | show or hide the preview |
@@ -287,7 +406,8 @@ instead (the settings window shows the exact command and copies it for you).
 | `Ctrl+,` | settings |
 | `Ctrl+Q` | quit |
 
-Right-click a result for the same actions. On a Mac, `⌘` (Command) takes the
+Right-click a result for these and more (see
+[Doing something with a result](#doing-something-with-a-result)). On a Mac, `⌘` (Command) takes the
 place of `Ctrl` in this table and `Option` that of `Alt`; `⌘H`, `⌘M` and
 `⌘W` do what they do everywhere on a Mac.
 
@@ -315,6 +435,10 @@ The settings have three pages: **Folders**, **Indexing** and **General**.
   separator such as `build/output` matches that path.
 - **Try similar words when nothing is found** — on by default; see
   [Misspelt words](#misspelt-words).
+- **Show files I open often first** — on by default; see
+  [What you open comes first](#what-you-open-comes-first).
+- **Remember recent searches** — on by default; see
+  [Recent and saved searches](#recent-and-saved-searches).
 - **Theme** — light, dark, or follow the system.
 - **Keep running when the window is closed**, **Start Anything when I sign
   in** and the **shortcut** — see [Always at hand](#always-at-hand).
@@ -577,7 +701,14 @@ More detail is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | Index and log | `~/.local/share/anything/` | `%LOCALAPPDATA%\Anything\data\` | `~/Library/Application Support/Anything/data/` |
 
 Next to the settings, `update.json` holds what Anything remembers about new
-versions (when it last looked, and a version you chose to skip).
+versions (when it last looked, and a version you chose to skip),
+`opened.json` which files you opened from Anything and when (for
+[the order of results](#what-you-open-comes-first); at most 2,000 files),
+and `searches.json` your [recent and saved
+searches](#recent-and-saved-searches). Both can be deleted while Anything
+is not running, and neither ever leaves the computer. One of the two that
+Anything cannot make sense of is not thrown away: it is put aside under the
+same name with `.bad` at the end, and a new one begun.
 
 The index can always be deleted; it is rebuilt on the next start. Both
 programs accept `--data-dir <folder>` to keep settings and index somewhere
@@ -633,7 +764,10 @@ The documents used by the tests are in `crates/anything-core/tests/fixtures`
 and can be regenerated with `scripts/make_fixtures.py` (documents),
 `scripts/make_ocr_fixtures.py` (scans and pictures),
 `scripts/make_page_fixtures.py` (turned and cropped pages) and
-`scripts/make_ntfs_fixtures.py` (NTFS volumes). The icon is drawn in
+`scripts/make_ntfs_fixtures.py` (NTFS volumes). `scripts/drag` drags files
+out of the window for real, on screens that nobody sees
+(`scripts/drag/linux-test.sh target/debug /tmp/drag` says what it needs).
+The icon is drawn in
 `assets/logo.svg` and `assets/logo-small.svg`; the icon files under
 `assets/` are made from the two by
 `cargo run -p anything --example make_icons`. The demo video at

@@ -46,6 +46,10 @@ pub struct SearchOptions {
     /// Do not replace misspelt words when nothing is found (see
     /// [`crate::fuzzy`]).
     pub no_fuzzy: bool,
+    /// Among results that match about as well, list those first that were
+    /// opened before (see [`crate::usage`]). Only where results are ordered
+    /// by relevance.
+    pub favor_used: bool,
 }
 
 /// Where a text term is allowed to match.

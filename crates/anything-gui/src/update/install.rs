@@ -850,12 +850,17 @@ mod tests {
             }
         }
 
+        /// What the program in `bundle` says its version is; nothing, if
+        /// there is no program there to ask — as for a moment while one
+        /// bundle takes the place of another.
         fn version_of(bundle: &Path) -> String {
-            let output = Command::new(bundle.join("Contents/MacOS/anything"))
+            match Command::new(bundle.join("Contents/MacOS/anything"))
                 .arg("--version")
                 .output()
-                .unwrap();
-            String::from_utf8_lossy(&output.stdout).trim().to_string()
+            {
+                Ok(output) => String::from_utf8_lossy(&output.stdout).trim().to_string(),
+                Err(_) => String::new(),
+            }
         }
 
         #[test]
