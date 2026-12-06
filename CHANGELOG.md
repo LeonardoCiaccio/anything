@@ -1,5 +1,16 @@
 # What changed
 
+## 0.3.1
+
+- **New versions install themselves.** Releases are signed from this one
+  on, and a copy of this version or a later one installs the next with one
+  click on **Install and restart** — as far as the way it was installed
+  allows, as before: the setup program on Windows, `install.sh` in your own
+  folders on Linux, the application on a Mac. Version 0.3.0 and older ones
+  tell you that there is a new version and leave installing it to you:
+  install this one by hand, once.
+- Nothing else changed in the programs.
+
 ## 0.3.0
 
 - **Anything for the Mac.** Anything runs on macOS 11 and later, on Macs
