@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::desktop::{Activation, Command, Desktop};
 use crate::icons::{self, Symbol};
+use crate::openwith::{self, Program};
 use crate::platform;
 use crate::preview::{PreviewAction, PreviewPane};
 use crate::results::{ResultSet, ResultsView, RowAction};
@@ -38,6 +39,9 @@ pub struct UiState {
     pub typo_tolerance: bool,
     /// Preview PDFs and pictures as they look (and not as their text).
     pub preview_pages: bool,
+    /// List files that were opened before above others that match as
+    /// well, and keep the record that takes.
+    pub favor_used: bool,
 }
 
 impl Default for UiState {
@@ -51,6 +55,7 @@ impl Default for UiState {
             regex: false,
             typo_tolerance: true,
             preview_pages: true,
+            favor_used: true,
         }
     }
 }
@@ -191,6 +196,28 @@ struct Toast {
     lifetime: Duration,
 }
 
+/// One entry of the results that something is to be done with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Item {
+    id: u64,
+    path: String,
+    name: String,
+    is_dir: bool,
+}
+
+/// Something that is only done once the user has said yes to it.
+enum Confirm {
+    /// Opening so many files at once that it may not be meant.
+    Open(Vec<Item>),
+    Trash(Vec<Item>),
+}
+
+/// More files than this are opened at once only after asking.
+const OPEN_WITHOUT_ASKING: usize = 10;
+/// Doing something with more files than this at once says nothing about
+/// which of them the user is fond of.
+const USES_AT_ONCE: usize = 20;
+
 /// How a new window comes up.
 #[derive(Clone, Debug, Default)]
 pub struct Start {
@@ -240,8 +267,11 @@ pub struct AnythingApp {
     show_problems: bool,
     stop_reloader: Arc<AtomicBool>,
     ctx: egui::Context,
-    /// Failures of actions that ran in the background (see `launch`).
-    failures: (mpsc::Sender<String>, mpsc::Receiver<String>),
+    /// What actions that ran in the background have to say (see `launch`):
+    /// a failure, or that it is done.
+    reports: (mpsc::Sender<Report>, mpsc::Receiver<Report>),
+    /// A question that is on screen.
+    confirm: Option<Confirm>,
     desktop: Desktop,
     presence: Presence,
     /// The window system can hide this window and show it again. If not,
@@ -316,7 +346,8 @@ impl AnythingApp {
             show_problems: false,
             stop_reloader,
             ctx: ctx.clone(),
-            failures: mpsc::channel(),
+            reports: mpsc::channel(),
+            confirm: None,
             // A new window may need the same help to get the keyboard as
             // one that is shown again.
             raise: (!start.hidden).then(|| (Instant::now() + RAISE_FOR, desktop.take_activation())),
@@ -483,6 +514,7 @@ impl AnythingApp {
                 whole_word: self.state.whole_word,
                 regex: self.state.regex,
                 no_fuzzy: !self.state.typo_tolerance,
+                favor_used: self.state.favor_used,
             },
             sort,
             reverse,
@@ -542,8 +574,11 @@ impl AnythingApp {
             self.status = self.engine.status();
             self.status_at = Instant::now();
         }
-        while let Ok(message) = self.failures.1.try_recv() {
-            self.toast(message, true);
+        while let Ok(report) = self.reports.1.try_recv() {
+            match report {
+                Ok(done) => self.toast(done, false),
+                Err(failure) => self.toast(failure, true),
+            }
         }
         if let Some(hint) = self.search.take_hint() {
             self.hint = Some(hint);
@@ -585,21 +620,49 @@ impl AnythingApp {
         });
     }
 
-    fn path_of_row(&mut self, row: usize) -> Option<String> {
+    /// The entry of a row; `None` if it is no longer in the index.
+    fn item_of_row(&mut self, row: usize) -> Option<Item> {
         let id = self.results.id_at(row)?;
-        Some(self.results.row_info(id)?.path.clone())
+        let info = self.results.row_info(id)?;
+        Some(Item {
+            id,
+            path: info.path.clone(),
+            name: info.info.name.clone(),
+            is_dir: info.info.is_dir,
+        })
+    }
+
+    /// The entries that a command is about: the selected ones, or the top
+    /// hit when none is selected.
+    fn targets(&mut self) -> Vec<Item> {
+        let mut rows = self.results.selected_rows();
+        if rows.is_empty() && self.results.len() > 0 {
+            rows.push(0);
+        }
+        rows.into_iter()
+            .filter_map(|row| self.item_of_row(row))
+            .collect()
     }
 
     /// Starting another program can take a moment, so it happens off the UI
     /// thread; a failure is shown when it arrives (see `poll`).
     fn launch(&self, action: impl FnOnce() -> Result<(), String> + Send + 'static) {
-        let failures = self.failures.0.clone();
+        self.launch_reporting(move || match action() {
+            Ok(()) => None,
+            Err(failure) => Some(Err(failure)),
+        });
+    }
+
+    /// As `launch`, for an action that may also have something to say when
+    /// it went well.
+    fn launch_reporting(&self, action: impl FnOnce() -> Option<Report> + Send + 'static) {
+        let reports = self.reports.0.clone();
         let ctx = self.ctx.clone();
         let spawned = std::thread::Builder::new()
             .name("launch".into())
             .spawn(move || {
-                if let Err(message) = action() {
-                    let _ = failures.send(message);
+                if let Some(report) = action() {
+                    let _ = reports.send(report);
                     ctx.request_repaint();
                 }
             });
@@ -608,53 +671,175 @@ impl AnythingApp {
         }
     }
 
-    fn open_row(&mut self, row: usize) {
-        if let Some(path) = self.path_of_row(row) {
-            // A document that is being previewed opens where the preview is.
-            let page = self
-                .results
-                .id_at(row)
-                .filter(|_| self.state.show_preview)
-                .and_then(|id| self.preview.page_to_open(id));
-            self.launch(move || match page {
-                Some(page) => platform::open_at_page(&path, page),
-                None => platform::open_path(&path),
-            });
+    /// The user did something with these entries that shows they were the
+    /// ones looked for. Remembered for the order of later results, unless
+    /// that is switched off.
+    fn used(&self, items: &[Item]) {
+        if !self.state.favor_used || items.is_empty() || items.len() > USES_AT_ONCE {
+            return;
         }
+        let ids: Vec<u64> = items.iter().map(|item| item.id).collect();
+        let engine = self.engine.clone();
+        // Off this thread: the record is written to disk.
+        self.launch(move || {
+            if let Err(e) = engine.record_use(&ids) {
+                log::warn!("cannot remember what was opened: {e}");
+            }
+            Ok(())
+        });
+    }
+
+    /// Open what is selected, after asking if that is a great many files.
+    fn open_targets(&mut self) {
+        let items = self.targets();
+        if items.len() > OPEN_WITHOUT_ASKING {
+            self.confirm = Some(Confirm::Open(items));
+        } else {
+            self.open_items(items);
+        }
+    }
+
+    fn open_items(&mut self, items: Vec<Item>) {
+        if items.is_empty() {
+            return;
+        }
+        self.used(&items);
+        // A document that is being previewed opens where the preview is.
+        let page = match items.as_slice() {
+            [one] if self.state.show_preview => self.preview.page_to_open(one.id),
+            _ => None,
+        };
+        self.launch(move || {
+            let mut failure = None;
+            for item in &items {
+                let opened = match page {
+                    Some(page) => platform::open_at_page(&item.path, page),
+                    None => platform::open_path(&item.path),
+                };
+                if let Err(e) = opened {
+                    failure.get_or_insert(e);
+                }
+            }
+            failure.map_or(Ok(()), Err)
+        });
+    }
+
+    fn open_with(&mut self, program: Program) {
+        let Some(item) = self.targets().into_iter().next() else {
+            return;
+        };
+        self.used(std::slice::from_ref(&item));
+        self.launch(move || openwith::open_with(&program, &item.path));
+    }
+
+    fn choose_program(&mut self) {
+        let Some(item) = self.targets().into_iter().next() else {
+            return;
+        };
+        self.used(std::slice::from_ref(&item));
+        self.launch(move || openwith::choose_program(&item.path));
     }
 
     fn reveal_row(&mut self, row: usize) {
-        if let Some(path) = self.path_of_row(row) {
-            self.launch(move || platform::reveal_path(&path));
+        if let Some(item) = self.item_of_row(row) {
+            self.used(std::slice::from_ref(&item));
+            self.launch(move || platform::reveal_path(&item.path));
         }
     }
 
-    fn copy_path(&mut self, ctx: &egui::Context, row: usize) {
-        if let Some(path) = self.path_of_row(row) {
-            ctx.copy_text(path);
-            self.toast("Path copied", false);
+    /// The full paths of what is selected, one to a line.
+    fn copy_paths(&mut self, ctx: &egui::Context) {
+        let items = self.targets();
+        if items.is_empty() {
+            return;
+        }
+        let paths: Vec<&str> = items.iter().map(|item| item.path.as_str()).collect();
+        ctx.copy_text(paths.join("\n"));
+        self.toast(
+            match items.len() {
+                1 => "Path copied".to_string(),
+                count => format!("{} paths copied", format_count(count as u64)),
+            },
+            false,
+        );
+    }
+
+    fn copy_names(&mut self, ctx: &egui::Context) {
+        let items = self.targets();
+        if items.is_empty() {
+            return;
+        }
+        let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
+        ctx.copy_text(names.join("\n"));
+        self.toast(
+            match items.len() {
+                1 => "Name copied".to_string(),
+                count => format!("{} names copied", format_count(count as u64)),
+            },
+            false,
+        );
+    }
+
+    /// The files themselves, for pasting into a folder, a letter, a chat.
+    fn copy_files(&mut self) {
+        let items = self.targets();
+        if items.is_empty() {
+            return;
+        }
+        let paths: Vec<String> = items.iter().map(|item| item.path.clone()).collect();
+        match platform::copy_files(&paths) {
+            Ok(copied) => {
+                self.used(&items);
+                let mut text = match (copied, items.as_slice()) {
+                    (1, [one]) => format!("{} copied", one.name),
+                    _ => format!("{} copied", items_text(copied)),
+                };
+                if copied < items.len() {
+                    text.push_str(&format!(
+                        " ({} no longer exist)",
+                        format_count((items.len() - copied) as u64)
+                    ));
+                }
+                self.toast(text, false);
+            }
+            Err(failure) => self.toast(failure, true),
         }
     }
 
-    fn copy_name(&mut self, ctx: &egui::Context, row: usize) {
-        let name = self
-            .results
-            .id_at(row)
-            .and_then(|id| self.results.row_info(id))
-            .map(|info| info.info.name.clone());
-        if let Some(name) = name {
-            ctx.copy_text(name);
-            self.toast("Name copied", false);
+    /// Ask whether what is selected is to go to the trash.
+    fn ask_about_trash(&mut self) {
+        let items = self.targets();
+        if !items.is_empty() {
+            self.confirm = Some(Confirm::Trash(items));
         }
     }
 
-    /// The row keyboard commands act on: the selection, else the top hit.
-    fn target_row(&self) -> Option<usize> {
-        self.results.selected().or(if self.results.len() > 0 {
-            Some(0)
-        } else {
-            None
-        })
+    fn trash_items(&mut self, items: Vec<Item>) {
+        let engine = self.engine.clone();
+        self.launch_reporting(move || {
+            let paths: Vec<String> = items.iter().map(|item| item.path.clone()).collect();
+            let outcome = platform::move_to_trash(&paths);
+            // The index hears of it now, and not when the folders are next
+            // gone through.
+            engine.paths_changed(outcome.moved.iter().map(std::path::PathBuf::from).collect());
+            Some(
+                match (outcome.moved.len(), outcome.failed, outcome.reason) {
+                    (moved, 0, _) => Ok(format!(
+                        "{} moved to {}",
+                        items_text(moved),
+                        platform::TRASH
+                    )),
+                    (0, 1, Some(reason)) => Err(reason),
+                    (moved, failed, reason) => Err(format!(
+                        "{} moved to {}, {} not. {}",
+                        items_text(moved),
+                        platform::TRASH,
+                        format_count(failed as u64),
+                        reason.unwrap_or_default()
+                    )),
+                },
+            )
+        });
     }
 
     fn change_sort(&mut self, key: SortKey) {
@@ -675,7 +860,7 @@ impl AnythingApp {
 
     /// Global keyboard shortcuts. Consumed before any widget sees them.
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        if self.settings.is_open() {
+        if self.settings.is_open() || self.confirm.is_some() {
             return;
         }
         // Another text field (not the search box) is being edited: leave
@@ -685,18 +870,45 @@ impl AnythingApp {
         if ctx.text_edit_focused() && focused != Some(search_box) {
             return;
         }
+        // A menu that is open has the keys: Escape closes it, and nothing
+        // moves or opens behind it.
+        if egui::Popup::is_any_open(ctx) {
+            return;
+        }
+        // Copying means the text that is marked in the search box, if any
+        // is, and otherwise the files that are selected.
+        let text_marked = focused == Some(search_box)
+            && TextEdit::load_state(ctx, search_box)
+                .and_then(|state| state.cursor.char_range())
+                .is_some_and(|range| !range.is_empty());
+        let copies_files = !text_marked && self.results.selected_count() > 0;
         let command_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let mut open = false;
         let mut reveal = false;
         let mut copy = false;
+        let mut copy_files = false;
+        let mut select_all = false;
         let mut escape = false;
         let mut step_match: Option<bool> = None;
         let mut movement: isize = 0;
+        // Shift was held: the selection grows instead of moving.
+        let mut extend = false;
         let mut jump: Option<bool> = None;
         ctx.input_mut(|input| {
             // More specific shortcuts first.
             if input.consume_key(command_shift, Key::C) {
                 copy = true;
+            }
+            if copies_files {
+                let before = input.events.len();
+                input
+                    .events
+                    .retain(|event| !matches!(event, egui::Event::Copy));
+                copy_files = input.events.len() != before;
+            }
+            // In the search box the key selects its text.
+            if focused != Some(search_box) && input.consume_key(Modifiers::COMMAND, Key::A) {
+                select_all = true;
             }
             if input.consume_key(Modifiers::COMMAND, Key::Enter) {
                 reveal = true;
@@ -726,41 +938,61 @@ impl AnythingApp {
             if input.consume_key(Modifiers::NONE, Key::F5) {
                 self.engine.rescan();
             }
-            if input.consume_key(Modifiers::COMMAND, Key::Home) {
-                jump = Some(true);
+            for (key, to_first) in [(Key::Home, true), (Key::End, false)] {
+                if input.consume_key(command_shift, key) {
+                    jump = Some(to_first);
+                    extend = true;
+                } else if input.consume_key(Modifiers::COMMAND, key) {
+                    jump = Some(to_first);
+                }
             }
-            if input.consume_key(Modifiers::COMMAND, Key::End) {
-                jump = Some(false);
+            for (key, rows) in [
+                (Key::ArrowDown, 1),
+                (Key::ArrowUp, -1),
+                (Key::PageDown, 12),
+                (Key::PageUp, -12),
+            ] {
+                // With Shift first: a key without it is taken whether or
+                // not Shift is held.
+                let extending = input.count_and_consume_key(Modifiers::SHIFT, key) as isize;
+                let moving = input.count_and_consume_key(Modifiers::NONE, key) as isize;
+                movement += rows * (extending + moving);
+                extend |= extending > 0;
             }
-            movement += input.count_and_consume_key(Modifiers::NONE, Key::ArrowDown) as isize;
-            movement -= input.count_and_consume_key(Modifiers::NONE, Key::ArrowUp) as isize;
-            movement += 12 * input.count_and_consume_key(Modifiers::NONE, Key::PageDown) as isize;
-            movement -= 12 * input.count_and_consume_key(Modifiers::NONE, Key::PageUp) as isize;
             if input.consume_key(Modifiers::NONE, Key::Escape) {
                 escape = true;
             }
         });
         if movement != 0 {
-            self.results.move_selection(movement);
+            self.results.move_selection(movement, extend);
         }
-        match jump {
-            Some(true) => self.results.select(Some(0), true),
-            Some(false) => self.results.select(self.results.len().checked_sub(1), true),
-            None => {}
+        if let Some(to_first) = jump {
+            self.results.jump(to_first, extend);
+        }
+        if select_all {
+            self.results.select_all();
         }
         if let Some(forward) = step_match {
             self.preview.step_match(forward);
         }
-        if let Some(row) = self.target_row() {
-            if open {
-                self.open_row(row);
-            }
-            if reveal {
+        if open {
+            self.open_targets();
+        }
+        if reveal {
+            // One folder window, for the main row.
+            if let Some(row) = self
+                .results
+                .selected()
+                .or((self.results.len() > 0).then_some(0))
+            {
                 self.reveal_row(row);
             }
-            if copy {
-                self.copy_path(ctx, row);
-            }
+        }
+        if copy {
+            self.copy_paths(ctx);
+        }
+        if copy_files {
+            self.copy_files();
         }
         if escape {
             if !self.query.is_empty() {
@@ -905,6 +1137,12 @@ impl AnythingApp {
                         "results"
                     },
                 );
+                if self.results.selected_count() > 1 {
+                    text.push_str(&format!(
+                        "  \u{B7}  {} selected",
+                        format_count(self.results.selected_count() as u64)
+                    ));
+                }
                 if results.content_hits > 0 && !set.request.text.trim().is_empty() {
                     text.push_str(&format!(
                         "  ·  {} by name, {} by content",
@@ -1091,16 +1329,113 @@ impl AnythingApp {
         }
         for action in self.results.ui(ui, palette) {
             match action {
-                RowAction::Select(row) => self.results.select(Some(row), false),
-                RowAction::Open(row) => {
-                    self.results.select(Some(row), false);
-                    self.open_row(row);
-                }
+                RowAction::Open => self.open_targets(),
+                RowAction::OpenWith(program) => self.open_with(program),
+                RowAction::ChooseProgram => self.choose_program(),
                 RowAction::Reveal(row) => self.reveal_row(row),
-                RowAction::CopyPath(row) => self.copy_path(&ctx, row),
-                RowAction::CopyName(row) => self.copy_name(&ctx, row),
+                RowAction::CopyFiles => self.copy_files(),
+                RowAction::CopyPaths => self.copy_paths(&ctx),
+                RowAction::CopyNames => self.copy_names(&ctx),
+                RowAction::Trash => self.ask_about_trash(),
                 RowAction::Sort(key) => self.change_sort(key),
             }
+        }
+    }
+
+    /// A question about what is selected: opening a great many files, or
+    /// moving files to the trash.
+    fn confirm_question(&mut self, ctx: &egui::Context, palette: &Palette) {
+        let Some(confirm) = &self.confirm else {
+            return;
+        };
+        let (items, heading, yes) = match confirm {
+            Confirm::Open(items) => (
+                items,
+                format!("Open {}?", items_text(items.len())),
+                "Open".to_string(),
+            ),
+            Confirm::Trash(items) => (
+                items,
+                match items.as_slice() {
+                    [one] => format!("Move \u{201C}{}\u{201D} to {}?", one.name, platform::TRASH),
+                    _ => format!("Move {} to {}?", items_text(items.len()), platform::TRASH),
+                },
+                platform::MOVE_TO_TRASH.to_string(),
+            ),
+        };
+        let is_trash = matches!(confirm, Confirm::Trash(_));
+        let mut answer: Option<bool> = None;
+        let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(18));
+        let modal = egui::Modal::new(egui::Id::unique("confirm")).frame(frame);
+        let response = modal.show(ctx, |ui| {
+            ui.set_width(460.0_f32.min(ctx.content_rect().width() - 72.0));
+            ui.heading(heading);
+            ui.add_space(6.0);
+            const SHOWN: usize = 8;
+            if items.len() > 1 {
+                for item in items.iter().take(SHOWN) {
+                    ui.add(
+                        egui::Label::new(RichText::new(&item.name).color(palette.dim)).truncate(),
+                    );
+                }
+                if items.len() > SHOWN {
+                    ui.label(
+                        RichText::new(format!(
+                            "\u{2026} and {} more",
+                            format_count((items.len() - SHOWN) as u64)
+                        ))
+                        .color(palette.faint),
+                    );
+                }
+                ui.add_space(6.0);
+            } else if let [one] = items.as_slice() {
+                ui.add(
+                    egui::Label::new(small(&crate::results::shorten_home(&one.path), palette.dim))
+                        .truncate(),
+                );
+                ui.add_space(6.0);
+            }
+            if is_trash {
+                let folders = items.iter().filter(|item| item.is_dir).count();
+                if folders > 0 {
+                    ui.label(if folders == 1 && items.len() == 1 {
+                        "The folder goes with everything in it."
+                    } else {
+                        "Folders go with everything in them."
+                    });
+                }
+                ui.label(small(
+                    &format!("You can put them back from {}.", platform::TRASH),
+                    palette.faint,
+                ));
+            } else {
+                ui.label(small(
+                    "Each opens in the program for its kind of file.",
+                    palette.faint,
+                ));
+            }
+            ui.add_space(8.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button(&yes).clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        });
+        if answer.is_none() && response.should_close() {
+            answer = Some(false);
+        }
+        match (answer, self.confirm.take()) {
+            (Some(true), Some(Confirm::Open(items))) => self.open_items(items),
+            (Some(true), Some(Confirm::Trash(items))) => self.trash_items(items),
+            (Some(_), _) => {}
+            // Not answered yet.
+            (None, confirm) => self.confirm = confirm,
         }
     }
 
@@ -1307,12 +1642,17 @@ impl AnythingApp {
             return;
         }
         ctx.request_repaint_after(Duration::from_millis(200));
-        egui::Area::new(egui::Id::unique("toast"))
+        // An area keeps the width it was first given: one for each text, or
+        // a long text is folded into the width of the short one before it.
+        let width = (ctx.content_rect().width() - 80.0).clamp(120.0, 640.0);
+        egui::Area::new(egui::Id::unique("toast").with(&toast.text))
             .anchor(Align2::CENTER_BOTTOM, [0.0, -44.0])
             .order(egui::Order::Foreground)
             .interactable(false)
+            .default_width(width)
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_width(width);
                     let color = if toast.error {
                         palette.error
                     } else {
@@ -1396,6 +1736,19 @@ fn corrections_notice(ui: &mut Ui, corrections: &[Correction], palette: &Palette
     });
     ui.add_space(2.0);
     ui.separator();
+}
+
+/// What an action in the background has to say: that it is done, or why
+/// it failed.
+type Report = Result<String, String>;
+
+/// "3 items", "1 item".
+fn items_text(count: usize) -> String {
+    if count == 1 {
+        "1 item".to_string()
+    } else {
+        format!("{} items", format_count(count as u64))
+    }
 }
 
 fn small(text: &str, color: egui::Color32) -> RichText {
@@ -1496,11 +1849,21 @@ impl eframe::App for AnythingApp {
                         let action = self.preview.ui(ui, &palette);
                         self.state.preview_pages = self.preview.as_pages;
                         if let Some(action) = action {
+                            // The preview shows the main row, and its
+                            // buttons are about that file alone.
                             if let Some(row) = self.results.selected() {
                                 match action {
-                                    PreviewAction::Open => self.open_row(row),
+                                    PreviewAction::Open => {
+                                        let item = self.item_of_row(row);
+                                        self.open_items(item.into_iter().collect());
+                                    }
                                     PreviewAction::Reveal => self.reveal_row(row),
-                                    PreviewAction::CopyPath => self.copy_path(&ctx, row),
+                                    PreviewAction::CopyPath => {
+                                        if let Some(item) = self.item_of_row(row) {
+                                            ctx.copy_text(item.path);
+                                            self.toast("Path copied", false);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1525,6 +1888,7 @@ impl eframe::App for AnythingApp {
         let link = self.settings.take_link();
         self.follow(link.map(update::ui::Action::Open));
         self.closing_question(&ctx, &palette);
+        self.confirm_question(&ctx, &palette);
         if self.state.typo_tolerance != typo_tolerance {
             self.submit_search(true);
         }

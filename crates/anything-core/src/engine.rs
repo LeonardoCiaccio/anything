@@ -565,6 +565,21 @@ impl Engine {
         self.send(Command::Rescan(None));
     }
 
+    /// The files at these paths were created, changed or deleted, and the
+    /// caller knows it: by its own doing, as when it moved them to the
+    /// trash. Their folders are looked at again right away, whether the
+    /// file system is being watched or not. Nothing happens in an engine
+    /// that does not own the index: its owner sees to the index.
+    pub fn paths_changed(&self, paths: Vec<PathBuf>) {
+        if let Some(tx) = &self.commands {
+            // As from the watcher: no answer is waited for.
+            let _ = tx.send(Command::Fs(FsEvents {
+                paths,
+                rescan: false,
+            }));
+        }
+    }
+
     pub fn status(&self) -> Status {
         self.shared.status.lock().clone()
     }

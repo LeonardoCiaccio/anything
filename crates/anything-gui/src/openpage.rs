@@ -26,7 +26,7 @@
     not(all(unix, not(target_os = "macos"))),
     allow(dead_code, unused_imports)
 )]
-mod entry {
+pub(crate) mod entry {
     use crate::platform::file_uri;
 
     /// What a desktop entry (a `.desktop` file) says about its program.
@@ -347,6 +347,22 @@ mod entry {
         Some(arguments)
     }
 
+    /// The command that starts the program of `entry` with the file at
+    /// `path`. `None` for a command line that cannot be read.
+    pub fn open_command(entry: &Entry, path: &str) -> Option<Vec<String>> {
+        let words = words(&entry.exec)?;
+        let Expanded {
+            mut arguments,
+            file,
+            ..
+        } = expand(&words, entry, path);
+        if file.is_none() {
+            // A command line that names no place for the file takes it last.
+            arguments.push(path.to_string());
+        }
+        Some(arguments)
+    }
+
     /// Where the entry with this identifier may be, below a folder of
     /// applications: `kde-okular.desktop` may be `kde/okular.desktop`.
     pub fn places(id: &str) -> Vec<String> {
@@ -416,6 +432,28 @@ mod entry {
             assert_eq!(split("view \"\" %f").unwrap(), ["view", "", "%f"]);
             assert_eq!(split("view \"never closed"), None);
             assert_eq!(split("   "), None);
+        }
+
+        #[test]
+        fn any_program_can_be_started_with_a_file() {
+            let path = "/home/me/Annual report.pdf";
+            let uri = "file:///home/me/Annual%20report.pdf";
+            let open =
+                |exec: &str| open_command(&entry(exec), path).map(|arguments| arguments.join("|"));
+            assert_eq!(open("gimp-2.10 %U").unwrap(), format!("gimp-2.10|{uri}"));
+            assert_eq!(open("gedit %F").unwrap(), format!("gedit|{path}"));
+            assert_eq!(
+                open("code --unity-launch %f").unwrap(),
+                format!("code|--unity-launch|{path}")
+            );
+            // The name and the icon of the entry go where they are asked for.
+            assert_eq!(
+                open("view --caption %c %i %u").unwrap(),
+                format!("view|--caption|Viewer|--icon|viewer-icon|{uri}")
+            );
+            // No place for a file: it goes last.
+            assert_eq!(open("less").unwrap(), format!("less|{path}"));
+            assert_eq!(open("view \"never closed"), None);
         }
 
         #[test]
@@ -810,7 +848,7 @@ pub fn start_at_page(_path: &str, _page: u32) -> bool {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-mod linux {
+pub(crate) mod linux {
     use std::io::Read;
     use std::os::unix::process::CommandExt;
     use std::path::PathBuf;
@@ -861,7 +899,16 @@ mod linux {
     }
 
     /// The folders desktop entries are kept in, the user's own first.
-    fn application_folders() -> Vec<PathBuf> {
+    pub fn application_folders() -> Vec<PathBuf> {
+        data_folders()
+            .into_iter()
+            .map(|base| base.join("applications"))
+            .collect()
+    }
+
+    /// The folders programs share their data in (`$XDG_DATA_DIRS` and its
+    /// kin), the user's own first.
+    pub fn data_folders() -> Vec<PathBuf> {
         let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
         let home = set("HOME").map(PathBuf::from);
         let mut bases: Vec<PathBuf> = Vec::new();
@@ -883,9 +930,8 @@ mod linux {
         bases.push("/var/lib/snapd/desktop".into());
         let mut folders: Vec<PathBuf> = Vec::new();
         for base in bases {
-            let folder = base.join("applications");
-            if base.is_absolute() && !folders.contains(&folder) {
-                folders.push(folder);
+            if base.is_absolute() && !folders.contains(&base) {
+                folders.push(base);
             }
         }
         folders

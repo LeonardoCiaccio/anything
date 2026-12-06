@@ -124,6 +124,10 @@ jobs:
           # believed by the certificates that the system trusts, which only
           # a real system can show to work.
           ANYTHING_TEST_NETWORK: "1"
+          # Moving a file to the trash and putting files on the clipboard
+          # change what belongs to whoever sits at the computer, so these
+          # tests wait to be asked. Nobody sits at these.
+          ANYTHING_TEST_DESKTOP: "1"
       # The tests above built the program; it has to read a picture here,
       # or the recognition tests have tested nothing.
       - name: Text recognition on this runner

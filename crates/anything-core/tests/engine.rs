@@ -708,3 +708,27 @@ fn a_second_instance_ranks_and_records_as_well() {
     );
     assert_eq!(ranked(&second, "plan", true).len(), 3);
 }
+
+#[test]
+fn a_change_the_caller_knows_of_is_applied_without_a_watcher() {
+    let env = env();
+    let engine = open(&env, false);
+    engine.add_root(&root_of(&env)).unwrap();
+    assert!(engine.wait_idle(WAIT));
+    assert_eq!(engine.status().watch, WatchStatus::Off);
+    assert_eq!(all(&engine, "plumber"), ["todo.txt"]);
+
+    let gone = env.docs.join("notes/todo.txt");
+    std::fs::remove_file(&gone).unwrap();
+    let new = env.docs.join("notes/fresh.txt");
+    std::fs::write(&new, "a fresh start").unwrap();
+    engine.paths_changed(vec![gone, new]);
+    wait_for("the change to reach the index", || {
+        all(&engine, "plumber").is_empty() && all(&engine, "fresh") == ["fresh.txt"]
+    });
+    // Paths outside the indexed folders, and none at all, are no matter.
+    engine.paths_changed(vec![PathBuf::from("/nowhere/at/all.txt")]);
+    engine.paths_changed(Vec::new());
+    assert!(engine.wait_idle(WAIT));
+    assert_eq!(all(&engine, "capacitor"), ["design.md", "main.rs"]);
+}

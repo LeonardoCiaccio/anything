@@ -25,6 +25,7 @@ rfd = "0.18.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11"
+trash = "5.4"
 # Looks for new versions and fetches them, over HTTPS only and with the
 # certificates and the proxy of the system.
 ureq = { version = "3.5.2", default-features = false, features = ["rustls", "platform-verifier", "win-system-proxy"] }
@@ -55,8 +56,16 @@ raw-window-handle = "0.6.2"
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 # The tray icon (StatusNotifierItem over D-Bus; no GTK involved).
 ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
-# The global shortcut under X11, and telling X11 windows from others.
+# The global shortcut under X11, telling X11 windows from others, and files
+# on the clipboard there.
 x11rb = "0.13.2"
+# Files on the clipboard under Wayland.
+wl-clipboard-rs = "0.9.5"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+# Files on the clipboard. (The window toolkit brings it along; on Linux the
+# program hands files out itself, see src/fileclip.rs.)
+arboard = { version = "3.7", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The menu bar icon, the menus and what the Dock asks for, in the versions
@@ -99,6 +108,10 @@ minisign = "0.10.0"
 # the drawings there.
 resvg = { version = "0.50", default-features = false }
 tempfile = "3.27.0"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dev-dependencies]
+# Reads the clipboard back in the tests.
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 
 # The example has a test that the icon files are those of the drawings.
 [[example]]

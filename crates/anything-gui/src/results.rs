@@ -2,13 +2,13 @@
 //! rows. Entry details are looked up only for visible rows, and content
 //! snippets are loaded on background threads.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anything_core::content::ContentPlan;
 use anything_core::engine::Engine;
-use anything_core::search::{highlight_name, SearchRequest, SearchResults, SortKey};
+use anything_core::search::{highlight_name, Hit, SearchRequest, SearchResults, SortKey};
 use anything_core::table::EntryInfo;
 use anything_core::text::format_size;
 use anything_core::textmatch::Snippet;
@@ -18,6 +18,9 @@ use eframe::egui::{
 use egui_extras::{Column, TableBuilder};
 
 use crate::icons::{self, Symbol};
+use crate::openwith::{self, Program};
+use crate::platform;
+use crate::selection::{Pick, Selection};
 use crate::theme::Palette;
 use crate::workers::Stack;
 
@@ -109,20 +112,76 @@ struct SnippetDone {
     snippet: Option<Snippet>,
 }
 
-/// What the user did in the list this frame.
+/// What the user asked for in the list this frame. Where no row is named,
+/// it is about the rows that are selected.
 pub enum RowAction {
-    Select(usize),
-    Open(usize),
+    Open,
+    /// Open the one selected file with this program.
+    OpenWith(Program),
+    /// Ask the system which program to open the one selected file with.
+    ChooseProgram,
+    /// Show this row's file where it is kept.
     Reveal(usize),
-    CopyPath(usize),
-    CopyName(usize),
+    /// Put the files themselves on the clipboard.
+    CopyFiles,
+    CopyPaths,
+    CopyNames,
+    Trash,
     Sort(SortKey),
 }
+
+/// The programs that the file of the menu on screen can be opened with.
+/// They are looked for on a thread of their own, once for each file.
+#[derive(Default)]
+struct ProgramList {
+    path: Option<String>,
+    programs: Option<Vec<Program>>,
+    found: Arc<Mutex<Option<Found>>>,
+}
+
+/// A file, and the programs that were found for it.
+type Found = (String, Vec<Program>);
+
+impl ProgramList {
+    /// The programs for the file at `path`; `None` while they are being
+    /// looked for.
+    fn for_path(&mut self, path: &str, ctx: &egui::Context) -> Option<&[Program]> {
+        if self.path.as_deref() != Some(path) {
+            self.path = Some(path.to_string());
+            self.programs = None;
+            let (found, ctx, path) = (self.found.clone(), ctx.clone(), path.to_string());
+            let spawned = std::thread::Builder::new()
+                .name("programs".into())
+                .spawn(move || {
+                    let programs = openwith::programs_for(&path);
+                    *found.lock().unwrap() = Some((path, programs));
+                    ctx.request_repaint();
+                });
+            if spawned.is_err() {
+                self.programs = Some(Vec::new());
+            }
+        }
+        let mut found = self.found.lock().unwrap();
+        if found
+            .as_ref()
+            .is_some_and(|(path, _)| Some(path) == self.path.as_ref())
+        {
+            self.programs = found.take().map(|(_, programs)| programs);
+        }
+        drop(found);
+        self.programs.as_deref()
+    }
+}
+
+/// A selection of more rows than this is not followed through a list that
+/// changes under it: only its main row stays selected.
+const FOLLOW_AT_MOST: usize = 20_000;
 
 pub struct ResultsView {
     engine: Arc<Engine>,
     set: Option<Arc<ResultSet>>,
-    selected: Option<usize>,
+    selection: Selection,
+    programs: ProgramList,
     scroll_to: Option<usize>,
     rows: HashMap<u64, Option<Arc<RowInfo>>>,
     snippets: HashMap<u64, SnippetSlot>,
@@ -154,7 +213,8 @@ impl ResultsView {
         ResultsView {
             engine,
             set: None,
-            selected: None,
+            selection: Selection::default(),
+            programs: ProgramList::default(),
             scroll_to: None,
             rows: HashMap::new(),
             snippets: HashMap::new(),
@@ -171,14 +231,24 @@ impl ResultsView {
         self.set.as_ref().map_or(0, |set| set.results.hits.len())
     }
 
+    /// The main selected row: the one the preview shows.
     pub fn selected(&self) -> Option<usize> {
-        self.selected
+        self.selection.main()
     }
 
-    /// Id of the selected entry.
+    /// All selected rows, from the top.
+    pub fn selected_rows(&self) -> Vec<usize> {
+        self.selection.rows().collect()
+    }
+
+    pub fn selected_count(&self) -> usize {
+        self.selection.len()
+    }
+
+    /// Id of the main selected entry.
     pub fn selected_id(&self) -> Option<u64> {
         let set = self.set.as_ref()?;
-        set.results.hits.get(self.selected?).map(|hit| hit.id)
+        set.results.hits.get(self.selected()?).map(|hit| hit.id)
     }
 
     pub fn id_at(&self, row: usize) -> Option<u64> {
@@ -188,13 +258,12 @@ impl ResultsView {
     /// Replace the results. With `keep_selection` (a refresh of the same
     /// query) the selected entry stays selected if it is still listed.
     pub fn show(&mut self, set: Arc<ResultSet>, keep_selection: bool) {
-        let previous = if keep_selection {
-            self.selected_id()
-        } else {
-            None
+        self.selection = match &self.set {
+            Some(old) if keep_selection && !self.selection.is_empty() => {
+                follow(&self.selection, &old.results.hits, &set.results.hits)
+            }
+            _ => Selection::default(),
         };
-        self.selected =
-            previous.and_then(|id| set.results.hits.iter().position(|hit| hit.id == id));
         if !keep_selection {
             self.scroll_to = Some(0);
         }
@@ -209,26 +278,35 @@ impl ResultsView {
         self.rows.clear();
     }
 
-    pub fn select(&mut self, row: Option<usize>, scroll: bool) {
-        let len = self.len();
-        self.selected = row.filter(|&r| r < len);
-        if scroll {
-            self.scroll_to = self.selected;
+    /// Go to `row` with the keyboard: select it alone, or with `extend`
+    /// (Shift) everything from where the selection began up to it.
+    fn go_to(&mut self, row: usize, extend: bool) {
+        if row >= self.len() {
+            return;
         }
+        let pick = if extend { Pick::Range } else { Pick::Only };
+        self.selection.pick(row, pick);
+        self.scroll_to = Some(row);
     }
 
     /// Move the selection by `delta` rows (keyboard navigation).
-    pub fn move_selection(&mut self, delta: isize) {
-        let len = self.len();
-        if len == 0 {
-            return;
+    pub fn move_selection(&mut self, delta: isize, extend: bool) {
+        if let Some(next) = self.selection.step(delta, self.len()) {
+            self.go_to(next, extend);
         }
-        let next = match self.selected {
-            None if delta >= 0 => 0,
-            None => len - 1,
-            Some(current) => (current as isize + delta).clamp(0, len as isize - 1) as usize,
-        };
-        self.select(Some(next), true);
+    }
+
+    /// Go to the first row, or to the last.
+    pub fn jump(&mut self, to_first: bool, extend: bool) {
+        match (to_first, self.len()) {
+            (_, 0) => {}
+            (true, _) => self.go_to(0, extend),
+            (false, len) => self.go_to(len - 1, extend),
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        self.selection.select_all(self.len());
     }
 
     pub fn row_info(&mut self, id: u64) -> Option<Arc<RowInfo>> {
@@ -289,7 +367,8 @@ impl ResultsView {
         let strong_color = ui.visuals().strong_text_color();
         // Snippets may run under the other columns up to the scroll bar.
         let full_right = ui.available_rect_before_wrap().right() - 14.0;
-        let selected = self.selected;
+        let modifiers = ui.input(|input| input.modifiers);
+        let ctx = ui.ctx().clone();
         // Column separators run through the snippet lines: keep them faint.
         let line = &mut ui.visuals_mut().widgets.noninteractive.bg_stroke.color;
         *line = line.gamma_multiply(0.35);
@@ -359,7 +438,7 @@ impl ResultsView {
                     let index = row.index();
                     let hit = set.results.hits[index];
                     let info = self.row_info(hit.id);
-                    row.set_selected(selected == Some(index));
+                    row.set_selected(self.selection.contains(index));
                     // Where the snippet goes; it is painted after all cells
                     // so that it can run underneath the other columns.
                     let mut snippet_at: Option<egui::Pos2> = None;
@@ -495,34 +574,164 @@ impl ResultsView {
                         response = response.on_hover_text(&info.path);
                     }
                     if response.double_clicked() {
-                        actions.push(RowAction::Open(index));
-                    } else if response.clicked() || response.secondary_clicked() {
-                        actions.push(RowAction::Select(index));
+                        self.selection.pick(index, Pick::Only);
+                        actions.push(RowAction::Open);
+                    } else if response.clicked() {
+                        let pick = Pick::of_click(modifiers.command, modifiers.shift);
+                        self.selection.pick(index, pick);
+                    } else if response.secondary_clicked() {
+                        self.selection.pick(index, Pick::Menu);
                     }
                     response.context_menu(|ui| {
-                        ui.set_min_width(190.0);
-                        if ui.button("Open").clicked() {
-                            actions.push(RowAction::Open(index));
-                            ui.close();
-                        }
-                        if ui.button(crate::platform::SHOW_IN_FOLDER).clicked() {
-                            actions.push(RowAction::Reveal(index));
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("Copy full path").clicked() {
-                            actions.push(RowAction::CopyPath(index));
-                            ui.close();
-                        }
-                        if ui.button("Copy name").clicked() {
-                            actions.push(RowAction::CopyName(index));
-                            ui.close();
-                        }
+                        self.row_menu(ui, &ctx, index, info.as_deref(), &mut actions);
                     });
                 });
             });
         actions
     }
+
+    /// The menu of a row. It is about everything that is selected when the
+    /// row is part of the selection, which a right click sees to.
+    fn row_menu(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        index: usize,
+        info: Option<&RowInfo>,
+        actions: &mut Vec<RowAction>,
+    ) {
+        ui.set_min_width(230.0);
+        let count = self.selection.len().max(1);
+        let many = count > 1;
+        let item = |ui: &mut Ui,
+                    actions: &mut Vec<RowAction>,
+                    label: &str,
+                    shortcut: Option<String>,
+                    action: RowAction| {
+            let mut button = egui::Button::new(label);
+            if let Some(shortcut) = shortcut {
+                button = button.shortcut_text(shortcut);
+            }
+            if ui.add(button).clicked() {
+                actions.push(action);
+                ui.close();
+            }
+        };
+        let command = |key: &str| Some(format!("{}+{key}", platform::CMD));
+        let counted = |one: &str| {
+            if many {
+                format!("{one} {count} items")
+            } else {
+                one.to_string()
+            }
+        };
+        item(
+            ui,
+            actions,
+            &counted("Open"),
+            Some("Enter".into()),
+            RowAction::Open,
+        );
+        if let (false, Some(info)) = (many, info) {
+            if openwith::LISTS_PROGRAMS {
+                ui.menu_button("Open with", |ui| {
+                    ui.set_min_width(180.0);
+                    match self.programs.for_path(&info.path, ctx) {
+                        None => {
+                            ui.weak("Looking for programs\u{2026}");
+                        }
+                        Some([]) => {
+                            ui.weak("No program is known for this kind of file");
+                        }
+                        Some(programs) => {
+                            for program in programs {
+                                if ui.button(&program.name).clicked() {
+                                    actions.push(RowAction::OpenWith(program.clone()));
+                                    ui.close();
+                                }
+                            }
+                        }
+                    }
+                });
+            } else if !info.info.is_dir {
+                item(
+                    ui,
+                    actions,
+                    "Open with\u{2026}",
+                    None,
+                    RowAction::ChooseProgram,
+                );
+            }
+        }
+        item(
+            ui,
+            actions,
+            platform::SHOW_IN_FOLDER,
+            command("Enter"),
+            RowAction::Reveal(index),
+        );
+        ui.separator();
+        item(
+            ui,
+            actions,
+            &counted("Copy"),
+            command("C"),
+            RowAction::CopyFiles,
+        );
+        item(
+            ui,
+            actions,
+            if many {
+                "Copy full paths"
+            } else {
+                "Copy full path"
+            },
+            command("Shift+C"),
+            RowAction::CopyPaths,
+        );
+        item(
+            ui,
+            actions,
+            if many { "Copy names" } else { "Copy name" },
+            None,
+            RowAction::CopyNames,
+        );
+        ui.separator();
+        let trash = if many {
+            format!("{} ({count} items)", platform::MOVE_TO_TRASH)
+        } else {
+            platform::MOVE_TO_TRASH.to_string()
+        };
+        item(ui, actions, &trash, None, RowAction::Trash);
+    }
+}
+
+/// The selection `old` of the list `before` in the list `after`: the same
+/// entries, where they are now.
+fn follow(old: &Selection, before: &[Hit], after: &[Hit]) -> Selection {
+    // Nothing moved, as when a file was indexed that the search does not
+    // find: the common case while the index is being built.
+    if before.len() == after.len() && before.iter().zip(after).all(|(a, b)| a.id == b.id) {
+        return old.clone();
+    }
+    let id_of = |row: usize| before.get(row).map(|hit| hit.id);
+    if old.len() > FOLLOW_AT_MOST {
+        let main = old.main().and_then(id_of);
+        let mut one = Selection::default();
+        one.set(main.and_then(|id| after.iter().position(|hit| hit.id == id)));
+        return one;
+    }
+    let wanted: HashSet<u64> = old.rows().filter_map(id_of).collect();
+    let mut now: HashMap<u64, usize> = HashMap::with_capacity(wanted.len());
+    for (row, hit) in after.iter().enumerate() {
+        if wanted.contains(&hit.id) {
+            now.insert(hit.id, row);
+            if now.len() == wanted.len() {
+                break;
+            }
+        }
+    }
+    old.moved(|row| id_of(row).and_then(|id| now.get(&id).copied()))
 }
 
 fn plain_job(text: &str, font: &FontId, color: Color32) -> LayoutJob {
@@ -610,4 +819,65 @@ fn paint_line(ui: &Ui, x: f32, y: f32, width: f32, mut job: LayoutJob) {
     let galley = ui.painter().layout_job(job);
     ui.painter()
         .galley(pos2(x, y), galley, ui.visuals().text_color());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hits(ids: &[u64]) -> Vec<Hit> {
+        ids.iter()
+            .map(|&id| Hit {
+                id,
+                score: 0.0,
+                flags: anything_core::search::HIT_NAME,
+            })
+            .collect()
+    }
+
+    fn rows(selection: &Selection) -> Vec<usize> {
+        selection.rows().collect()
+    }
+
+    #[test]
+    fn a_selection_stays_with_its_entries_when_the_list_changes() {
+        let before = hits(&[10, 20, 30, 40, 50]);
+        let mut selection = Selection::default();
+        selection.pick(1, Pick::Only);
+        selection.pick(3, Pick::Range);
+        assert_eq!(rows(&selection), [1, 2, 3]);
+
+        // The same list again: nothing to do.
+        let same = follow(&selection, &before, &hits(&[10, 20, 30, 40, 50]));
+        assert_eq!(same, selection);
+
+        // A new entry came first, one of the selected ones is gone, and
+        // another moved to the end.
+        let after = hits(&[5, 10, 40, 50, 20]);
+        let followed = follow(&selection, &before, &after);
+        assert_eq!(rows(&followed), [2, 4]);
+        // The main row was the entry 40, which is now the third.
+        assert_eq!(followed.main(), Some(2));
+
+        // None of them is listed any more.
+        let none = follow(&selection, &before, &hits(&[1, 2, 3]));
+        assert!(none.is_empty());
+        assert_eq!(none.main(), None);
+        assert!(follow(&selection, &before, &[]).is_empty());
+    }
+
+    #[test]
+    fn of_a_very_large_selection_the_main_row_is_kept() {
+        let ids: Vec<u64> = (0..FOLLOW_AT_MOST as u64 + 10).collect();
+        let before = hits(&ids);
+        let mut selection = Selection::default();
+        selection.select_all(before.len());
+        selection.pick(7, Pick::Toggle);
+        selection.pick(7, Pick::Toggle);
+        assert_eq!(selection.main(), Some(7));
+        let mut reversed = ids.clone();
+        reversed.reverse();
+        let followed = follow(&selection, &before, &hits(&reversed));
+        assert_eq!(rows(&followed), [before.len() - 1 - 7]);
+    }
 }

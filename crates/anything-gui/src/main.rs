@@ -4,11 +4,15 @@
 
 mod app;
 mod desktop;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod fileclip;
 mod icons;
 mod openpage;
+mod openwith;
 mod platform;
 mod preview;
 mod results;
+mod selection;
 mod settings;
 mod theme;
 mod update;
