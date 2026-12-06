@@ -31,14 +31,10 @@ type Form = (&'static str, Vec<u8>);
 
 const URI_LIST: &str = "text/uri-list";
 const COPIED_FILES: &str = "x-special/gnome-copied-files";
-/// The names that text goes by. (The last two are X11's own, older ones.)
-const TEXT: [&str; 5] = [
-    "text/plain;charset=utf-8",
-    "text/plain",
-    "UTF8_STRING",
-    "STRING",
-    "TEXT",
-];
+/// The names that text goes by, the last being X11's own. (Its older ones,
+/// `STRING` and `TEXT`, promise an encoding that the name of a file need
+/// not fit into; every asker of the last thirty years knows this one.)
+const TEXT: [&str; 3] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"];
 
 /// What is offered for these files (absolute paths).
 fn forms(paths: &[&str]) -> Vec<Form> {

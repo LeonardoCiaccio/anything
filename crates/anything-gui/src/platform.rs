@@ -3,6 +3,7 @@
 //! These functions may block for a moment while the other program starts;
 //! the window calls them from a background thread.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::Command;
 
@@ -205,7 +206,7 @@ pub fn move_to_trash(paths: &[String]) -> Trashed {
     }
     let mut outcome = Trashed::default();
     // What was moved itself; what lay inside it went along.
-    let mut gone: Vec<&String> = Vec::new();
+    let mut gone: HashSet<&Path> = HashSet::new();
     for path in outermost(paths) {
         // A link goes to the trash itself, not what it points to; one that
         // points nowhere exists all the same.
@@ -217,7 +218,9 @@ pub fn move_to_trash(paths: &[String]) -> Trashed {
             continue;
         }
         match trash.delete(path) {
-            Ok(()) => gone.push(path),
+            Ok(()) => {
+                gone.insert(Path::new(path));
+            }
             Err(e) => {
                 log::warn!("cannot move {path} to the trash: {e}");
                 outcome.failed += 1;
@@ -229,23 +232,31 @@ pub fn move_to_trash(paths: &[String]) -> Trashed {
     }
     outcome.moved = paths
         .iter()
-        .filter(|path| gone.iter().any(|moved| Path::new(path).starts_with(moved)))
+        .filter(|path| {
+            Path::new(path)
+                .ancestors()
+                .any(|above| gone.contains(above))
+        })
         .cloned()
         .collect();
     outcome
 }
 
-/// These paths without the ones that lie inside another of them: a folder
-/// takes what is in it along, so that is not to be moved a second time.
+/// These paths, each once, without the ones that lie inside another of
+/// them: a folder takes what is in it along, so that is not to be moved a
+/// second time. (By the folders above each path, and not each against
+/// each: there may be very many.)
 fn outermost(paths: &[String]) -> Vec<&String> {
-    paths
-        .iter()
-        .filter(|path| {
-            !paths
-                .iter()
-                .any(|other| other != *path && Path::new(path).starts_with(other))
-        })
-        .collect()
+    let all: HashSet<&Path> = paths.iter().map(Path::new).collect();
+    let mut seen: HashSet<&Path> = HashSet::new();
+    let mut left = Vec::new();
+    for path in paths {
+        let place = Path::new(path);
+        if !place.ancestors().skip(1).any(|above| all.contains(above)) && seen.insert(place) {
+            left.push(path);
+        }
+    }
+    left
 }
 
 /// `file://` URI for an absolute path (percent-encoded).
@@ -327,10 +338,21 @@ mod tests {
                 "/home/me/notes.txt"
             ]
         );
-        // The same path twice is no reason to drop both.
-        let twice = ["/a/b".to_string(), "/a/b".to_string()];
-        assert_eq!(outermost(&twice).len(), 2);
+        // The same path twice is one thing to move, and no reason to drop
+        // it; however it is written.
+        let twice = ["/a/b", "/a/b", "/a/b/"].map(String::from);
+        assert_eq!(outermost(&twice), ["/a/b"]);
         assert!(outermost(&[]).is_empty());
+        // Many at once, in no time: every file of a large folder, and the
+        // folder.
+        let mut many: Vec<String> = (0..200_000)
+            .map(|number| format!("/home/me/photos/{}/img-{number}.jpg", number % 500))
+            .collect();
+        many.push("/home/me/photos/7".to_string());
+        let started = std::time::Instant::now();
+        let left = outermost(&many);
+        assert_eq!(left.len(), 200_000 - 400 + 1);
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
     }
 
     /// The tests below change what belongs to the person at the computer:

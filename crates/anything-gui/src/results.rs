@@ -181,6 +181,8 @@ pub struct ResultsView {
     engine: Arc<Engine>,
     set: Option<Arc<ResultSet>>,
     selection: Selection,
+    /// The row whose menu was opened, and the entry that was there then.
+    menu_of: Option<(usize, u64)>,
     programs: ProgramList,
     scroll_to: Option<usize>,
     rows: HashMap<u64, Option<Arc<RowInfo>>>,
@@ -214,6 +216,7 @@ impl ResultsView {
             engine,
             set: None,
             selection: Selection::default(),
+            menu_of: None,
             programs: ProgramList::default(),
             scroll_to: None,
             rows: HashMap::new(),
@@ -581,17 +584,27 @@ impl ResultsView {
                         self.selection.pick(index, pick);
                     } else if response.secondary_clicked() {
                         self.selection.pick(index, Pick::Menu);
+                        self.menu_of = Some((index, hit.id));
                     }
                     response.context_menu(|ui| {
-                        self.row_menu(ui, &ctx, index, info.as_deref(), &mut actions);
+                        // The list may have changed under the open menu,
+                        // which stays with the place and not with the
+                        // entry. A menu about something else than it was
+                        // opened for is put away rather than obeyed.
+                        if self.menu_of == Some((index, hit.id)) && self.selection.contains(index) {
+                            self.row_menu(ui, &ctx, index, info.as_deref(), &mut actions);
+                        } else {
+                            ui.close();
+                        }
                     });
                 });
             });
         actions
     }
 
-    /// The menu of a row. It is about everything that is selected when the
-    /// row is part of the selection, which a right click sees to.
+    /// The menu of a row. It is about everything that is selected, which
+    /// the row is part of: the right click saw to that, and the caller that
+    /// it is still so.
     fn row_menu(
         &mut self,
         ui: &mut Ui,

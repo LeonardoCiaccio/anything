@@ -243,10 +243,11 @@ Right-click for what can be done with the selection, or use the keys:
   selected.
 - **Copy** (`Ctrl+C`) puts the files themselves on the clipboard, to paste
   them into a folder, a letter or a chat — a copy, as from the file
-  manager. (With text selected in the search box, `Ctrl+C` copies that
-  text.) On Linux the files are handed out by Anything itself for as long
-  as it runs, which is how a clipboard works there: paste before you quit
-  it. File managers disagree about the form files are copied in; Anything
+  manager. (With text selected in the preview, or in the search box while
+  you are typing there, `Ctrl+C` copies that text.) On Linux the files are
+  handed out by Anything itself for as long as it runs, which is how a
+  clipboard works there: paste before you quit it. File managers disagree
+  about the form files are copied in; Anything
   offers the one that GNOME Files and Dolphin read and the one that Nemo,
   Caja, Thunar and PCManFM read. GNOME Files before version 43 reads
   neither.
@@ -280,7 +281,8 @@ search box, or `Ctrl+D`. Saved searches are listed above the recent ones
 and stay until you take the star off again.
 
 In the list, `Shift+Delete` forgets the marked search (a saved one becomes
-a recent one first), `Ctrl+D` saves it or takes it off, and the star and
+a recent one first, and is not touched by this key where recent searches
+are not remembered), `Ctrl+D` saves it or takes it off, and the star and
 the cross at the end of a line do the same for the mouse. **Forget recent
 searches** at the bottom forgets them all; the saved ones stay.
 **Settings → General → Remember recent searches** switches remembering
@@ -686,7 +688,9 @@ versions (when it last looked, and a version you chose to skip),
 [the order of results](#what-you-open-comes-first); at most 2,000 files),
 and `searches.json` your [recent and saved
 searches](#recent-and-saved-searches). Both can be deleted while Anything
-is not running, and neither ever leaves the computer.
+is not running, and neither ever leaves the computer. One of the two that
+Anything cannot make sense of is not thrown away: it is put aside under the
+same name with `.bad` at the end, and a new one begun.
 
 The index can always be deleted; it is rebuilt on the next start. Both
 programs accept `--data-dir <folder>` to keep settings and index somewhere

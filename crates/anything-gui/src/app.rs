@@ -591,6 +591,11 @@ impl AnythingApp {
         if !self.state.remember_searches || self.query_noted || self.query.trim().is_empty() {
             return;
         }
+        // Whether searches are remembered is being decided right now, and
+        // may be taken back with Cancel.
+        if self.settings.is_open() {
+            return;
+        }
         let found = !self.search.is_pending()
             && self
                 .results
@@ -919,25 +924,34 @@ impl AnythingApp {
         if items.is_empty() {
             return;
         }
-        let paths: Vec<String> = items.iter().map(|item| item.path.clone()).collect();
-        match platform::copy_files(&paths) {
-            Ok(copied) => {
-                self.used(&items);
-                self.note_search(true);
-                let mut text = match (copied, items.as_slice()) {
-                    (1, [one]) => format!("{} copied", one.name),
-                    _ => format!("{} copied", items_text(copied)),
-                };
-                if copied < items.len() {
-                    text.push_str(&format!(
-                        " ({} no longer exist)",
-                        format_count((items.len() - copied) as u64)
-                    ));
+        self.note_search(true);
+        let record =
+            (self.state.favor_used && items.len() <= USES_AT_ONCE).then(|| self.engine.clone());
+        // Off this thread: each file is looked at, and there may be many.
+        self.launch_reporting(move || {
+            let paths: Vec<String> = items.iter().map(|item| item.path.clone()).collect();
+            let copied = match platform::copy_files(&paths) {
+                Ok(copied) => copied,
+                Err(failure) => return Some(Err(failure)),
+            };
+            if let Some(engine) = record {
+                let ids: Vec<u64> = items.iter().map(|item| item.id).collect();
+                if let Err(e) = engine.record_use(&ids) {
+                    log::warn!("cannot remember what was copied: {e}");
                 }
-                self.toast(text, false);
             }
-            Err(failure) => self.toast(failure, true),
-        }
+            let mut text = match (copied, items.as_slice()) {
+                (1, [one]) => format!("{} copied", one.name),
+                _ => format!("{} copied", items_text(copied)),
+            };
+            if copied < items.len() {
+                text.push_str(&format!(
+                    " ({} no longer exist)",
+                    format_count((items.len() - copied) as u64)
+                ));
+            }
+            Some(Ok(text))
+        });
     }
 
     /// Ask whether what is selected is to go to the trash.
@@ -1020,13 +1034,22 @@ impl AnythingApp {
                 return;
             }
         }
-        // Copying means the text that is marked in the search box, if any
-        // is, and otherwise the files that are selected.
-        let text_marked = focused == Some(search_box)
+        // Copying means the text that is marked, if any is: in the preview
+        // or, for whoever is not among the results, in the search box.
+        // Otherwise it means the files that are selected.
+        let query_marked = focused == Some(search_box)
             && TextEdit::load_state(ctx, search_box)
                 .and_then(|state| state.cursor.char_range())
                 .is_some_and(|range| !range.is_empty());
-        let copies_files = !text_marked && self.results.selected_count() > 0;
+        let label_marked = ctx
+            .plugin_opt::<egui::text_selection::LabelSelectionState>()
+            .is_some_and(|labels| labels.lock().has_selection());
+        let copies_files = copy_means_files(
+            self.results.selected_count(),
+            self.in_list,
+            query_marked,
+            label_marked,
+        );
         let command_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let mut open = false;
         let mut reveal = false;
@@ -1973,6 +1996,18 @@ fn items_text(count: usize) -> String {
     }
 }
 
+/// Whether the key for copying is about the selected files, and not about
+/// text that is marked: marked text of the preview always goes first, that
+/// of the search box only for whoever has not gone on to the results.
+fn copy_means_files(
+    selected: usize,
+    in_list: bool,
+    query_marked: bool,
+    label_marked: bool,
+) -> bool {
+    selected > 0 && !label_marked && (in_list || !query_marked)
+}
+
 fn small(text: &str, color: egui::Color32) -> RichText {
     RichText::new(text).size(12.5).color(color)
 }
@@ -2148,5 +2183,28 @@ impl eframe::App for AnythingApp {
         // to decide.
         self.stop_reloader.store(true, Ordering::Relaxed);
         self.desktop.detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copying_is_about_marked_text_before_it_is_about_files() {
+        // Nothing selected: nothing of ours to copy.
+        assert!(!copy_means_files(0, false, false, false));
+        assert!(!copy_means_files(0, true, false, false));
+        // Files selected and no text marked.
+        assert!(copy_means_files(1, false, false, false));
+        assert!(copy_means_files(3, true, false, false));
+        // Text marked in the search box, and the user still there.
+        assert!(!copy_means_files(1, false, true, false));
+        // The user went on to the results; the text of the box stayed
+        // marked behind them.
+        assert!(copy_means_files(1, true, true, false));
+        // Text marked in the preview is what the user last pointed at.
+        assert!(!copy_means_files(1, true, false, true));
+        assert!(!copy_means_files(1, false, true, true));
     }
 }

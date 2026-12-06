@@ -80,6 +80,10 @@ impl Search {
     }
 }
 
+/// The form of the file. Another number: written by a version that this
+/// one does not understand.
+const FORMAT: u32 = 1;
+
 #[derive(Default, Serialize, Deserialize)]
 struct Stored {
     #[serde(default)]
@@ -104,21 +108,41 @@ pub struct Searches {
 
 impl Searches {
     /// The searches kept in `file`. None, if there is no such file or it
-    /// cannot be understood.
+    /// cannot be understood; but then the file is not written over, for
+    /// somebody's saved searches may be in it. One that cannot be
+    /// understood is put aside (`searches.json.bad`), and if it cannot even
+    /// be read or put aside, searches are remembered until the program
+    /// ends and no longer.
     pub fn load(file: &Path) -> Searches {
-        let stored: Stored = match std::fs::read(file) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-                log::warn!("{}: {e}; starting without searches", file.display());
-                Stored::default()
-            }),
+        let mut keep_in_file = true;
+        let stored = match std::fs::read(file) {
+            Ok(bytes) => match serde_json::from_slice::<Stored>(&bytes) {
+                Ok(stored) if stored.format == FORMAT => stored,
+                not_understood => {
+                    match not_understood {
+                        Ok(stored) => log::warn!(
+                            "{} has format {}, which this version does not know",
+                            file.display(),
+                            stored.format
+                        ),
+                        Err(e) => log::warn!("{} cannot be understood: {e}", file.display()),
+                    }
+                    if let Err(e) = std::fs::rename(file, file.with_extension("json.bad")) {
+                        log::warn!("cannot put {} aside: {e}", file.display());
+                        keep_in_file = false;
+                    }
+                    Stored::default()
+                }
+            },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Stored::default(),
             Err(e) => {
                 log::warn!("cannot read {}: {e}", file.display());
+                keep_in_file = false;
                 Stored::default()
             }
         };
         let mut searches = Searches {
-            file: Some(file.to_path_buf()),
+            file: keep_in_file.then(|| file.to_path_buf()),
             ..Searches::default()
         };
         // Whatever the file says: every search once, and none without text.
@@ -144,7 +168,7 @@ impl Searches {
             return;
         };
         let stored = Stored {
-            format: 1,
+            format: FORMAT,
             saved: self.saved.clone(),
             recent: self.recent.clone(),
         };
@@ -371,6 +395,16 @@ impl List {
             if input.consume_key(Modifiers::SHIFT, Key::Delete) {
                 forget = true;
             }
+            // On Windows these two keys are also the old way to cut, and
+            // arrive as that and not as keys. (The key for cutting, and
+            // Ctrl+X, come without Shift.)
+            if input.modifiers.shift && !input.modifiers.command {
+                let before = input.events.len();
+                input
+                    .events
+                    .retain(|event| !matches!(event, egui::Event::Cut));
+                forget |= input.events.len() != before;
+            }
             if input.consume_key(Modifiers::COMMAND, Key::D) {
                 keep = true;
             }
@@ -394,9 +428,12 @@ impl List {
         let line = &lines[self.marked];
         if forget {
             // A saved search is not lost to a slip of the hand: it becomes
-            // a recent one first.
+            // a recent one first. Where recent ones are not remembered it
+            // stays, and its star is the way to be rid of it.
             if line.saved {
-                searches.unsave(&line.search, recent);
+                if recent {
+                    searches.unsave(&line.search, true);
+                }
             } else {
                 searches.forget(&line.search);
             }
@@ -860,12 +897,28 @@ mod tests {
         searches: &mut Searches,
         events: Vec<egui::Event>,
     ) -> (Option<Chosen>, usize) {
+        frame_with(ctx, list, searches, true, Modifiers::NONE, events)
+    }
+
+    /// As `frame`, with recent searches remembered or not, and these keys
+    /// held down throughout.
+    fn frame_with(
+        ctx: &egui::Context,
+        list: &mut List,
+        searches: &mut Searches,
+        recent: bool,
+        modifiers: Modifiers,
+        events: Vec<egui::Event>,
+    ) -> (Option<Chosen>, usize) {
+        // What is held is told once, when it changes, and before the keys.
+        let mut told = vec![egui::Event::ModifiersChanged(modifiers)];
+        told.extend(events);
         ctx.begin_pass(egui::RawInput {
-            events,
+            events: told,
             ..Default::default()
         });
-        let chosen = list.keys(ctx, searches, true);
-        let left = ctx.input(|input| input.events.len());
+        let chosen = list.keys(ctx, searches, recent);
+        let left = ctx.input(|input| input.events.len()) - 1;
         // (Nothing is drawn here; the font picture that the toolkit has
         // ready for whoever draws must be let go of by name.)
         ctx.end_pass().textures_delta.clear();
@@ -1053,6 +1106,117 @@ mod tests {
         frame(&ctx, &mut list, &mut one, vec![key(Key::Delete, shift)]);
         assert!(one.recent().is_empty());
         assert!(!list.is_open());
+    }
+
+    #[test]
+    fn the_keys_for_forgetting_arrive_as_a_cut_on_windows() {
+        let ctx = egui::Context::default();
+        let mut searches = some_searches();
+        let mut list = List::default();
+        list.open(&searches, true, &ctx);
+        // Shift+Delete, as that system's window hands it on.
+        let (chosen, left) = frame_with(
+            &ctx,
+            &mut list,
+            &mut searches,
+            true,
+            Modifiers::SHIFT,
+            vec![egui::Event::Cut],
+        );
+        // Forgotten, the list still open, and nothing left that would cut
+        // text out of the search box.
+        assert_eq!((chosen, left), (None, 0));
+        assert!(list.is_open());
+        assert_eq!(texts(searches.recent()), ["older", "oldest"]);
+
+        // A cut that was meant as one (Ctrl+X) is the search box's, and
+        // puts the list away as all editing does.
+        let (chosen, left) = frame_with(
+            &ctx,
+            &mut list,
+            &mut searches,
+            true,
+            Modifiers::COMMAND,
+            vec![egui::Event::Cut],
+        );
+        assert_eq!((chosen, left), (None, 1));
+        assert!(!list.is_open());
+        assert_eq!(texts(searches.recent()), ["older", "oldest"]);
+    }
+
+    #[test]
+    fn a_saved_search_is_not_forgotten_where_it_cannot_become_a_recent_one() {
+        let ctx = egui::Context::default();
+        let mut searches = Searches::default();
+        searches.save(search("kept one"));
+        searches.save(search("kept two"));
+        let mut list = List::default();
+        // Recent searches are not remembered: only the saved ones show.
+        assert!(list.open(&searches, false, &ctx));
+        let (chosen, _) = frame_with(
+            &ctx,
+            &mut list,
+            &mut searches,
+            false,
+            Modifiers::NONE,
+            vec![key(Key::Delete, Modifiers::SHIFT)],
+        );
+        assert_eq!(chosen, None);
+        assert!(list.is_open());
+        assert_eq!(texts(searches.saved()), ["kept one", "kept two"]);
+        assert!(searches.recent().is_empty());
+        // Its star is the way: the key for keeping, pressed again.
+        frame_with(
+            &ctx,
+            &mut list,
+            &mut searches,
+            false,
+            Modifiers::NONE,
+            vec![key(Key::D, Modifiers::COMMAND)],
+        );
+        assert_eq!(searches.saved().len(), 1);
+        assert!(searches.recent().is_empty());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_understood_is_put_aside_and_not_written_over() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("searches.json");
+        let aside = folder.path().join("searches.json.bad");
+
+        // Cut short, as by a full disk.
+        let broken = r#"{"format":1,"saved":[{"text":"my precious sea"#;
+        std::fs::write(&file, broken).unwrap();
+        let mut searches = Searches::load(&file);
+        assert!(searches.saved().is_empty() && searches.recent().is_empty());
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), broken);
+        assert!(!file.exists());
+        // Life goes on in a new file.
+        searches.remember(search("budget"), true);
+        assert_eq!(texts(Searches::load(&file).recent()), ["budget"]);
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), broken);
+
+        // Written by a later version, in a form this one does not know.
+        let later = r#"{"format":2,"saved":[{"text":"kept","scope":"photos"}]}"#;
+        std::fs::write(&file, later).unwrap();
+        let searches = Searches::load(&file);
+        assert!(searches.saved().is_empty());
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), later);
+        assert!(!file.exists());
+
+        // Something that cannot be read at all (here: a folder of that
+        // name) is left as it is, and searches are remembered in memory.
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("searches.json");
+        std::fs::create_dir(&file).unwrap();
+        std::fs::write(file.join("inside"), "x").unwrap();
+        let mut searches = Searches::load(&file);
+        searches.remember(search("budget"), true);
+        searches.save(search("kept"));
+        assert_eq!(texts(searches.recent()), ["budget"]);
+        assert_eq!(texts(searches.saved()), ["kept"]);
+        assert!(file.is_dir() && file.join("inside").exists());
+        assert!(!folder.path().join("searches.json.tmp").exists());
     }
 
     #[test]
