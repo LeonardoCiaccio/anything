@@ -638,38 +638,48 @@ fn what_was_opened_outlives_the_index() {
     let env = env();
     plans(&env);
     let paths = DataPaths::in_dir(&env.home);
-    let id_before;
     {
         let engine = open(&env, false);
         engine.add_root(&root_of(&env)).unwrap();
         assert!(engine.wait_idle(WAIT));
-        // Entries that get other ids in an index built anew: ids are given
-        // out in the order of the scan, and this file comes into being
-        // only after it.
-        std::fs::write(env.docs.join("aaa-first.txt"), "early bird").unwrap();
-        engine.rescan();
-        assert!(engine.wait_idle(WAIT));
-        id_before = id_of(&engine, "plan-c.txt");
-        engine.record_use(&[id_before]).unwrap();
+        engine.record_use(&[id_of(&engine, "plan-c.txt")]).unwrap();
         assert_eq!(ranked(&engine, "plan", true)[0], "plan-c.txt");
     }
     // The index is deleted, as the README says it may be.
     std::fs::remove_dir_all(&paths.data_dir).unwrap();
-    assert!(paths.usage_file().exists());
-    {
+    let file = paths.usage_file();
+    assert!(file.exists());
+    // In an index built anew the entries are numbered anew. Which number
+    // the file gets is for the file system to say (it decides the order
+    // in which a folder is gone through), so the record is given a number
+    // here that is certainly not the file's any more: once another file's,
+    // once nobody's.
+    for stale in [None, Some(123_456_789u64)] {
+        let _ = std::fs::remove_dir_all(&paths.data_dir);
         let engine = open(&env, false);
         // Asked before the folders have been gone through again: nothing
         // is found yet, and nothing is lost.
         let _ = ranked(&engine, "plan", true);
         assert!(engine.wait_idle(WAIT));
+        let stale = stale.unwrap_or_else(|| id_of(&engine, "plan-a.txt"));
+        drop(engine);
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let opened = record["opened"].as_array_mut().unwrap();
+        assert_eq!(opened.len(), 1);
+        assert!(opened[0]["path"].as_str().unwrap().ends_with("plan-c.txt"));
+        opened[0]["id"] = stale.into();
+        std::fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
+
+        // The file is found by its path, whatever the number says.
+        let engine = open(&env, false);
+        assert!(engine.wait_idle(WAIT));
         assert_eq!(
             ranked(&engine, "plan", true),
-            ["plan-c.txt", "plan-a.txt", "plan-b.txt"]
+            ["plan-c.txt", "plan-a.txt", "plan-b.txt"],
+            "with the number {stale}"
         );
         assert_eq!(engine.used_count(), 1);
-        // The file was found by its path: the number it had means another
-        // file now, or none.
-        assert_ne!(id_of(&engine, "plan-c.txt"), id_before);
     }
 }
 
