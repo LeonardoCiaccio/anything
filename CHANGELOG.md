@@ -1,6 +1,6 @@
 # What changed
 
-## Not released yet
+## 0.4.0
 
 - **What you open comes first.** Among results that match equally well, the
   files you opened from Anything before are listed first — the more often
