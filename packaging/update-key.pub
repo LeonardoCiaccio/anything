@@ -1,12 +1,2 @@
-# The public half of the key that releases are signed with (minisign).
-#
-# Anything is built with this key and installs a new version only when the
-# description of the release is signed with it. While this file holds no
-# key, a build announces new versions but does not install them.
-#
-# docs/RELEASING.md says how to make the key, and how one key is replaced by
-# another (for a while the file then holds both). A key is one line; the
-# remark that minisign writes above it may stay.
-
 untrusted comment: minisign public key C3411E13133B76B1
 RWSxdjsTEx5Bww8LicdWo2HaHU7+vgX5yKWyvhiCVeWFKsr/I+QWm1k5
