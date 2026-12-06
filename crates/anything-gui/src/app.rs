@@ -289,6 +289,11 @@ pub struct AnythingApp {
     /// remembered since.
     query_changed: Instant,
     query_noted: bool,
+    /// The user's attention is on the results (they moved through them or
+    /// clicked one) and not on the text of the search, although the
+    /// keyboard stays in the search box so that typing goes on searching.
+    /// Ctrl+A then means all results, and not all of the text.
+    in_list: bool,
     desktop: Desktop,
     presence: Presence,
     /// The window system can hide this window and show it again. If not,
@@ -370,6 +375,7 @@ impl AnythingApp {
             search_box: None,
             query_changed: Instant::now(),
             query_noted: false,
+            in_list: false,
             // A new window may need the same help to get the keyboard as
             // one that is shown again.
             raise: (!start.hidden).then(|| (Instant::now() + RAISE_FOR, desktop.take_activation())),
@@ -555,6 +561,7 @@ impl AnythingApp {
             // Another search than before.
             self.query_changed = Instant::now();
             self.query_noted = false;
+            self.in_list = false;
         }
     }
 
@@ -1046,8 +1053,11 @@ impl AnythingApp {
                     .retain(|event| !matches!(event, egui::Event::Copy));
                 copy_files = input.events.len() != before;
             }
-            // In the search box the key selects its text.
-            if focused != Some(search_box) && input.consume_key(Modifiers::COMMAND, Key::A) {
+            // All results, for whoever is among them; all of the text, for
+            // whoever is at the text (the search box does that itself).
+            if (self.in_list || focused != Some(search_box))
+                && input.consume_key(Modifiers::COMMAND, Key::A)
+            {
                 select_all = true;
             }
             if input.consume_key(Modifiers::COMMAND, Key::Enter) {
@@ -1065,6 +1075,7 @@ impl AnythingApp {
             {
                 self.focus_search = true;
                 self.select_all = true;
+                self.in_list = false;
             }
             if input.consume_key(Modifiers::COMMAND, Key::P) {
                 self.state.show_preview = !self.state.show_preview;
@@ -1130,6 +1141,9 @@ impl AnythingApp {
         }
         if let Some(to_first) = jump {
             self.results.jump(to_first, extend);
+        }
+        if movement != 0 || jump.is_some() {
+            self.in_list = self.results.selected_count() > 0;
         }
         if select_all {
             self.results.select_all();
@@ -1282,6 +1296,9 @@ impl AnythingApp {
                 self.search_box = Some(output.response.response.rect);
                 if output.response.response.changed() {
                     changed = true;
+                }
+                if output.response.response.clicked() {
+                    self.in_list = false;
                 }
                 if std::mem::take(&mut self.focus_search) {
                     output.response.response.request_focus();
@@ -1526,7 +1543,13 @@ impl AnythingApp {
                 self.submit_search(false);
             }
         }
-        for action in self.results.ui(ui, palette) {
+        let selected = (self.results.selected(), self.results.selected_count());
+        let actions = self.results.ui(ui, palette);
+        if selected != (self.results.selected(), self.results.selected_count()) {
+            // A row was clicked.
+            self.in_list = self.results.selected_count() > 0;
+        }
+        for action in actions {
             match action {
                 RowAction::Open => self.open_targets(),
                 RowAction::OpenWith(program) => self.open_with(program),

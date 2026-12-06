@@ -1,5 +1,34 @@
 # What changed
 
+## Not released yet
+
+- **What you open comes first.** Among results that match equally well, the
+  files you opened from Anything before are listed first — the more often
+  and the more recently, the more so. A match in a name still comes before
+  a match in the text, sorting by a column is as it was, and so is
+  `anything-cli`. The record is a file next to the settings; **Settings →
+  General → Show files I open often first** switches it off, and **Forget**
+  empties it.
+- **Several results at once.** Results are selected as in a file manager:
+  `Ctrl` or `Shift` with a click, `Shift` with the arrow keys, `Ctrl+A`.
+  `Enter` opens them all (after asking, for more than ten), and the menu
+  of a result is about the whole selection.
+- **Copy the files themselves.** `Ctrl+C`, or **Copy** in the menu, puts
+  the selected files on the clipboard, to paste them into a folder, a
+  letter or a chat. `Ctrl+Shift+C` copies their paths, as before.
+- **Open with.** The menu of a result offers the programs that open that
+  kind of file (on Windows, the system's dialog for choosing one).
+- **Move to trash.** In the menu of a result, always after asking; the
+  files can be put back from the trash.
+- **Recent searches.** `↑` in the search box, `Alt+↓`, or the clock next
+  to the box lists what you searched for before; `Enter` searches for it
+  again, in the manner it was searched for. **Settings → General →
+  Remember recent searches** switches it off.
+- **Saved searches.** The star next to the search box, or `Ctrl+D`, keeps
+  a search at the top of that list until you take the star off again.
+- In an empty search box, `↑` used to select the last result; it now opens
+  the list of searches when there is one to show.
+
 ## 0.3.1
 
 - **New versions install themselves.** Releases are signed from this one
