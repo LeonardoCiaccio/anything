@@ -281,7 +281,9 @@ Away
 Say "After all that the window works as before"
 Target "again"
 # Held for a while this time. While the system carries the files the
-# program has nothing to do, and must not be busy doing it.
+# program has nothing to do, and must not be busy doing it: begun from
+# within the drawing of a frame, the drag kept one thread asking for that
+# frame for as long as it lasted.
 function Work {
     $program.Refresh()
     $threads = @{}
@@ -296,23 +298,25 @@ function Since($before) {
         $was = if ($before.Threads.ContainsKey($id)) { $before.Threads[$id] } else { 0 }
         [pscustomobject]@{ Thread = $id; Worked = [int]($now.Threads[$id] - $was) }
     }
-    $busiest = @($by | Sort-Object Worked -Descending | Select-Object -First 4 | ForEach-Object { "$($_.Worked)" }) -join ", "
-    Write-Host "   $([int]($now.All - $before.All)) ms of work; its busiest threads: $busiest ms"
-    [int]($now.All - $before.All)
+    $busiest = @($by | Sort-Object Worked -Descending | Select-Object -First 4 | ForEach-Object { $_.Worked })
+    Write-Host "   $([int]($now.All - $before.All)) ms of work; its busiest threads: $($busiest -join ", ") ms"
+    $busiest[0]
 }
-# With the pointer at rest over the other window, for comparison.
+# With the pointer at rest over the other window, for comparison. (A
+# computer without a graphics card, as these are, draws every frame with
+# all its processors: that is work, but it is spread evenly.)
 Move-To $dropX $dropY
 Start-Sleep -Seconds 2
 $before = Work
 Start-Sleep -Seconds 5
 Write-Host "at rest for 5 s:"
-$atRest = Since $before
+[void](Since $before)
 $before = Work
 Drag $rowX $rowY $dropX $dropY -Hold 4000
 Write-Host "a drag of about 7 s, held for 4 s:"
-$worked = Since $before
+$busiest = Since $before
 Check "files can be dragged again" ((Dropped "again") -ne "")
-Check "the program rested while they were held ($worked ms of work; $atRest ms in 5 s at rest)" ($worked -lt 2500)
+Check "no thread of the program was busy while they were held (the busiest worked $busiest ms)" ($busiest -lt 2000)
 Away
 $program.Refresh()
 Check "the program is still running" (-not $program.HasExited)
