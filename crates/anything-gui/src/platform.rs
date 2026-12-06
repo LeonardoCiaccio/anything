@@ -204,7 +204,9 @@ pub fn move_to_trash(paths: &[String]) -> Trashed {
         trash.set_delete_method(DeleteMethod::NsFileManager);
     }
     let mut outcome = Trashed::default();
-    for path in paths {
+    // What was moved itself; what lay inside it went along.
+    let mut gone: Vec<&String> = Vec::new();
+    for path in outermost(paths) {
         // A link goes to the trash itself, not what it points to; one that
         // points nowhere exists all the same.
         if std::fs::symlink_metadata(path).is_err() {
@@ -215,7 +217,7 @@ pub fn move_to_trash(paths: &[String]) -> Trashed {
             continue;
         }
         match trash.delete(path) {
-            Ok(()) => outcome.moved.push(path.clone()),
+            Ok(()) => gone.push(path),
             Err(e) => {
                 log::warn!("cannot move {path} to the trash: {e}");
                 outcome.failed += 1;
@@ -225,7 +227,25 @@ pub fn move_to_trash(paths: &[String]) -> Trashed {
             }
         }
     }
+    outcome.moved = paths
+        .iter()
+        .filter(|path| gone.iter().any(|moved| Path::new(path).starts_with(moved)))
+        .cloned()
+        .collect();
     outcome
+}
+
+/// These paths without the ones that lie inside another of them: a folder
+/// takes what is in it along, so that is not to be moved a second time.
+fn outermost(paths: &[String]) -> Vec<&String> {
+    paths
+        .iter()
+        .filter(|path| {
+            !paths
+                .iter()
+                .any(|other| other != *path && Path::new(path).starts_with(other))
+        })
+        .collect()
 }
 
 /// `file://` URI for an absolute path (percent-encoded).
@@ -288,6 +308,31 @@ mod tests {
         assert_eq!(file_uri("/tmp/é#1.pdf"), "file:///tmp/%C3%A9%231.pdf");
     }
 
+    #[test]
+    fn what_lies_inside_a_folder_goes_with_the_folder() {
+        let paths: Vec<String> = [
+            "/home/me/docs/a.txt",
+            "/home/me/docs",
+            "/home/me/docs/deep/b.txt",
+            "/home/me/docs-old/c.txt",
+            "/home/me/notes.txt",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            outermost(&paths),
+            [
+                "/home/me/docs",
+                "/home/me/docs-old/c.txt",
+                "/home/me/notes.txt"
+            ]
+        );
+        // The same path twice is no reason to drop both.
+        let twice = ["/a/b".to_string(), "/a/b".to_string()];
+        assert_eq!(outermost(&twice).len(), 2);
+        assert!(outermost(&[]).is_empty());
+    }
+
     /// The tests below change what belongs to the person at the computer:
     /// the clipboard, and the trash. They run only when asked for, as the
     /// build machines do.
@@ -317,8 +362,11 @@ mod tests {
         std::fs::create_dir(&nested).unwrap();
         std::fs::write(nested.join("inside.txt"), "goes along").unwrap();
 
-        let outcome = move_to_trash(&[text(&file), text(&missing), text(&nested)]);
-        assert_eq!(outcome.moved, [text(&file), text(&nested)]);
+        // The file inside the folder is named as well: it goes with the
+        // folder, and is not looked for a second time.
+        let inside = nested.join("inside.txt");
+        let outcome = move_to_trash(&[text(&file), text(&missing), text(&inside), text(&nested)]);
+        assert_eq!(outcome.moved, [text(&file), text(&inside), text(&nested)]);
         assert_eq!(outcome.failed, 1);
         assert!(outcome.reason.unwrap().contains("no longer exists"));
         assert!(!file.exists());
