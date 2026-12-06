@@ -87,6 +87,8 @@ impl Page {
 struct Before {
     theme: ThemeChoice,
     typo_tolerance: bool,
+    favor_used: bool,
+    remember_searches: bool,
     prefs: Prefs,
     starts_at_login: bool,
     looks_for_updates: bool,
@@ -97,6 +99,8 @@ pub struct Program<'a> {
     pub engine: &'a Arc<Engine>,
     pub desktop: &'a Desktop,
     pub updater: &'a Updater,
+    /// How many recent searches are remembered.
+    pub recent_searches: usize,
 }
 
 pub struct SettingsDialog {
@@ -120,6 +124,11 @@ pub struct SettingsDialog {
     recognizer: Option<Option<Recognizer>>,
     /// A page that the user asked to see in the browser.
     link: Option<String>,
+    /// How many files the record of what was opened holds; counted when
+    /// the General page is first shown.
+    used: Option<usize>,
+    /// The user asked for the recent searches to be forgotten.
+    forget_searches: bool,
 }
 
 impl SettingsDialog {
@@ -139,7 +148,15 @@ impl SettingsDialog {
             recording_hint: None,
             recognizer: None,
             link: None,
+            used: None,
+            forget_searches: false,
         }
+    }
+
+    /// Whether the recent searches are to be forgotten, asked for in the
+    /// dialog; answered once.
+    pub fn take_forget_searches(&mut self) -> bool {
+        std::mem::take(&mut self.forget_searches)
     }
 
     /// A page that was asked for in the dialog, to be opened once.
@@ -178,6 +195,7 @@ impl SettingsDialog {
         self.recording = false;
         self.recording_hint = None;
         self.recognizer = None;
+        self.used = None;
     }
 
     /// Open on the settings for scanned documents.
@@ -205,6 +223,8 @@ impl SettingsDialog {
             state.theme.apply(ctx);
         }
         state.typo_tolerance = before.typo_tolerance;
+        state.favor_used = before.favor_used;
+        state.remember_searches = before.remember_searches;
         desktop.set_prefs(before.prefs);
         if self.starts_at_login != before.starts_at_login {
             if let Some(program) = desktop.program() {
@@ -248,6 +268,8 @@ impl SettingsDialog {
             self.before = Some(Before {
                 theme: state.theme,
                 typo_tolerance: state.typo_tolerance,
+                favor_used: state.favor_used,
+                remember_searches: state.remember_searches,
                 prefs: desktop.prefs(),
                 starts_at_login: self.starts_at_login,
                 looks_for_updates: updater.view().automatic,
@@ -327,7 +349,7 @@ impl SettingsDialog {
                             });
                         }
                         Page::General => {
-                            search_section(ui, state);
+                            self.search_section(ui, program, state, palette);
                             ui.add_space(12.0);
                             appearance_section(ui, ctx, state);
                             ui.add_space(12.0);
@@ -885,17 +907,87 @@ fn section_title(ui: &mut Ui, title: &str) {
     ui.add_space(2.0);
 }
 
-fn search_section(ui: &mut Ui, state: &mut UiState) {
-    section_title(ui, "Search");
-    ui.checkbox(
-        &mut state.typo_tolerance,
-        "Try similar words when nothing is found",
-    )
-    .on_hover_text(
-        "A search for \u{201C}recieve\u{201D} that finds nothing shows the \
-         results for \u{201C}receive\u{201D} instead, and says so. Words in \
-         quotes are always searched exactly as typed.",
-    );
+impl SettingsDialog {
+    fn search_section(
+        &mut self,
+        ui: &mut Ui,
+        program: &Program,
+        state: &mut UiState,
+        palette: &Palette,
+    ) {
+        section_title(ui, "Search");
+        ui.checkbox(
+            &mut state.typo_tolerance,
+            "Try similar words when nothing is found",
+        )
+        .on_hover_text(
+            "A search for \u{201C}recieve\u{201D} that finds nothing shows the \
+             results for \u{201C}receive\u{201D} instead, and says so. Words in \
+             quotes are always searched exactly as typed.",
+        );
+        ui.add_space(4.0);
+        let engine = program.engine;
+        let used = *self.used.get_or_insert_with(|| engine.used_count());
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut state.favor_used, "Show files I open often first")
+                .on_hover_text(
+                    "Among results that match equally well, the ones you opened \
+                     from here before come first, the more so the more often and \
+                     the more recently. For that the program remembers which \
+                     files you opened, showed in their folder or copied. \
+                     Switching this off forgets them.",
+                );
+            if ui
+                .add_enabled(used > 0, egui::Button::new("Forget"))
+                .on_hover_text("Forget which files were opened, now")
+                .clicked()
+            {
+                if let Err(e) = engine.forget_uses() {
+                    log::warn!("cannot forget what was opened: {e}");
+                }
+                self.used = Some(engine.used_count());
+            }
+            ui.label(small_note(
+                &remembered(used, "file", "files"),
+                palette.faint,
+            ));
+        });
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut state.remember_searches, "Remember recent searches")
+                .on_hover_text(
+                    "What you searched for is offered again under the search \
+                     box (press Up there). Switching this off forgets the \
+                     recent searches; the ones you saved stay.",
+                );
+            // Asked for, and forgotten when the window has seen it: until
+            // then the number stands.
+            let recent = if self.forget_searches {
+                0
+            } else {
+                program.recent_searches
+            };
+            if ui
+                .add_enabled(recent > 0, egui::Button::new("Forget"))
+                .on_hover_text("Forget the recent searches, now")
+                .clicked()
+            {
+                self.forget_searches = true;
+            }
+            ui.label(small_note(
+                &remembered(recent, "search", "searches"),
+                palette.faint,
+            ));
+        });
+    }
+}
+
+/// "12 files remembered", "none remembered".
+fn remembered(count: usize, one: &str, many: &str) -> String {
+    match count {
+        0 => "none remembered".to_string(),
+        1 => format!("1 {one} remembered"),
+        count => format!("{count} {many} remembered"),
+    }
 }
 
 fn appearance_section(ui: &mut Ui, ctx: &egui::Context, state: &mut UiState) {

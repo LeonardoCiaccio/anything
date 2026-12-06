@@ -11,6 +11,7 @@ mod openpage;
 mod openwith;
 mod platform;
 mod preview;
+mod recall;
 mod results;
 mod selection;
 mod settings;

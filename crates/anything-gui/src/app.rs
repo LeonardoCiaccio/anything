@@ -18,6 +18,7 @@ use crate::icons::{self, Symbol};
 use crate::openwith::{self, Program};
 use crate::platform;
 use crate::preview::{PreviewAction, PreviewPane};
+use crate::recall::{self, Chosen, Search, Searches};
 use crate::results::{ResultSet, ResultsView, RowAction};
 use crate::settings::{self, SettingsDialog, Welcome};
 use crate::theme::{self, Palette, ThemeChoice};
@@ -42,6 +43,8 @@ pub struct UiState {
     /// List files that were opened before above others that match as
     /// well, and keep the record that takes.
     pub favor_used: bool,
+    /// Remember what was searched for, to offer it again.
+    pub remember_searches: bool,
 }
 
 impl Default for UiState {
@@ -56,6 +59,7 @@ impl Default for UiState {
             typo_tolerance: true,
             preview_pages: true,
             favor_used: true,
+            remember_searches: true,
         }
     }
 }
@@ -212,6 +216,9 @@ enum Confirm {
     Trash(Vec<Item>),
 }
 
+/// A search that has stood this long with results on screen is taken to be
+/// one that was meant.
+const SETTLED: Duration = Duration::from_millis(2500);
 /// More files than this are opened at once only after asking.
 const OPEN_WITHOUT_ASKING: usize = 10;
 /// Doing something with more files than this at once says nothing about
@@ -272,6 +279,16 @@ pub struct AnythingApp {
     reports: (mpsc::Sender<Report>, mpsc::Receiver<Report>),
     /// A question that is on screen.
     confirm: Option<Confirm>,
+    /// The recent and the saved searches, and the list of them under the
+    /// search box.
+    searches: Searches,
+    recall: recall::List,
+    /// Where the search box is on screen.
+    search_box: Option<egui::Rect>,
+    /// When the search was last changed, and whether it has been
+    /// remembered since.
+    query_changed: Instant,
+    query_noted: bool,
     desktop: Desktop,
     presence: Presence,
     /// The window system can hide this window and show it again. If not,
@@ -348,6 +365,11 @@ impl AnythingApp {
             ctx: ctx.clone(),
             reports: mpsc::channel(),
             confirm: None,
+            searches: Searches::load(&engine.paths().config_file.with_file_name("searches.json")),
+            recall: recall::List::default(),
+            search_box: None,
+            query_changed: Instant::now(),
+            query_noted: false,
             // A new window may need the same help to get the keyboard as
             // one that is shown again.
             raise: (!start.hidden).then(|| (Instant::now() + RAISE_FOR, desktop.take_activation())),
@@ -529,6 +551,91 @@ impl AnythingApp {
 
     fn submit_search(&mut self, keep_selection: bool) {
         self.search.submit(self.request(), keep_selection);
+        if !keep_selection {
+            // Another search than before.
+            self.query_changed = Instant::now();
+            self.query_noted = false;
+        }
+    }
+
+    /// What is being searched for, and how.
+    fn current_search(&self) -> Search {
+        Search {
+            text: self.query.trim().to_string(),
+            mode: self.state.mode,
+            match_case: self.state.match_case,
+            whole_word: self.state.whole_word,
+            regex: self.state.regex,
+        }
+    }
+
+    /// The search on screen is one to offer again later. `firm`: the user
+    /// did something with a result of it.
+    fn note_search(&mut self, firm: bool) {
+        if self.state.remember_searches {
+            self.searches.remember(self.current_search(), firm);
+            self.query_noted = true;
+        }
+    }
+
+    /// A search that has stood for a moment with results on screen is one
+    /// that was meant.
+    fn note_settled_search(&mut self, ctx: &egui::Context) {
+        if !self.state.remember_searches || self.query_noted || self.query.trim().is_empty() {
+            return;
+        }
+        let found = !self.search.is_pending()
+            && self
+                .results
+                .set()
+                .is_some_and(|set| !set.results.hits.is_empty());
+        if !found {
+            return;
+        }
+        match SETTLED.checked_sub(self.query_changed.elapsed()) {
+            None => self.note_search(false),
+            Some(left) => ctx.request_repaint_after(left),
+        }
+    }
+
+    /// Search for one of the remembered searches again.
+    fn search_again(&mut self, search: Search) {
+        self.query = search.text.clone();
+        self.state.mode = search.mode;
+        self.state.match_case = search.match_case;
+        self.state.whole_word = search.whole_word;
+        self.state.regex = search.regex;
+        self.focus_search = true;
+        self.submit_search(false);
+        // Asked for by name: no need to wait and see whether it is meant.
+        self.note_search(true);
+    }
+
+    /// Keep the search on screen, or no longer.
+    fn toggle_saved(&mut self) {
+        let search = self.current_search();
+        if search.text.is_empty() {
+            return;
+        }
+        let saved = self
+            .searches
+            .toggle_saved(&search, self.state.remember_searches);
+        self.toast(
+            if saved {
+                "Search saved"
+            } else {
+                "Search no longer saved"
+            },
+            false,
+        );
+    }
+
+    fn chosen(&mut self, chosen: Option<Chosen>) {
+        match chosen {
+            Some(Chosen::Search(search)) => self.search_again(search),
+            Some(Chosen::ForgetRecent) => self.searches.forget_recent(),
+            None => {}
+        }
     }
 
     fn toast(&mut self, text: impl Into<String>, error: bool) {
@@ -599,6 +706,7 @@ impl AnythingApp {
                 Err(message) => self.last_error = Some(message),
             }
         }
+        self.note_settled_search(ctx);
         // Keep the list current while files are indexed or change on disk.
         let changes = self.engine.change_count();
         if changes != self.seen_changes
@@ -689,6 +797,18 @@ impl AnythingApp {
         });
     }
 
+    /// Forget which files were opened.
+    fn forget_uses(&self) {
+        let engine = self.engine.clone();
+        // Off this thread: the index may be busy, and a file is deleted.
+        self.launch(move || {
+            if let Err(e) = engine.forget_uses() {
+                log::warn!("cannot forget what was opened: {e}");
+            }
+            Ok(())
+        });
+    }
+
     /// Open what is selected, after asking if that is a great many files.
     fn open_targets(&mut self) {
         let items = self.targets();
@@ -704,6 +824,7 @@ impl AnythingApp {
             return;
         }
         self.used(&items);
+        self.note_search(true);
         // A document that is being previewed opens where the preview is.
         let page = match items.as_slice() {
             [one] if self.state.show_preview => self.preview.page_to_open(one.id),
@@ -729,6 +850,7 @@ impl AnythingApp {
             return;
         };
         self.used(std::slice::from_ref(&item));
+        self.note_search(true);
         self.launch(move || openwith::open_with(&program, &item.path));
     }
 
@@ -737,12 +859,14 @@ impl AnythingApp {
             return;
         };
         self.used(std::slice::from_ref(&item));
+        self.note_search(true);
         self.launch(move || openwith::choose_program(&item.path));
     }
 
     fn reveal_row(&mut self, row: usize) {
         if let Some(item) = self.item_of_row(row) {
             self.used(std::slice::from_ref(&item));
+            self.note_search(true);
             self.launch(move || platform::reveal_path(&item.path));
         }
     }
@@ -755,6 +879,7 @@ impl AnythingApp {
         }
         let paths: Vec<&str> = items.iter().map(|item| item.path.as_str()).collect();
         ctx.copy_text(paths.join("\n"));
+        self.note_search(true);
         self.toast(
             match items.len() {
                 1 => "Path copied".to_string(),
@@ -771,6 +896,7 @@ impl AnythingApp {
         }
         let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
         ctx.copy_text(names.join("\n"));
+        self.note_search(true);
         self.toast(
             match items.len() {
                 1 => "Name copied".to_string(),
@@ -790,6 +916,7 @@ impl AnythingApp {
         match platform::copy_files(&paths) {
             Ok(copied) => {
                 self.used(&items);
+                self.note_search(true);
                 let mut text = match (copied, items.as_slice()) {
                     (1, [one]) => format!("{} copied", one.name),
                     _ => format!("{} copied", items_text(copied)),
@@ -815,6 +942,7 @@ impl AnythingApp {
     }
 
     fn trash_items(&mut self, items: Vec<Item>) {
+        self.note_search(true);
         let engine = self.engine.clone();
         self.launch_reporting(move || {
             let paths: Vec<String> = items.iter().map(|item| item.path.clone()).collect();
@@ -875,6 +1003,16 @@ impl AnythingApp {
         if egui::Popup::is_any_open(ctx) {
             return;
         }
+        // So has the list of searches; typing puts it away.
+        if self.recall.is_open() {
+            let chosen = self
+                .recall
+                .keys(ctx, &mut self.searches, self.state.remember_searches);
+            self.chosen(chosen);
+            if self.recall.is_open() {
+                return;
+            }
+        }
         // Copying means the text that is marked in the search box, if any
         // is, and otherwise the files that are selected.
         let text_marked = focused == Some(search_box)
@@ -889,6 +1027,8 @@ impl AnythingApp {
         let mut copy_files = false;
         let mut select_all = false;
         let mut escape = false;
+        let mut recall = false;
+        let mut keep_search = false;
         let mut step_match: Option<bool> = None;
         let mut movement: isize = 0;
         // Shift was held: the selection grows instead of moving.
@@ -938,6 +1078,13 @@ impl AnythingApp {
             if input.consume_key(Modifiers::NONE, Key::F5) {
                 self.engine.rescan();
             }
+            if input.consume_key(Modifiers::COMMAND, Key::D) {
+                keep_search = true;
+            }
+            // Before the arrow alone, which is taken with Alt held too.
+            if input.consume_key(Modifiers::ALT, Key::ArrowDown) {
+                recall = true;
+            }
             for (key, to_first) in [(Key::Home, true), (Key::End, false)] {
                 if input.consume_key(command_shift, key) {
                     jump = Some(to_first);
@@ -963,6 +1110,21 @@ impl AnythingApp {
                 escape = true;
             }
         });
+        // Up from the search box, as in a terminal: what was searched for
+        // before. (If nothing was, up goes to the end of the list.)
+        if movement < 0 && !extend && self.results.selected_count() == 0 {
+            recall = true;
+        }
+        if recall
+            && self
+                .recall
+                .open(&self.searches, self.state.remember_searches, ctx)
+        {
+            movement = 0;
+        }
+        if keep_search {
+            self.toggle_saved();
+        }
         if movement != 0 {
             self.results.move_selection(movement, extend);
         }
@@ -1073,6 +1235,42 @@ impl AnythingApp {
                     self.focus_search = true;
                     changed = true;
                 }
+                let remember = self.state.remember_searches;
+                if !self.query.trim().is_empty() {
+                    let saved = self.searches.is_saved(&self.current_search());
+                    let symbol = if saved {
+                        Symbol::StarFilled
+                    } else {
+                        Symbol::Star
+                    };
+                    if icons::symbol_button(ui, symbol, side - 4.0, false)
+                        .on_hover_text(format!(
+                            "{} ({}+D)",
+                            if saved {
+                                "No longer keep this search"
+                            } else {
+                                "Keep this search"
+                            },
+                            platform::CMD
+                        ))
+                        .clicked()
+                    {
+                        self.toggle_saved();
+                        self.focus_search = true;
+                    }
+                }
+                if !recall::List::lines(&self.searches, remember).is_empty()
+                    && icons::symbol_button(ui, Symbol::Clock, side - 4.0, false)
+                        .on_hover_text("Recent and saved searches (Up, or Alt+Down)")
+                        .clicked()
+                {
+                    if self.recall.is_open() {
+                        self.recall.close();
+                    } else {
+                        self.recall.open(&self.searches, remember, ui.ctx());
+                    }
+                    self.focus_search = true;
+                }
                 let id = egui::Id::unique(SEARCH_BOX);
                 let edit = TextEdit::singleline(&mut self.query)
                     .id(id)
@@ -1081,6 +1279,7 @@ impl AnythingApp {
                     .margin(egui::Margin::symmetric(10, 7))
                     .desired_width(f32::INFINITY);
                 let output = edit.show(ui);
+                self.search_box = Some(output.response.response.rect);
                 if output.response.response.changed() {
                     changed = true;
                 }
@@ -1870,26 +2069,47 @@ impl eframe::App for AnythingApp {
                     });
             }
             egui::CentralPanel::default().show(ui, |ui| self.central(ui, &palette));
+            if let Some(search_box) = self.search_box {
+                let chosen = self.recall.ui(
+                    &ctx,
+                    search_box,
+                    &mut self.searches,
+                    self.state.remember_searches,
+                    &palette,
+                );
+                self.chosen(chosen);
+            }
         }
 
         let status = self.status.clone();
-        let typo_tolerance = self.state.typo_tolerance;
+        let (typo_tolerance, favor_used) = (self.state.typo_tolerance, self.state.favor_used);
         let program = settings::Program {
             engine: &self.engine,
             desktop: &self.desktop,
             updater: &self.updater,
+            recent_searches: self.searches.recent().len(),
         };
         if self
             .settings
             .ui(&ctx, &program, &status, &mut self.state, &palette)
         {
+            // What is no longer wanted is not kept either.
+            if !self.state.remember_searches {
+                self.searches.forget_recent();
+            }
+            if !self.state.favor_used {
+                self.forget_uses();
+            }
             self.toast("Settings saved", false);
+        }
+        if self.settings.take_forget_searches() {
+            self.searches.forget_recent();
         }
         let link = self.settings.take_link();
         self.follow(link.map(update::ui::Action::Open));
         self.closing_question(&ctx, &palette);
         self.confirm_question(&ctx, &palette);
-        if self.state.typo_tolerance != typo_tolerance {
+        if self.state.typo_tolerance != typo_tolerance || self.state.favor_used != favor_used {
             self.submit_search(true);
         }
         self.problems_window(&ctx, &palette);
