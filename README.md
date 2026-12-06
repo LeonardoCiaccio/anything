@@ -271,7 +271,13 @@ What goes along under the pointer is the system's affair: the files' icons
 on Windows and on a Mac, a small sheet of paper under Wayland. Under X11
 nothing goes along; the pointer itself shows whether what is under it
 takes the files. On a touch screen a finger on the list scrolls it, as
-before: dragging out takes a mouse or a touchpad.
+before: dragging out takes a mouse or a touchpad. No more than 5,000 files
+go at once.
+
+On Linux, what is dropped (or pasted) is the address of the file, as
+from a file manager. A program that is kept from your files — one
+installed as a Flatpak without leave to read them — is told where the
+file is and still cannot open it.
 
 ### Recent and saved searches
 

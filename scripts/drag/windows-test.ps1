@@ -104,8 +104,9 @@ function Click($x, $y) {
     Press; Start-Sleep -Milliseconds 80; Let-Go
     Start-Sleep -Milliseconds 400
 }
-# Drag <from> <to> [-Picture name] [-Escape]: press, go there in steps, let go.
-function Drag($x1, $y1, $x2, $y2, $Picture = $null, [switch]$Escape) {
+# Drag <from> <to> [-Picture name] [-Escape] [-Hold ms]: press, go there in
+# steps, stay a while, let go.
+function Drag($x1, $y1, $x2, $y2, $Picture = $null, [switch]$Escape, $Hold = 500) {
     Move-To $x1 $y1; Start-Sleep -Milliseconds 300
     Press; Start-Sleep -Milliseconds 150
     $steps = 25
@@ -113,7 +114,7 @@ function Drag($x1, $y1, $x2, $y2, $Picture = $null, [switch]$Escape) {
         Move-To ($x1 + ($x2 - $x1) * $step / $steps) ($y1 + ($y2 - $y1) * $step / $steps)
         Start-Sleep -Milliseconds 30
     }
-    Start-Sleep -Milliseconds 500
+    Start-Sleep -Milliseconds $Hold
     if ($Picture) { Shot $Picture }
     if ($Escape) { Key @($keyEscape) }
     Let-Go
@@ -279,8 +280,15 @@ Away
 
 Say "After all that the window works as before"
 Target "again"
-Drag $rowX $rowY $dropX $dropY
+# Held for a while this time. While the system carries the files the
+# program has nothing to do, and must not be busy doing it.
+$program.Refresh()
+$before = $program.TotalProcessorTime.TotalMilliseconds
+Drag $rowX $rowY $dropX $dropY -Hold 4000
+$program.Refresh()
+$worked = [int]($program.TotalProcessorTime.TotalMilliseconds - $before)
 Check "files can be dragged again" ((Dropped "again") -ne "")
+Check "the program rested while they were held ($worked ms of work in about 7 s)" ($worked -lt 2500)
 Away
 $program.Refresh()
 Check "the program is still running" (-not $program.HasExited)

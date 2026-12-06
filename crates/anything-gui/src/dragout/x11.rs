@@ -154,6 +154,8 @@ impl Drag {
         // Where and when the button was let go.
         let mut released: Option<((i16, i16), Instant)> = None;
         let mut dropped: Option<Instant> = None;
+        // The button was seen to be down.
+        let mut held = false;
         loop {
             while let Some(event) = self.connection.poll_for_event()? {
                 match event {
@@ -182,10 +184,12 @@ impl Drag {
                         self.offer.answer(&self.connection, request)?;
                         self.connection.flush()?;
                     }
-                    Event::SelectionClear(event)
-                        if event.selection == self.offer.selection && dropped.is_none() =>
-                    {
-                        // Somebody else began to drag: ours is over.
+                    Event::SelectionClear(event) if event.selection == self.offer.selection => {
+                        // Somebody else began to drag: ours is over, and
+                        // nobody can ask for these files any more.
+                        if dropped.is_some() {
+                            return Ok(Ended::Dropped);
+                        }
                         self.leave()?;
                         return Ok(Ended::Cancelled);
                     }
@@ -207,6 +211,12 @@ impl Drag {
             }
             let pointer = self.connection.query_pointer(self.root)?.reply()?;
             let down = pointer.mask.contains(KeyButMask::BUTTON1);
+            if !down && !held {
+                // Let go of before the drag was under way: where the
+                // pointer is by now is not where anything was dropped.
+                return Ok(Ended::Cancelled);
+            }
+            held = true;
             if released.is_none() && !down {
                 released = Some(((pointer.root_x, pointer.root_y), Instant::now()));
             }
@@ -222,6 +232,10 @@ impl Drag {
                     self.send(target, self.atoms.XdndDrop, [0, self.now(), 0, 0])?;
                     self.connection.flush()?;
                     dropped = Some(Instant::now());
+                    // For the window the drag is over, and the keys are
+                    // its own again; the files go on being handed out
+                    // here for as long as the target takes to fetch them.
+                    progress.end(Ended::Dropped);
                 } else if answered || since.elapsed() > ANSWER {
                     self.leave()?;
                     return Ok(Ended::Cancelled);
@@ -310,7 +324,7 @@ impl Drag {
     /// outermost that says it does, going in from the screen.
     fn target_at(&self, (x, y): (i16, i16)) -> X11Result<Option<Target>> {
         let mut within = self.root;
-        for _ in 0..32 {
+        for depth in 0..32 {
             let Ok(reply) = self
                 .connection
                 .translate_coordinates(self.root, within, x, y)?
@@ -321,6 +335,11 @@ impl Drag {
             };
             let child = reply.child;
             if child == x11rb::NONE {
+                if depth > 0 {
+                    // A window that takes no drops: what is dropped on it
+                    // is not meant for the desktop behind it.
+                    return Ok(None);
+                }
                 break;
             }
             if child == self.own {

@@ -16,7 +16,7 @@ use objc2::{
 use objc2_app_kit::{
     NSApplication, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession,
     NSDraggingSource, NSEvent, NSEventModifierFlags, NSEventType, NSPasteboardWriting, NSView,
-    NSWorkspace,
+    NSWindow, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL};
 
@@ -34,7 +34,7 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "AnythingDragSource"]
-    #[ivars = Arc<Progress>]
+    #[ivars = (Arc<Progress>, isize)]
     struct Source;
 
     unsafe impl NSObjectProtocol for Source {}
@@ -52,8 +52,13 @@ define_class!(
         }
 
         #[unsafe(method(draggingSession:endedAtPoint:operation:))]
-        fn ended(&self, _session: &NSDraggingSession, _at: NSPoint, operation: NSDragOperation) {
-            self.ivars().end(if operation == NSDragOperation::None {
+        fn ended(&self, _session: &NSDraggingSession, at: NSPoint, operation: NSDragOperation) {
+            let (progress, own) = self.ivars();
+            // The window toolkit takes files that are dropped on its
+            // window, ours among them. Let go of at home, the files went
+            // nowhere.
+            let over = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(at, 0, self.mtm());
+            progress.end(if operation == NSDragOperation::None || over == *own {
                 Ended::Cancelled
             } else {
                 Ended::Dropped
@@ -63,8 +68,9 @@ define_class!(
 );
 
 impl Source {
-    fn new(mtm: MainThreadMarker, progress: Arc<Progress>) -> Retained<Source> {
-        let this = Self::alloc(mtm).set_ivars(progress);
+    /// A source for files dragged out of the window with the number `own`.
+    fn new(mtm: MainThreadMarker, progress: Arc<Progress>, own: isize) -> Retained<Source> {
+        let this = Self::alloc(mtm).set_ivars((progress, own));
         // SAFETY: `init` of `NSObject` takes no arguments.
         unsafe { msg_send![super(this), init] }
     }
@@ -142,7 +148,7 @@ pub fn drag(
     )
     .ok_or_else(unable)?;
 
-    let source = Source::new(mtm, progress);
+    let source = Source::new(mtm, progress, window.windowNumber());
     let _session = view.beginDraggingSessionWithItems_event_source(
         &items,
         &dragged,

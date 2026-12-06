@@ -135,6 +135,21 @@ pub enum RowAction {
 /// How far the pointer has to go with the button down before the files
 /// under it are taken along: farther than a hand trembles in a click.
 const DRAG_DISTANCE: f32 = 8.0;
+/// A list that a finger let go of goes on if it was moving at least this
+/// fast, and never faster than that: points a second.
+const SLOWEST_FLICK: f32 = 80.0;
+const FASTEST_FLICK: f32 = 6000.0;
+/// How quickly a list that goes on by itself slows down: points a second,
+/// every second.
+const FRICTION: f32 = 1500.0;
+
+/// A list moving by itself at `speed` (points a second, either way), a
+/// moment of `passed` seconds later: how far it went in that moment, and
+/// how fast it still is. It ends at a speed of nothing.
+fn coast(speed: f32, passed: f32) -> (f32, f32) {
+    let slower = (speed.abs() - FRICTION * passed).max(0.0).copysign(speed);
+    ((speed + slower) / 2.0 * passed, slower)
+}
 
 /// The programs that the file of the menu on screen can be opened with.
 /// They are looked for on a thread of their own, once for each file.
@@ -193,6 +208,11 @@ pub struct ResultsView {
     drag_begun: bool,
     /// How far a finger has moved the list since the last frame.
     finger_scroll: f32,
+    /// A finger is on the list and moving it.
+    finger_on: bool,
+    /// How fast the list moves: under the finger, and by itself after the
+    /// finger let go, in points a second.
+    finger_speed: f32,
     programs: ProgramList,
     scroll_to: Option<usize>,
     rows: HashMap<u64, Option<Arc<RowInfo>>>,
@@ -229,6 +249,8 @@ impl ResultsView {
             menu_of: None,
             drag_begun: false,
             finger_scroll: 0.0,
+            finger_on: false,
+            finger_speed: 0.0,
             programs: ProgramList::default(),
             scroll_to: None,
             rows: HashMap::new(),
@@ -396,6 +418,22 @@ impl ResultsView {
         });
         if !button_down {
             self.drag_begun = false;
+        }
+        // A list that was flicked goes on by itself for a while, as lists
+        // under a finger do, until it has slowed down or is touched again.
+        if button_down {
+            if !self.finger_on {
+                self.finger_speed = 0.0;
+            }
+        } else {
+            self.finger_on = false;
+            if self.finger_speed != 0.0 {
+                let passed = ui.input(|input| input.stable_dt).min(0.1);
+                let (further, speed) = coast(self.finger_speed, passed);
+                self.finger_scroll += further;
+                self.finger_speed = speed;
+                ui.ctx().request_repaint();
+            }
         }
         let finger_scroll = std::mem::take(&mut self.finger_scroll);
         let ctx = ui.ctx().clone();
@@ -622,6 +660,13 @@ impl ResultsView {
                     if response.dragged_by(egui::PointerButton::Primary) {
                         if finger {
                             self.finger_scroll += response.drag_delta().y;
+                            self.finger_on = true;
+                            let speed = ctx.input(|input| input.pointer.velocity().y);
+                            self.finger_speed = if speed.abs() < SLOWEST_FLICK {
+                                0.0
+                            } else {
+                                speed.clamp(-FASTEST_FLICK, FASTEST_FLICK)
+                            };
                         } else if far && !self.drag_begun {
                             self.drag_begun = true;
                             // What is dragged is what is selected, if the
@@ -881,6 +926,29 @@ fn paint_line(ui: &Ui, x: f32, y: f32, width: f32, mut job: LayoutJob) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_flicked_list_slows_down_and_stops() {
+        for flick in [900.0_f32, -900.0] {
+            let (mut speed, mut went, mut frames) = (flick, 0.0, 0);
+            while speed != 0.0 {
+                let (further, slower) = coast(speed, 1.0 / 60.0);
+                assert!(slower.abs() < speed.abs(), "it slows down");
+                assert_eq!(further.signum(), flick.signum(), "and keeps its way");
+                went += further;
+                speed = slower;
+                frames += 1;
+                assert!(frames < 600, "it stops");
+            }
+            // As far as anything goes that slows down evenly.
+            let whole = flick * flick.abs() / (2.0 * FRICTION);
+            assert!(
+                (went - whole).abs() < whole.abs() * 0.05,
+                "{went} for {whole}"
+            );
+        }
+        assert_eq!(coast(0.0, 0.016), (0.0, 0.0));
+    }
+
     use super::*;
 
     fn hits(ids: &[u64]) -> Vec<Hit> {

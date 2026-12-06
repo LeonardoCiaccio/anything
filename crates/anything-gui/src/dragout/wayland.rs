@@ -35,8 +35,6 @@ const BTN_LEFT: u32 = 0x110;
 pub struct Listener {
     link: Option<Link>,
     looked: bool,
-    /// What was dragged last, to take it back if the drag is called off.
-    dragged: Option<wl_data_source::WlDataSource>,
 }
 
 /// What the listening thread and the window share.
@@ -45,6 +43,21 @@ struct Shared {
     /// The press of the left button that is still down: its number, and
     /// the surface it was on.
     press: Option<(u32, wl_surface::WlSurface)>,
+    /// What was dragged last. Taken back if the drag is called off, or if
+    /// the compositor never took it up: then the button's release is told
+    /// to this program after all.
+    dragged: Option<wl_data_source::WlDataSource>,
+}
+
+impl Shared {
+    /// The drag, if one is on its way, does not go on.
+    fn call_off(&mut self) {
+        if let Some(source) = self.dragged.take() {
+            if let Some(dragged) = source.data::<Dragged>() {
+                dragged.end(&source, Ended::Cancelled);
+            }
+        }
+    }
 }
 
 struct Link {
@@ -122,13 +135,16 @@ impl Listener {
     pub fn drag(&mut self, paths: &[&str], progress: Arc<Progress>) -> Result<(), String> {
         let unable = || "Files cannot be dragged out of the window here".to_string();
         let link = self.link.as_ref().ok_or_else(unable)?;
-        let (serial, surface) = link
-            .shared
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .press
-            .clone()
-            .ok_or_else(unable)?;
+        // Held until the compositor has been asked: if the button comes up
+        // in between, the listener hears of it after what is dragged is
+        // known here, and takes it back.
+        let mut shared = link.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((serial, surface)) = shared.press.clone() else {
+            // Let go of already: there is nothing to carry.
+            drop(shared);
+            progress.end(Ended::Cancelled);
+            return Ok(());
+        };
         let forms: Vec<(&'static str, Arc<Vec<u8>>)> = fileclip::drag_forms(paths)
             .into_iter()
             // X11's own names mean nothing here.
@@ -152,7 +168,8 @@ impl Listener {
         source.set_actions(DndAction::Copy);
         link.device
             .start_drag(Some(&source), &surface, shown.as_ref(), serial);
-        self.dragged = Some(source);
+        shared.dragged = Some(source);
+        drop(shared);
         if let Some(shown) = &shown {
             // Shown from now on: a surface has to be told so after it was
             // given its part.
@@ -171,12 +188,13 @@ impl Listener {
     /// drag is the compositor's affair; many call a drag off on Escape
     /// themselves.)
     pub fn cancel(&mut self) {
-        let (Some(source), Some(link)) = (self.dragged.take(), self.link.as_ref()) else {
+        let Some(link) = self.link.as_ref() else {
             return;
         };
-        if let Some(dragged) = source.data::<Dragged>() {
-            dragged.end(&source, Ended::Cancelled);
-        }
+        link.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .call_off();
         if let Err(e) = link.connection.flush() {
             log::debug!("calling a drag off: {e}");
         }
@@ -368,7 +386,15 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     .clone()
                     .filter(|_| pressed)
                     .map(|surface| (serial, surface));
-                state.shared.lock().unwrap_or_else(|e| e.into_inner()).press = press;
+                let mut shared = state.shared.lock().unwrap_or_else(|e| e.into_inner());
+                shared.press = press;
+                if !pressed {
+                    // While a drag is on its way the compositor keeps the
+                    // button to itself. Told of its release, this program
+                    // knows that the drag never began: it was let go of
+                    // before the compositor was asked.
+                    shared.call_off();
+                }
             }
             _ => {}
         }

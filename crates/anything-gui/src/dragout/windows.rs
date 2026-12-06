@@ -14,12 +14,39 @@ use windows::Win32::System::Com::{IBindCtx, IDataObject};
 use windows::Win32::System::Ole::{
     IDropSource, OleInitialize, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_NONE,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     BHID_DataObject, ILCreateFromPathW, ILFree, SHCreateShellItemArrayFromIDLists, SHDoDragDrop,
 };
 
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+
 use super::{Ended, Progress};
+
+/// Make this thread, the window's, ready for dragging. Early, as the
+/// window toolkit would do it for a window that takes drops: before
+/// anything else decides how this thread talks to the system's objects.
+pub fn prepare() {
+    // SAFETY: a plain call. It is never undone: the thread lives as long
+    // as the program.
+    if let Err(e) = unsafe { OleInitialize(None) } {
+        log::warn!("files cannot be dragged out of the window: {e}");
+    }
+}
+
+/// Whether the button that drags is down, as the system knows it now.
+fn held() -> bool {
+    // SAFETY: plain calls.
+    unsafe {
+        let button = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+            VK_RBUTTON
+        } else {
+            VK_LBUTTON
+        };
+        GetAsyncKeyState(i32::from(button.0)) < 0
+    }
+}
 
 /// Drag these files until they are dropped or the drag is called off; then
 /// `progress` knows which.
@@ -28,11 +55,15 @@ pub fn drag(paths: &[String], progress: &Progress) -> Result<(), String> {
         log::warn!("cannot drag: {e}");
         "Cannot drag the files".to_string()
     };
-    // SAFETY: plain calls into the system, with what they ask for. The
-    // window toolkit has set up OLE on this thread to take drops; asking
-    // for it again does no harm, and makes sure.
+    if !held() {
+        // Let go of already. The system would take that for the end of
+        // the drag, and drop the files on whatever the pointer is over.
+        progress.end(Ended::Cancelled);
+        return Ok(());
+    }
+    // SAFETY: plain calls into the system, with what they ask for; the
+    // thread was made ready in `prepare`.
     let effect = unsafe {
-        let _ = OleInitialize(None);
         let files = data_object(paths).map_err(failed)?;
         // No source of our own: the shell's ends the drag when the button
         // is let go, and calls it off on Escape.

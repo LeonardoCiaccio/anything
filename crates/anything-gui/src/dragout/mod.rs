@@ -112,6 +112,9 @@ pub struct DragOut {
     release: bool,
     #[cfg(all(unix, not(target_os = "macos")))]
     wayland: wayland::Listener,
+    /// The window's thread has been made ready for dragging.
+    #[cfg(windows)]
+    prepared: bool,
 }
 
 impl DragOut {
@@ -123,6 +126,10 @@ impl DragOut {
         self.wayland.attach(frame);
         #[cfg(not(all(unix, not(target_os = "macos"))))]
         let _ = frame;
+        #[cfg(windows)]
+        if !std::mem::replace(&mut self.prepared, true) {
+            windows::prepare();
+        }
     }
 
     /// To be called when the program is told to exit, before the window
