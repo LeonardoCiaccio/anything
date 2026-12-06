@@ -314,6 +314,13 @@ impl DataPaths {
     pub fn log_file(&self) -> PathBuf {
         self.data_dir.join("anything.log")
     }
+
+    /// The record of what was opened (see [`crate::usage`]). It is kept
+    /// with the settings and not with the index: the index can be deleted
+    /// and made again, this cannot.
+    pub fn usage_file(&self) -> PathBuf {
+        self.config_file.with_file_name("opened.json")
+    }
 }
 
 /// Where the index is kept unless the user says otherwise.

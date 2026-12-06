@@ -699,6 +699,9 @@ fn cmd_search(paths: DataPaths, args: SearchArgs) -> CmdResult {
         whole_word: args.word,
         regex: args.regex,
         no_fuzzy: args.exact,
+        // The order of what a script reads does not depend on what was
+        // opened in the window.
+        favor_used: false,
     };
     let text = if args.regex {
         args.query.join(" ")

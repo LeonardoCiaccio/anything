@@ -57,9 +57,12 @@ use crate::ntfs::{FileTableUse, TableScans, Volumes};
 use crate::ocr::cache::{Cache, Key};
 use crate::ocr::{PageText, Pages, Recognizer};
 use crate::query::Now;
-use crate::search::{self, Preview, SearchError, SearchRequest, SearchResults, Suggestion};
+use crate::search::{
+    self, Preview, SearchError, SearchRequest, SearchResults, SortKey, Suggestion,
+};
 use crate::table::{split_path, ContentState, EntryInfo, FileTable, Meta};
 use crate::textmatch::Snippet;
+use crate::usage::Usage;
 use crate::walk::{
     default_walk_threads, is_hidden_name, read_listing, system_time_ns, walk, Listing, WalkOptions,
 };
@@ -285,6 +288,10 @@ struct Shared {
     activity: Activity,
     /// Bumped whenever search results may have changed.
     changes: AtomicU64,
+    /// What was opened (see [`crate::usage`]); read when it is first asked
+    /// for, which a program that never asks — the command line tool —
+    /// never pays for. Taken after the table, never before it.
+    usage: Mutex<Option<Usage>>,
 }
 
 /// Whether the engine is busy: what `Engine::wait_idle` waits for.
@@ -382,6 +389,36 @@ impl Shared {
     fn changed(&self) {
         self.changes.fetch_add(1, Ordering::Relaxed);
     }
+
+    /// Work with the record of what was opened. `table` is the table as
+    /// the caller holds it.
+    fn with_usage<R>(&self, table: &FileTable, work: impl FnOnce(&mut Usage) -> R) -> R {
+        let mut slot = self.usage.lock();
+        let usage = slot.get_or_insert_with(|| {
+            let mut usage = Usage::load(&self.paths.usage_file());
+            // The index may have been built anew since the record was
+            // written.
+            usage.repair(table);
+            usage
+        });
+        work(usage)
+    }
+
+    /// The table has other rows than before, or is another table: find the
+    /// files of the record in it again. Nothing to do for a record that
+    /// nobody has asked for yet.
+    fn usage_follows_table(&self, replaced: bool) {
+        let table = self.table.read();
+        if let Some(usage) = self.usage.lock().as_mut() {
+            if replaced {
+                usage.table_replaced();
+            }
+            let found = usage.repair(&table);
+            if found > 0 {
+                log::debug!("{found} opened files found again in the index");
+            }
+        }
+    }
 }
 
 pub struct Engine {
@@ -441,6 +478,7 @@ impl Engine {
             }),
             activity: Activity::new(writable),
             changes: AtomicU64::new(0),
+            usage: Mutex::new(None),
         });
         let mut engine = Engine {
             shared: shared.clone(),
@@ -548,13 +586,64 @@ impl Engine {
         cancel: &AtomicBool,
     ) -> Result<SearchResults, SearchError> {
         let table = self.shared.table.read();
-        search::search(
+        let now = Now::system();
+        let used = if request.options.favor_used && request.sort == SortKey::Relevance {
+            Some(
+                self.shared
+                    .with_usage(&table, |usage| usage.rows(&table, now.unix_secs)),
+            )
+        } else {
+            None
+        };
+        search::search_favoring(
             &table,
             Some(&self.shared.content),
             request,
-            Now::system(),
+            used.as_deref().unwrap_or(&[]),
+            now,
             cancel,
         )
+    }
+
+    /// The user chose these entries from the results: opened them, had
+    /// them shown in their folder, took them elsewhere. Searches that ask
+    /// for it (`SearchOptions::favor_used`) list them higher from now on.
+    /// The record is written to disk at once; entries that are no longer
+    /// in the index are passed over.
+    pub fn record_use(&self, ids: &[u64]) -> io::Result<()> {
+        let now = Now::system().unix_secs;
+        let table = self.shared.table.read();
+        let file = self.shared.paths.usage_file();
+        self.shared.with_usage(&table, |usage| {
+            let mut recorded = false;
+            for &id in ids {
+                if let Some(row) = table.index_of_id(id) {
+                    usage.record(&table.path(row), Some(id), now);
+                    recorded = true;
+                }
+            }
+            if recorded {
+                usage.save(&file)
+            } else {
+                Ok(())
+            }
+        })
+    }
+
+    /// How many files the record of what was opened holds.
+    pub fn used_count(&self) -> usize {
+        let table = self.shared.table.read();
+        self.shared.with_usage(&table, |usage| usage.len())
+    }
+
+    /// Forget what was opened, in memory and on disk.
+    pub fn forget_uses(&self) -> io::Result<()> {
+        let table = self.shared.table.read();
+        self.shared.with_usage(&table, |usage| usage.clear());
+        match std::fs::remove_file(self.shared.paths.usage_file()) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
     }
 
     /// "Did you mean …?" for a search that found little: `found` results,
@@ -626,6 +715,7 @@ impl Engine {
         self.shared.content.reload()?;
         if let Ok(table) = FileTable::load(&self.shared.paths.table_file()) {
             *self.shared.table.write() = table;
+            self.shared.usage_follows_table(true);
         }
         publish_counts(&self.shared);
         self.shared.changed();
@@ -1765,6 +1855,9 @@ impl Coordinator {
         self.settle_table_scans();
         if self.scan_queue.is_empty() {
             self.save_table();
+            // Files that were opened before and were not in the index, as
+            // after it was deleted, may be in it now.
+            self.shared.usage_follows_table(false);
         }
     }
 

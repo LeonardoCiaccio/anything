@@ -20,6 +20,7 @@ pub mod table;
 pub mod text;
 pub mod textmatch;
 pub mod tokenizer;
+pub mod usage;
 pub mod walk;
 pub mod watch;
 pub mod worker;
