@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Makes the moving picture for the README from the master of the video.
 
-    webp.py MASTER OUT.webp [--fps 15] [--width 880] [--quality 80]
+    webp.py MASTER OUT.webp [--fps 15] [--width 880] [--quality 66]
 
 ffmpeg can write such a file too, but it never writes a whole picture
 again after the first: each one holds only what changed "enough" since
@@ -24,7 +24,7 @@ parser.add_argument("master")
 parser.add_argument("out")
 parser.add_argument("--fps", type=int, default=15)
 parser.add_argument("--width", type=int, default=880)
-parser.add_argument("--quality", type=int, default=80)
+parser.add_argument("--quality", type=int, default=66)
 options = parser.parse_args()
 
 probe = subprocess.run(

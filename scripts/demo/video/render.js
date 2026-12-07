@@ -133,7 +133,7 @@ function size(folder) {
   const moving = spawnSync("python3", [
     path.join(__dirname, "webp.py"), master, path.join(out, "demo.webp"),
     "--fps", String(options.webpfps || 15), "--width", String(options.webpwidth || 880),
-    "--quality", String(options.webpquality || 80),
+    "--quality", String(options.webpquality || 66),
   ], { stdio: "inherit" });
   if (moving.status !== 0) process.exit(1);
   if (!options.master) fs.rmSync(master);
