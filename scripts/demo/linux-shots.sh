@@ -48,7 +48,11 @@ mkdir -p "$work/bin"
 printf '#!/bin/sh\nexit 0\n' > "$work/bin/xdg-open"
 chmod +x "$work/bin/xdg-open"
 # (With HOME set, folders in it are shown as ~/…, as for the person whose
-# home it is.)
+# home it is.) What the programs keep for themselves (a cache of shaders,
+# the settings of the file manager, its thumbnails) goes elsewhere: written
+# into the home that is searched, it would be indexed while the pictures
+# are taken, the list would be searched again and come in another order.
+export XDG_CACHE_HOME="$work/cache" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/share"
 HOME=$home PATH="$work/bin:$PATH" WINIT_X11_SCALE_FACTOR=2 LIBGL_ALWAYS_SOFTWARE=1 \
     "$bin/anything" --data-dir "$data" > "$out/program.txt" 2>&1 &
 program=$!

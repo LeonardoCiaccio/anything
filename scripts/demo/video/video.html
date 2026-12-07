@@ -5,42 +5,36 @@
   photographs the page. The pictures of the program come from
   scripts/demo/linux-shots.sh and scripts/demo/mac-shots.sh; render.js
   tells the page where they are (window.film).
+
+  What it may do on the screen: show the program, go closer to what is
+  happening in it, and say in one line what that is. The camera moves only
+  to follow something; frames are drawn only around what the line is about;
+  a key is drawn only when it is pressed. Nothing glows, bounces or flies
+  in, and there are no colours that the program does not have.
 -->
 <meta charset="utf-8">
 <title>Anything: the demo video</title>
 <style>
-  html, body { margin: 0; background: #070718; overflow: hidden; }
+  html, body { margin: 0; background: #111214; overflow: hidden; }
   #film {
     position: relative; width: 1280px; height: 720px; overflow: hidden;
-    background: #070718; color: #fff;
+    background: #111214; color: #ececee;
     font-family: "Inter", "Helvetica Neue", Arial, sans-serif;
     -webkit-font-smoothing: antialiased;
   }
   #film * { box-sizing: border-box; }
   .layer { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; pointer-events: none; }
 
-  /* Light behind everything, in the colours of the icon. */
-  .glow { position: absolute; border-radius: 50%; }
-  #glow1 { width: 1100px; height: 1100px; background: radial-gradient(closest-side, rgba(63,160,255,.55), rgba(63,160,255,0)); }
-  #glow2 { width: 1200px; height: 1200px; background: radial-gradient(closest-side, rgba(122,47,232,.55), rgba(122,47,232,0)); }
-  #glow3 { width: 800px; height: 800px; background: radial-gradient(closest-side, rgba(255,164,28,.16), rgba(255,164,28,0)); }
-  .streak {
-    position: absolute; height: 3px; border-radius: 2px;
-    background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,.9));
-  }
-  .streak.gold { background: linear-gradient(90deg, rgba(255,164,28,0), #FFD560); }
-
-  /* The program in its window. */
+  /* The program in its window. The window manager drew no frame around
+     it, so a title bar is drawn here. */
   #cam, #mcam { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
-  .tilt { transform-origin: 50% 50%; }
   .window {
-    position: relative; width: 1180px; height: 754px; border-radius: 12px; overflow: hidden;
+    position: relative; width: 1180px; height: 754px; border-radius: 10px; overflow: hidden;
     background: #1d1e22;
-    box-shadow: 0 0 0 1px rgba(255,255,255,.14), 0 40px 90px rgba(0,0,0,.6),
-                0 0 120px rgba(79,91,240,.45);
+    box-shadow: 0 0 0 1px rgba(255,255,255,.1), 0 24px 60px rgba(0,0,0,.45);
   }
   .bar {
-    height: 34px; background: linear-gradient(#2a2b31, #232429); display: flex; align-items: center;
+    height: 34px; background: #26272b; display: flex; align-items: center;
     justify-content: center; font-size: 13px; font-weight: 600; color: #d6d7dc; position: relative;
     border-bottom: 1px solid rgba(0,0,0,.5);
   }
@@ -55,22 +49,16 @@
   .bar .buttons i.x::after { transform: rotate(-45deg); }
   .shots { position: relative; width: 1180px; height: 720px; }
   .shots img { position: absolute; left: 0; top: 0; width: 1180px; height: 720px; visibility: hidden; }
-  .mark {
-    position: absolute; border: 2.5px solid #FFC83D; border-radius: 7px;
-    box-shadow: 0 0 0 4px rgba(255,200,61,.18), 0 0 26px rgba(255,180,40,.55);
-  }
-  .tag {
-    position: absolute; font-size: 13px; font-weight: 700; letter-spacing: .02em; color: #201400;
-    background: linear-gradient(#FFE27A, #FFB020); border-radius: 999px; padding: 4px 11px; white-space: nowrap;
-    box-shadow: 0 6px 18px rgba(0,0,0,.45);
-  }
+  /* A frame around what the line below is about, in the colour the
+     program marks matches with. */
+  .mark { position: absolute; border: 2px solid #F2B93B; border-radius: 5px; opacity: 0; }
 
   /* A file manager beside it, with a folder that files are dragged into;
      where it was on the screen, next to the window. Its pictures begin
      below its toolbar. */
   #fmwin {
-    position: absolute; left: 1239px; top: 182px; width: 620px; height: 461px; border-radius: 12px; overflow: hidden;
-    background: #353535;
+    position: absolute; left: 1239px; top: 182px; width: 620px; height: 461px; border-radius: 10px; overflow: hidden;
+    background: #353535; box-shadow: 0 0 0 1px rgba(255,255,255,.1), 0 24px 60px rgba(0,0,0,.45);
   }
   #fmwin .bar svg { width: 18px; height: 18px; margin-right: 8px; }
   .fmshots { position: relative; width: 620px; height: 427px; overflow: hidden; }
@@ -78,148 +66,83 @@
   /* The hand that drags: a pointer, and what it carries. (On a screen that
      nobody sits at there is no pointer to photograph.) */
   #ghost {
-    position: absolute; left: 0; top: 0; width: 330px; height: 50px; border-radius: 8px;
+    position: absolute; left: 0; top: 0; width: 330px; height: 50px; border-radius: 6px;
     background-size: 1180px 720px; background-repeat: no-repeat;
-    box-shadow: 0 18px 40px rgba(0,0,0,.55), 0 0 0 1.5px rgba(255,255,255,.4);
+    box-shadow: 0 10px 24px rgba(0,0,0,.45), 0 0 0 1px rgba(255,255,255,.3);
   }
   #ghost b {
-    position: absolute; right: -13px; top: -13px; min-width: 28px; height: 28px; border-radius: 14px; padding: 0 8px;
-    display: flex; align-items: center; justify-content: center; font-size: 16px; font-weight: 800; color: #201400;
-    background: linear-gradient(#FFE27A, #FFB020); box-shadow: 0 4px 12px rgba(0,0,0,.5);
+    position: absolute; right: -11px; top: -11px; min-width: 24px; height: 24px; border-radius: 12px; padding: 0 7px;
+    display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 700; color: #1a1406;
+    background: #F2B93B;
   }
   #pointer { position: absolute; left: 0; top: 0; width: 26px; height: 38px; overflow: visible; transform-origin: 0 0; }
 
-  /* A Mac's screen. */
+  /* A Mac's screen, as the Mac photographed it. */
   .display {
-    position: relative; width: 1920px; height: 1080px; border-radius: 26px; overflow: hidden; background: #000;
-    box-shadow: 0 0 0 10px #101014, 0 0 0 12px rgba(255,255,255,.16), 0 60px 120px rgba(0,0,0,.65),
-                0 0 160px rgba(122,47,232,.45);
+    position: relative; width: 1920px; height: 1080px; border-radius: 14px; overflow: hidden; background: #000;
+    box-shadow: 0 0 0 2px rgba(255,255,255,.12), 0 30px 80px rgba(0,0,0,.5);
   }
   .display img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; visibility: hidden; }
 
-  /* Words. */
-  #shade { background: linear-gradient(rgba(7,7,24,0) 500px, rgba(7,7,24,.93) 612px, #070718 720px); }
-  #caption { position: absolute; left: 56px; bottom: 34px; width: 900px; }
-  #caption h1 {
-    margin: 0; font-family: "Inter Display", "Inter", sans-serif; font-weight: 700; font-size: 44px;
-    letter-spacing: -.02em; line-height: 1.1; white-space: nowrap;
-  }
-  #caption h1 span { display: inline-block; white-space: pre; }
-  #caption p { margin: 10px 0 0; font-size: 20px; font-weight: 500; color: rgba(255,255,255,.72); white-space: nowrap; }
-  .hot {
-    background: linear-gradient(90deg, #FFE96B, #FFA41C); -webkit-background-clip: text; background-clip: text;
-    color: transparent;
-  }
-  .cool {
-    background: linear-gradient(90deg, #7CC4FF, #B49CFF); -webkit-background-clip: text; background-clip: text;
-    color: transparent;
-  }
-  #brand {
-    position: absolute; right: 44px; bottom: 34px; display: flex; align-items: center; gap: 11px;
-    font-family: "Inter Display", "Inter", sans-serif; font-weight: 700; font-size: 24px; letter-spacing: -.01em;
-  }
-  #brand svg { width: 40px; height: 40px; filter: drop-shadow(0 6px 14px rgba(0,0,0,.5)); }
-  #callout {
-    position: absolute; left: 0; top: 0; padding: 18px 30px 20px; border-radius: 22px; text-align: center;
-    background: linear-gradient(135deg, rgba(63,160,255,.94), rgba(122,47,232,.94));
-    box-shadow: 0 24px 70px rgba(0,0,0,.6), 0 0 0 1px rgba(255,255,255,.25) inset, 0 0 90px rgba(79,91,240,.65);
-    transform-origin: 50% 100%;
-  }
-  #callout b { display: block; font-family: "Inter Display", "Inter", sans-serif; font-size: 76px; font-weight: 800; letter-spacing: -.03em; line-height: 1; }
-  #callout span { display: block; margin-top: 8px; font-size: 19px; font-weight: 600; color: rgba(255,255,255,.88); }
-  #chips { position: absolute; left: 56px; bottom: 150px; display: flex; gap: 10px; }
-  .chip {
-    font-size: 17px; font-weight: 650; padding: 8px 15px; border-radius: 999px; white-space: nowrap;
-    background: rgba(30,30,58,.82); border: 1px solid rgba(255,255,255,.28); backdrop-filter: blur(14px);
-    box-shadow: 0 10px 30px rgba(0,0,0,.5);
-  }
-  #newbadge {
-    position: absolute; left: 56px; bottom: 150px; font-size: 15px; font-weight: 800; letter-spacing: .07em;
-    text-transform: uppercase; padding: 7px 15px; border-radius: 999px; color: #201400;
-    background: linear-gradient(90deg, #FFE96B, #FFA41C); box-shadow: 0 8px 28px rgba(255,164,28,.35);
-    transform-origin: 0 50%;
+  /* The line below the pictures, and the key that is pressed. */
+  #band { top: 600px; height: 120px; background: #111214; }
+  #caption {
+    position: absolute; left: 56px; top: 600px; height: 120px; width: 1000px; display: flex; align-items: center;
+    font-size: 30px; font-weight: 500; letter-spacing: -.01em; white-space: nowrap;
   }
   .key {
-    position: absolute; right: 86px; top: 470px;
-    min-width: 64px; height: 60px; padding: 0 16px; border-radius: 13px; display: flex;
-    align-items: center; justify-content: center; font-size: 24px; font-weight: 700; color: #1b1b22;
-    background: linear-gradient(#ffffff, #d9dbe4);
-    box-shadow: 0 5px 0 #9ea2b3, 0 16px 34px rgba(0,0,0,.55);
+    position: absolute; right: 56px; top: 630px;
+    min-width: 58px; height: 52px; padding: 0 16px; border-radius: 9px; display: flex;
+    align-items: center; justify-content: center; font-size: 21px; font-weight: 600; color: #ececee;
+    background: #2b2c31; border: 1px solid #45464d; border-bottom-width: 4px;
   }
 
   /* The beginning and the end. */
   #intro, #outro { display: flex; align-items: center; justify-content: center; flex-direction: column; }
-  .lockup { display: flex; align-items: center; gap: 44px; }
-  .lockup svg { width: 230px; height: 230px; overflow: visible; filter: drop-shadow(0 30px 60px rgba(0,0,0,.55)); }
-  .wordmark {
-    font-family: "Inter Display", "Inter", sans-serif; font-weight: 800; font-size: 132px; letter-spacing: -.045em;
-    line-height: 1; white-space: nowrap;
-  }
-  .wordmark span { display: inline-block; }
-  .line { margin-top: 40px; font-size: 33px; font-weight: 500; color: rgba(255,255,255,.82); white-space: nowrap; }
-  .line span { display: inline-block; white-space: pre; }
-  .ring { position: absolute; border-radius: 50%; border: 3px solid rgba(255,225,120,.9); }
-  #systems { display: flex; gap: 16px; margin-top: 38px; }
-  #systems div {
-    font-size: 23px; font-weight: 650; padding: 11px 24px; border-radius: 999px;
-    background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.24);
-  }
-  #where { margin-top: 30px; font-size: 22px; font-weight: 500; color: rgba(255,255,255,.6); letter-spacing: .01em; }
-  #flash { background: radial-gradient(circle at 50% 46%, #fff, rgba(255,240,190,.75) 35%, rgba(255,255,255,0) 72%); opacity: 0; }
-  #veil { background: #070718; opacity: 0; }
+  .lockup { display: flex; align-items: center; gap: 28px; }
+  .lockup svg { width: 120px; height: 120px; }
+  .wordmark { font-weight: 700; font-size: 84px; letter-spacing: -.03em; line-height: 1; }
+  .line { margin-top: 34px; font-size: 30px; font-weight: 400; color: #b4b5bb; white-space: nowrap; }
+  #where { margin-top: 14px; font-size: 24px; font-weight: 400; color: #8d8e95; }
 </style>
 
 <div id="film">
-  <div class="layer" id="back">
-    <div class="glow" id="glow1"></div>
-    <div class="glow" id="glow2"></div>
-    <div class="glow" id="glow3"></div>
-  </div>
-  <div class="layer" id="streaks"></div>
-
   <div class="layer" id="stage">
-    <div id="cam"><div class="tilt" id="tilt">
+    <div id="cam">
       <div class="window">
         <div class="bar"><img id="baricon" alt="">Anything<div class="buttons"><i class="min"></i><i class="max"></i><i class="x"></i></div></div>
         <div class="shots" id="shots"></div>
-        <div class="mark" id="mark1"></div><div class="tag" id="tag1"></div>
-        <div class="mark" id="mark2"></div><div class="tag" id="tag2"></div>
+        <div class="mark" id="mark1"></div>
+        <div class="mark" id="mark2"></div>
       </div>
       <div id="fmwin">
         <div class="bar"><svg viewBox="0 0 24 24"><path fill="#76b6ff" d="M2 6a2 2 0 0 1 2-2h5l2 2.3h9a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/></svg>For the accountant<div class="buttons"><i class="min"></i><i class="max"></i><i class="x"></i></div></div>
         <div class="fmshots" id="fmshots"></div>
         <div class="mark" id="fmark1"></div><div class="mark" id="fmark2"></div><div class="mark" id="fmark3"></div>
-        <div class="tag" id="ftag">3 copies</div>
       </div>
       <div id="ghost"><b>3</b></div>
       <svg id="pointer" viewBox="0 0 26 38"><path d="M1.5 1.5v28.2l7-6.6 4.6 10.6 5.2-2.2-4.6-10.4h9.8z" fill="#fff" stroke="#111" stroke-width="1.8" stroke-linejoin="round"/></svg>
-    </div></div>
-    <div id="mcam"><div class="tilt" id="mtilt">
+    </div>
+    <div id="mcam">
       <div class="display" id="display"></div>
-    </div></div>
+    </div>
   </div>
 
-  <div class="layer" id="shade"></div>
+  <div class="layer" id="band"></div>
   <div class="layer" id="words">
-    <div id="chips"></div>
-    <div id="newbadge">New in 0.4</div>
-    <div id="callout"><b>0.5 ms</b><span>to search 41,223 files</span></div>
     <div class="key" id="key"></div>
-    <div id="caption"><h1></h1><p></p></div>
-    <div id="brand"></div>
+    <div id="caption"></div>
   </div>
 
   <div class="layer" id="intro">
-    <div class="lockup"><div id="intrologo"></div><div class="wordmark" id="introname"></div></div>
-    <div class="line" id="introline"></div>
+    <div class="lockup"><div id="intrologo"></div><div class="wordmark">Anything</div></div>
+    <div class="line">Find files by name or by what they contain.</div>
   </div>
   <div class="layer" id="outro">
-    <div class="lockup"><div id="outrologo"></div><div class="wordmark" id="outroname"></div></div>
-    <div id="systems"><div>Linux</div><div>Windows</div><div>macOS</div></div>
-    <div id="where">Free and open source &nbsp;·&nbsp; github.com/prash-p/anything</div>
+    <div class="lockup"><div id="outrologo"></div><div class="wordmark">Anything</div></div>
+    <div class="line">For Linux, Windows and macOS. Free and open source.</div>
+    <div id="where">github.com/prash-p/anything</div>
   </div>
-  <div class="layer" id="flash"></div>
-  <div class="layer" id="veil"></div>
 </div>
 
 <script>
@@ -229,6 +152,11 @@
 const film = window.film || { logo: "", small: "", linux: {}, mac: {}, macWindow: null, macScreen: null };
 const $ = (id) => document.getElementById(id);
 
+// The time the first search took, as the program shows it in the picture
+// "budget-6" (bottom left of the window). The line below says it again,
+// so it has to be what that picture shows.
+const FIRST_SEARCH = "13 results in 1.4 ms";
+
 // ---------------------------------------------------------------- the time
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const ease = {
@@ -236,8 +164,6 @@ const ease = {
   out: (k) => 1 - Math.pow(1 - k, 3),
   in: (k) => k * k * k,
   both: (k) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2),
-  back: (k) => 1 + 2.70158 * Math.pow(k - 1, 3) + 1.70158 * Math.pow(k - 1, 2),
-  spring: (k) => 1 - Math.exp(-6.5 * k) * Math.cos(11 * k),
 };
 // From a to b between two times.
 const move = (t, t0, t1, a, b, how = ease.both) => a + (b - a) * how(clamp((t - t0) / (t1 - t0)));
@@ -259,65 +185,18 @@ function along(t, points) {
 }
 
 // -------------------------------------------------------------- the icon
-function icon(into, parts) {
+function icon(into) {
   const drawing = new DOMParser().parseFromString(film.logo, "image/svg+xml").documentElement;
-  // The colours are defined once for the page; the parts get classes.
+  // The gradients are defined once for the page.
   if (document.querySelector("#film svg defs")) drawing.querySelector("defs").remove();
-  for (const part of drawing.querySelectorAll("[id]")) {
-    if (part.closest("defs")) continue;
-    part.setAttribute("class", part.id);
-    part.removeAttribute("id");
-  }
   drawing.removeAttribute("width");
   drawing.removeAttribute("height");
-  const made = document.importNode(drawing, true);
-  $(into).appendChild(made);
-  if (!parts) return made;
-  const pick = (name) => made.querySelector("." + name);
-  return { all: made, tile: pick("tile-of-the-icon"), lines: [...pick("lines-of-text").children],
-           glass: pick("magnifier"), bolt: pick("the-bolt") };
+  for (const part of drawing.querySelectorAll("[id]")) if (!part.closest("defs")) part.removeAttribute("id");
+  $(into).appendChild(document.importNode(drawing, true));
 }
-function letters(into, text) {
-  for (const letter of text) {
-    const span = document.createElement("span");
-    span.textContent = letter;
-    $(into).appendChild(span);
-  }
-  return [...$(into).children];
-}
-const introIcon = icon("intrologo", true);
-const outroIcon = icon("outrologo", true);
-icon("brand");
-$("brand").appendChild(document.createTextNode("Anything"));
+icon("intrologo");
+icon("outrologo");
 $("baricon").src = "data:image/svg+xml;base64," + btoa(film.small);
-const introName = letters("introname", "Anything");
-const outroName = letters("outroname", "Anything");
-$("introline").innerHTML = ["Find any file ", "<b class=hot>the moment</b> ", "you start typing."]
-  .map((part) => `<span>${part}</span>`).join("");
-const introLine = [...$("introline").children];
-// The parts of the icon move about their own middles.
-for (const drawn of [introIcon, outroIcon]) {
-  drawn.bolt.style.transformBox = drawn.glass.style.transformBox = "fill-box";
-  drawn.bolt.style.transformOrigin = drawn.glass.style.transformOrigin = "50% 50%";
-}
-
-// The icon is put together: the tile, the magnifier, the lines of text
-// that fly in, and the bolt that strikes at `strike`.
-function assemble(drawn, t, start) {
-  const u = t - start;
-  drawn.tile.style.opacity = move(u, 0, 0.3, 0, 1, ease.out);
-  drawn.all.style.transform = `scale(${move(u, 0, 0.75, 0.3, 1, ease.spring)}) rotate(${move(u, 0, 0.7, -14, 0, ease.out)}deg)`;
-  drawn.glass.style.opacity = move(u, 0.3, 0.6, 0, 1);
-  drawn.glass.style.transform = `translate(${move(u, 0.3, 0.85, 150, 0, ease.back)}px, ${move(u, 0.3, 0.85, 150, 0, ease.back)}px) scale(${move(u, 0.3, 0.85, 0.6, 1, ease.back)})`;
-  drawn.lines.forEach((line, n) => {
-    const from = 0.55 + [0.06, 0, 0.12, 0.18][n];
-    line.style.opacity = move(u, from, from + 0.12, 0, 1);
-    line.style.transform = `translateX(${move(u, from, from + 0.4, -620, 0, ease.out)}px)`;
-  });
-  drawn.bolt.style.opacity = u < 1.02 ? 0 : 1;
-  drawn.bolt.style.transform = `scale(${move(u, 1.02, 1.5, 2.6, 1, ease.spring)}) rotate(${move(u, 1.02, 1.3, -18, 0, ease.out)}deg)`;
-  return start + 1.05;   // when the bolt strikes
-}
 
 // ----------------------------------------------------------- the pictures
 function pictures(into, set) {
@@ -357,9 +236,15 @@ const current = (list, t) => {
 };
 
 // ---------------------------------------------------------- what happens
-// The times of the scenes: what every version could do, what 0.4 added
-// (rank to recent), and the Mac.
-const S = { instant: 4.1, page: 12.6, scans: 20.2, mistakes: 27.6, power: 31.6, rank: 37.6 };
+// The times of the scenes: searching, the page, scans, a mistake, the
+// syntax; what is opened coming first, several at once, dragging out,
+// recent searches; the Mac.
+const S = { instant: 2.9 };
+S.page = S.instant + 8.5;
+S.scans = S.instant + 16.1;
+S.mistakes = S.instant + 23.5;
+S.power = S.instant + 27.5;
+S.rank = S.instant + 33.5;
 S.several = S.rank + 6.2;
 S.drag = S.several + 6.4;
 S.recent = S.drag + 7.6;
@@ -373,17 +258,18 @@ const hasMenu = "menu" in film.mac;
 const hasDock = Boolean(film.macDock);
 const hasDark = "dark-receipt-picture" in film.mac;
 const tMenu = macTyped + 2.6;
-const tDock = tMenu + (hasMenu ? 2.4 : 0);
+const tDock = tMenu + (hasMenu ? 2.6 : 0);
 const tDark = tDock + (hasDock ? 2.5 : 0.2);
 if (hasMenu) macReel.push([tMenu + 0.75, "menu"], [tDock + 0.1, "light-budget-page"]);
 macReel.push([tDark, hasDark ? "dark-receipt-picture" : "light-receipt-picture"]);
 S.end = tDark + 3.7;
-const LENGTH = S.end + 5.9;
+const LENGTH = S.end + 5;
 
 reel.push([0, "start"]);
 typed(reel, film.linux, "budget", S.instant + 2.0, 0.27);
 reel.push([S.page + 2.1, "budget-page"]);
-[2, 3, 4, 5].forEach((match, n) => reel.push([S.page + 4.1 + n * 0.75, `budget-match-${match}`]));
+const matches = [0, 1, 2, 3].map((n) => S.page + 4.1 + n * 0.75);
+[2, 3, 4, 5].forEach((match, n) => reel.push([matches[n], `budget-match-${match}`]));
 reel.push([S.scans - 0.35, blank("receipt")]);
 const receiptTyped = typed(reel, film.linux, "receipt", S.scans + 0.5, 0.115);
 reel.push([receiptTyped + 0.45, "receipt-picture"]);
@@ -397,8 +283,8 @@ at = typed(reel, film.linux, "phrase", at + 0.95, 0.036);
 at = typed(reel, film.linux, "wildcard", at + 0.6, 0.045);
 at = typed(reel, film.linux, "date", at + 0.6, 0.03);
 
-// New in 0.4. What is opened comes first: the second of two names that
-// match as well is opened, and leads the next time.
+// What is opened comes first: the second of two names that match as well
+// is opened, and leads the next time.
 const R = S.rank, V = S.several, D = S.drag, H = S.recent;
 reel.push([R - 0.2, blank("rank")]);
 const rankTyped = typed(reel, film.linux, "rank", R + 0.35, 0.1);
@@ -428,20 +314,21 @@ reel.push([up + 0.05, "recent"], [downs[3] + 0.05, "recent-chosen"], [star + 0.0
 
 // The camera: which point of the window (x, y, counted from the corner of
 // its title bar) is where on the film (ax, ay), and how large (scale).
-const view = (x, y, scale, ax = 640, ay = 320) => [ax - x * scale, ay - y * scale, scale];
-const WHOLE = view(590, 377, 0.84, 640, 338);
-const LIST = view(440, 218, 1.3, 640, 300);
-const TIME = view(190, 731, 2.35, 470, 420);
-const PAGE = view(800, 372, 1.14, 640, 316);
-const PHOTO = view(880, 470, 1.22, 640, 330);
-const BOTH = view(590, 300, 1.0, 640, 300);
-const MENU = view(290, 360, 1.5, 640, 300);
+// What is looked at stays above the line at the bottom (y 600).
+const view = (x, y, scale, ax = 640, ay = 300) => [ax - x * scale, ay - y * scale, scale];
+const WHOLE = view(590, 377, 0.74, 640, 300);
+const LIST = view(440, 218, 1.3, 640, 290);
+const TIME = view(190, 731, 2.35, 470, 400);
+const PAGE = view(800, 372, 1.14, 640, 296);
+const PHOTO = view(880, 470, 1.22, 640, 310);
+const BOTH = view(590, 300, 1.0, 640, 290);
+const MENU = view(290, 360, 1.5, 640, 290);
 // The three chosen rows and the word that they were copied.
-const COPIED = view(480, 440, 0.9, 640, 290);
+const COPIED = view(480, 440, 0.9, 640, 280);
 // The window and the file manager beside it, then the folder.
-const DESK = view(930, 377, 0.6, 640, 300);
-const FOLDER = view(1549, 330, 1.3, 640, 290);
-const SEARCHES = view(330, 200, 1.3, 640, 280);
+const DESK = view(930, 377, 0.6, 640, 296);
+const FOLDER = view(1549, 330, 1.3, 640, 280);
+const SEARCHES = view(330, 200, 1.3, 640, 270);
 const camera = [
   [0, WHOLE],
   [S.instant + 0.9, WHOLE], [S.instant + 1.8, LIST],
@@ -459,29 +346,28 @@ const camera = [
   [dropped + 0.45, DESK], [dropped + 1.3, FOLDER],
   [H - 0.6, FOLDER], [H + 0.3, SEARCHES],
   [again - 0.1, SEARCHES], [again + 0.6, LIST],
-  [S.mac - 0.6, LIST], [S.mac + 0.3, WHOLE],
+  [S.mac - 1.1, LIST], [S.mac - 0.1, WHOLE],
 ];
 
-// Words under the pictures: [from, to, title, line below]. In a title,
-// *…* is set in gold and _…_ in blue.
+// The line below the pictures: [from, to, what is happening].
 const captions = [
-  [S.instant + 0.5, S.instant + 5.2, "Results on *every keystroke.*", "Type, and the list is already there."],
-  [S.instant + 5.4, S.page - 0.25, "*Half a millisecond.*", "The time is the one the program shows, for a home folder of 41,223 files."],
-  [S.page + 0.1, S.page + 2.6, "Names _and_ contents, *together.*", "One box for file names, folders and the text inside documents."],
-  [S.page + 2.9, S.scans - 0.3, "It shows *the page.*", "Every match is marked where it is written. F3 steps to the next."],
-  [S.scans + 0.1, receiptTyped + 0.9, "Reads *scans and photos,* too.", "Scanned letters, receipts, screenshots: text recognition is built in."],
-  [receiptTyped + 1.1, S.mistakes - 0.3, "Found *in a photograph.*", "IMG_2291.jpg is a picture. Anything read the receipt in it."],
-  [S.mistakes + 0.1, S.power - 0.25, "Forgives *typing mistakes.*", "“recieve” finds “receive”, and says so."],
-  [S.power + 0.05, R - 0.3, "*Powerful* when you need it.", "Filters, phrases, exclusions, wildcards, dates, regular expressions."],
-  [R + 0.05, opened + 0.55, "What you open *comes first.*", "Anything remembers the files you open from it. Here: the annual report."],
-  [opened + 0.75, V - 0.25, "Next time, *it leads.*", "Of matches that are as good, what you open often and lately is listed first."],
-  [V + 0.05, menuAt - 0.15, "Several at once, *as in a file manager.*", "Ctrl or Shift with a click, Shift with the arrow keys, Ctrl+A for all."],
-  [menuAt + 0.05, copiedAt - 0.2, "One menu *for all of them.*", "Open them, show them in their folder, or move them to the trash."],
-  [copiedAt + 0.05, D - 0.25, "Copy *the files themselves.*", "Ctrl+C, then paste them into a folder, an email or a chat."],
-  [D + 0.1, dropped + 0.1, "Drag them *out of the window.*", "Into a folder, an email, a chat or an editor, on every system."],
-  [dropped + 0.3, H - 0.25, "Copied, *never moved.*", "The files stay where they are: Anything offers a copy or a link, nothing else."],
-  [H + 0.05, star - 0.2, "Recent searches, *one key away.*", "↑ in the empty search box, or the clock beside it. Enter searches again."],
-  [star + 0.05, S.mac - 0.3, "Keep the ones you need: *a star.*", "Saved searches stay at the top of that list until the star comes off."],
+  [S.instant + 0.5, S.instant + 5.2, "Results come up with every letter you type."],
+  [S.instant + 5.4, S.page - 0.25, `${FIRST_SEARCH}, among 41,223 files.`],
+  [S.page + 0.1, S.page + 2.6, "One search covers file names and the text inside files."],
+  [S.page + 2.9, S.scans - 0.3, "The preview shows the page. F3 goes to the next match."],
+  [S.scans + 0.1, receiptTyped + 0.9, "Text in scans and photos is searched as well."],
+  [receiptTyped + 1.1, S.mistakes - 0.3, "This match is in a photo of a receipt."],
+  [mistakeTyped - 0.2, S.power - 0.25, "Nothing matches “recieve”, so it shows “receive”."],
+  [S.power + 0.05, R - 0.3, "Filters, quoted phrases, exclusions, wildcards and dates."],
+  [R + 0.05, opened + 0.55, "Open a file from the results with Enter…"],
+  [opened + 0.75, V - 0.25, "…and it is listed first the next time."],
+  [V + 0.05, menuAt - 0.15, "Ctrl or Shift and a click selects several, as in a file manager."],
+  [menuAt + 0.05, copiedAt - 0.2, "The menu acts on all the selected files."],
+  [copiedAt + 0.05, D - 0.25, "Ctrl+C copies the files, to paste into a folder or an email."],
+  [D + 0.1, dropped + 0.1, "They can also be dragged out of the window."],
+  [dropped + 0.3, H - 0.25, "They are copied. The originals stay where they were."],
+  [H + 0.05, star - 0.2, "↑ in the empty search box lists recent searches."],
+  [star + 0.05, S.mac - 0.3, "Ctrl+D keeps a search at the top of that list."],
 ];
 
 // The Mac. Its pictures are of the whole screen; the camera is given in
@@ -489,13 +375,13 @@ const captions = [
 // small.
 const M = film.macScreen || { w: 1920, h: 1080 };
 const MW = film.macWindow || { x: 0, y: 31, w: M.w, h: M.h - 121 };
-const letters_ = Math.max(1, MW.w / 1180);
+const letters = Math.max(1, MW.w / 1180);
 $("display").style.width = M.w + "px";
 $("display").style.height = M.h + "px";
-const mview = (x, y, scale, ax = 640, ay = 320) => [ax - x * scale, ay - y * scale, scale];
-const MAC_WHOLE = mview(M.w / 2, M.h / 2, Math.min(1090 / M.w, 610 / M.h), 640, 318);
-const MAC_LIST = mview(MW.x + MW.w * 0.34, MW.y + MW.h * 0.3, 1.3 / letters_, 640, 292);
-const MAC_PAGE = mview(MW.x + MW.w * 0.66, MW.y + MW.h * 0.48, 1.12 / letters_, 640, 312);
+const mview = (x, y, scale, ax = 640, ay = 300) => [ax - x * scale, ay - y * scale, scale];
+const MAC_WHOLE = mview(M.w / 2, M.h / 2, Math.min(1060 / M.w, 560 / M.h), 640, 300);
+const MAC_LIST = mview(MW.x + MW.w * 0.34, MW.y + MW.h * 0.3, 1.3 / letters, 640, 286);
+const MAC_PAGE = mview(MW.x + MW.w * 0.66, MW.y + MW.h * 0.48, 1.12 / letters, 640, 300);
 const MAC_BAR = mview(M.w - 270, 96, 1.45, 800, 230);
 // The icon in the Dock: where the Dock said it is.
 const DOCK = film.macDock || { x: M.w / 2, y: M.h - 70, w: 60, h: 60 };
@@ -508,30 +394,30 @@ const macCamera = [
   [tDark + 0.4, MAC_WHOLE], [tDark + 1.2, MAC_WHOLE], [tDark + 2.1, MAC_PAGE],
 ];
 captions.push(
-  [S.mac + 0.2, macTyped + 0.9, "And *on the Mac.*", "A real application for macOS, on Apple’s processors and on Intel’s."],
-  [macTyped + 1.1, tMenu + 0.1, "The same search, *the same speed.*", "The page, the marks, the keys: everything the other systems have."],
+  [S.mac + 0.2, macTyped + 0.9, "It also runs on macOS, on Apple silicon and Intel Macs."],
+  [macTyped + 1.1, tMenu + 0.1, "The same search and preview as on the other systems."],
 );
-if (hasMenu) captions.push([tMenu + 0.3, tDock - 0.1, "At home in *the menu bar.*", "Option+Shift+Space brings the window up from anywhere."]);
-if (hasDock) captions.push([tDock + 0.2, tDark - 0.2, "And in *the Dock.*", "A click on the icon brings the window back."]);
-captions.push([tDark + 0.1, S.end - 0.3, "Light or dark, *scans included.*", "On a Mac the text in pictures is read by macOS itself."]);
+if (hasMenu) captions.push([tMenu + 0.3, tDock - 0.1, "It sits in the menu bar. Option+Shift+Space brings it up."]);
+if (hasDock) captions.push([tDock + 0.2, tDark - 0.2, "A click on its icon in the Dock brings the window back."]);
+captions.push([tDark + 0.1, S.end - 0.3, "It follows the system’s light or dark appearance."]);
 
-// Yellow frames around things in the window: [from, to, x, y, w, h, label, which].
+// Frames around things in the window: [from, to, x, y, w, h, which].
 const marks = [
-  [S.page + 0.6, S.page + 2.2, 34, 103, 124, 22, "in the name", 1],
-  [S.page + 1.0, S.page + 2.2, 34, 322, 660, 24, "inside the file", 2],
-  [mistakeTyped + 0.5, S.power - 0.3, 10, 70, 352, 24, "", 1],
-  [S.instant + 5.5, S.page - 0.5, 245, 687, 46, 20, "", 2],
-  [opened - 0.15, opened + 0.6, 6, 150, 698, 46, "opened", 1],
-  [againTyped + 0.5, V - 0.3, 6, 100, 698, 46, "first now", 2],
-  [copiedAt + 0.15, D - 0.2, 535, 645, 109, 29, "", 2],
-  [star + 0.25, again - 0.1, 14, 88, 632, 27, "saved", 1],
+  [S.instant + 5.5, S.page - 0.5, 245, 687, 46, 20, 2],
+  [S.page + 0.6, S.page + 2.2, 34, 103, 124, 22, 1],
+  [S.page + 1.0, S.page + 2.2, 34, 322, 660, 24, 2],
+  [mistakeTyped + 0.5, S.power - 0.3, 10, 70, 352, 24, 1],
+  [opened - 0.15, opened + 0.6, 6, 150, 698, 46, 1],
+  [againTyped + 0.5, V - 0.3, 6, 100, 698, 46, 2],
+  [copiedAt + 0.15, D - 0.2, 535, 645, 109, 29, 2],
+  [star + 0.25, again - 0.1, 14, 88, 632, 27, 1],
 ];
 // The same in the folder, around the three that arrived: [x, y, w, h].
 const arrived = [[172, 3, 66, 82], [357, 3, 71, 82], [442, 3, 88, 82]];
 const arrivedShown = [dropped + 1.3, H - 0.6];
 // Keys that are pressed: what is written on them, and when.
 const presses = [
-  ["F3", [0, 1, 2, 3].map((n) => S.page + 4.1 + n * 0.75)],
+  ["F3", matches],
   ["Enter", [opened]],
   ["Ctrl + click", picked],
   ["Ctrl+C", [copiedAt]],
@@ -543,56 +429,18 @@ const presses = [
 // The drag: from the third line of the list to the middle of the folder,
 // in the coordinates of the window (x, y from the corner of its title bar).
 const FROM = [150, 247], TO = [1549, 423];
-// Kinds of documents, shown while the page is.
-const kinds = ["PDF", "Word", "Excel", "PowerPoint", "OpenDocument", "EPUB", "HTML", "source code"];
-for (const kind of kinds) {
-  const chip = document.createElement("div");
-  chip.className = "chip";
-  chip.textContent = kind;
-  $("chips").appendChild(chip);
-}
-const chips = [...$("chips").children];
-// Moments at which the picture changes with a bang: light, and lines that
-// rush past.
-const bangs = [S.instant, S.page, S.scans, S.mistakes, S.power, S.rank, S.several, S.drag, S.recent, S.mac, S.end];
-const streaks = [];
-for (let i = 0; i < 26; i++) {
-  const streak = document.createElement("div");
-  streak.className = "streak" + (i % 5 === 0 ? " gold" : "");
-  $("streaks").appendChild(streak);
-  // (Numbers that look scattered, and are the same every time.)
-  const r = (n) => { const x = Math.sin((i + 1) * 12.9898 * n) * 43758.5453; return x - Math.floor(x); };
-  streaks.push({ el: streak, y: 30 + r(1) * 660, w: 160 + r(2) * 420, late: r(3) * 0.25, fast: 0.8 + r(4) * 0.7 });
-}
 
-function words(title) {
-  return title.split(/(\*[^*]+\*|_[^_]+_)/).filter(Boolean).flatMap((part) => {
-    const kind = part[0] === "*" ? "hot" : part[0] === "_" ? "cool" : "";
-    const text = kind ? part.slice(1, -1) : part;
-    return text.split(/(?<= )/).map((word) => [word, kind]);
-  });
-}
 let captionShown = -1;
 function caption(t) {
   const index = captions.findIndex(([from, to]) => t >= from && t < to);
   const box = $("caption");
   if (index < 0) { box.style.opacity = 0; captionShown = -1; return; }
-  const [from, to, title, below] = captions[index];
+  const [from, to, text] = captions[index];
   if (index !== captionShown) {
     captionShown = index;
-    box.querySelector("h1").innerHTML = words(title)
-      .map(([word, kind]) => `<span${kind ? ` class=${kind}` : ""}>${word}</span>`).join("");
-    box.querySelector("p").textContent = below;
+    box.textContent = text;
   }
-  box.style.opacity = move(t, to - 0.25, to, 1, 0);
-  [...box.querySelectorAll("h1 span")].forEach((word, n) => {
-    const start = from + n * 0.055;
-    word.style.opacity = move(t, start, start + 0.25, 0, 1, ease.out);
-    word.style.transform = `translateY(${move(t, start, start + 0.45, 34, 0, ease.back)}px)`;
-  });
-  const line = box.querySelector("p");
-  line.style.opacity = move(t, from + 0.35, from + 0.7, 0, 1, ease.out);
-  line.style.transform = `translateX(${move(t, from + 0.35, from + 0.8, -24, 0, ease.out)}px)`;
+  box.style.opacity = shown(t, from, from + 0.3, to - 0.25, to);
 }
 
 function show(set, name) {
@@ -605,184 +453,86 @@ function show(set, name) {
   return seen;
 }
 
+// A frame drawn around a box, in the coordinates of the window.
+function frame(element, on, x, y, w, h) {
+  Object.assign(element.style, { left: x - 5 + "px", top: y + 34 - 5 + "px",
+    width: w + 10 + "px", height: h + 10 + "px", opacity: on });
+}
+
 // Everything, at the time t (seconds). Answers once the pictures that are
 // to be seen are ready to be drawn.
 window.seek = async function (t) {
-  // Behind everything.
-  // The light behind everything stands still: a gradient that drifts has
-  // to be written again with every picture, in patches that show, and one
-  // that rests is written once.
-  const d = 3.4;
-  $("glow1").style.transform = `translate(${-380 + 90 * Math.sin(d * 0.31)}px, ${-520 + 60 * Math.cos(d * 0.27)}px)`;
-  $("glow2").style.transform = `translate(${560 + 110 * Math.cos(d * 0.23)}px, ${60 + 70 * Math.sin(d * 0.29)}px)`;
-  $("glow3").style.transform = `translate(${240 + 260 * Math.sin(d * 0.19 + 1)}px, ${180 + 90 * Math.cos(d * 0.21)}px)`;
-
-  // The beginning: the icon, the name, what it is for.
-  const strike = assemble(introIcon, t, 0.25);
-  const away = move(t, 3.45, 4.05, 0, 1, ease.in);
-  $("intro").style.opacity = 1 - away;
-  $("intro").style.transform = `scale(${1 + away * 0.25})`;
-  $("intro").style.visibility = t < 4.1 ? "visible" : "hidden";
-  introName.forEach((letter, n) => {
-    const start = 1.25 + n * 0.045;
-    letter.style.opacity = move(t, start, start + 0.2, 0, 1, ease.out);
-    letter.style.transform = `translateY(${move(t, start, start + 0.55, 70, 0, ease.back)}px)`;
-  });
-  introLine.forEach((part, n) => {
-    const start = 2.0 + n * 0.22;
-    part.style.opacity = move(t, start, start + 0.3, 0, 1, ease.out);
-    part.style.transform = `translateY(${move(t, start, start + 0.4, 22, 0, ease.out)}px)`;
-  });
+  // The beginning: the icon, the name, what it is for; there from the
+  // first picture, so that a player shows it before the video starts.
+  const intro = 1 - move(t, 2.1, 2.5, 0, 1, ease.in);
+  $("intro").style.opacity = intro;
+  $("intro").style.visibility = intro > 0 ? "visible" : "hidden";
 
   // The program on Linux.
   const [x, y, scale] = along(t, camera);
-  const enter = move(t, S.instant - 0.15, S.instant + 0.95, 0, 1, ease.out);
-  const leave = move(t, S.mac - 0.1, S.mac + 0.6, 0, 1, ease.in);
-  $("cam").style.transform = `translate(${x - leave * 1500}px, ${y + (1 - enter) * 620}px) scale(${scale})`;
-  $("cam").style.opacity = Math.min(move(t, S.instant - 0.15, S.instant + 0.35, 0, 1), 1 - move(t, S.mac + 0.2, S.mac + 0.6, 0, 1));
-  $("cam").style.visibility = t > S.instant - 0.2 && t < S.mac + 0.65 ? "visible" : "hidden";
-  const lean = (1 - enter) + leave * 0.6;
-  // A little life while it is looked at whole.
-  const sway = Math.sin(t * 0.9) * 1.1 * (1 - clamp((scale - 0.84) / 0.3));
-  $("tilt").style.transform = `perspective(2200px) rotateX(${lean * 26}deg) rotateY(${lean * -22 + sway - leave * 20}deg)`;
+  $("cam").style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+  const linuxOn = Math.min(move(t, S.instant - 0.35, S.instant + 0.05, 0, 1, ease.out), move(t, S.mac - 0.1, S.mac + 0.4, 1, 0));
+  $("cam").style.opacity = linuxOn;
+  $("cam").style.visibility = linuxOn > 0 ? "visible" : "hidden";
   const seen = [show(linux, current(reel, t))];
-  for (const [from, to, mx, my, mw, mh, label, which] of marks) {
-    const mark = $("mark" + which), tag = $("tag" + which);
-    if (t < from - 0.05 || t > to + 0.3) continue;
-    const on = shown(t, from, from + 0.35, to, to + 0.25);
-    const grow = move(t, from, from + 0.45, 14, 0, ease.out);
-    Object.assign(mark.style, { left: mx - 5 - grow + "px", top: my + 34 - 5 - grow + "px",
-      width: mw + 10 + 2 * grow + "px", height: mh + 10 + 2 * grow + "px", opacity: on });
-    Object.assign(tag.style, { left: mx + mw + 14 + "px", top: my + 34 - 2 + "px",
-      opacity: label ? on : 0, transform: `translateX(${move(t, from + 0.1, from + 0.5, -16, 0, ease.out)}px)` });
-    tag.textContent = label;
-  }
   for (const which of [1, 2]) {
-    if (!marks.some(([from, to, , , , , , w]) => w === which && t >= from - 0.05 && t <= to + 0.3)) {
-      $("mark" + which).style.opacity = 0;
-      $("tag" + which).style.opacity = 0;
-    }
+    const mark = marks.find(([from, to, , , , , w]) => w === which && t >= from && t <= to + 0.25);
+    if (!mark) { $("mark" + which).style.opacity = 0; continue; }
+    const [from, to, mx, my, mw, mh] = mark;
+    frame($("mark" + which), shown(t, from, from + 0.25, to, to + 0.25), mx, my, mw, mh);
   }
-
-  // The time it took, large.
-  const calloutOn = shown(t, S.instant + 5.7, S.instant + 6.2, S.page - 0.6, S.page - 0.3);
-  $("callout").style.opacity = calloutOn;
-  $("callout").style.transform = `translate(700px, 170px) scale(${move(t, S.instant + 5.7, S.instant + 6.5, 0.4, 1, ease.spring)}) rotate(${move(t, S.instant + 5.7, S.instant + 6.3, -7, 0, ease.out)}deg)`;
-
-  // The kinds of documents.
-  chips.forEach((chip, n) => {
-    const from = S.page + 3.5 + n * 0.11;
-    chip.style.opacity = shown(t, from, from + 0.3, S.scans - 0.6, S.scans - 0.35);
-    chip.style.transform = `translateY(${move(t, from, from + 0.5, 26, 0, ease.back)}px)`;
-  });
-  // The key being pressed, if one is: F3 that steps from match to match,
-  // and the others.
-  const key = $("key");
-  const pressing = presses.find(([, times]) => t >= times[0] - 0.5 && t <= times[times.length - 1] + 0.9);
-  key.style.opacity = 0;
-  if (pressing) {
-    const [label, times] = pressing;
-    const press = times.filter((time) => t >= time - 0.12).pop();
-    key.textContent = label;
-    key.style.opacity = shown(t, times[0] - 0.5, times[0] - 0.2, times[times.length - 1] + 0.6, times[times.length - 1] + 0.9);
-    const down = press === undefined ? 0 : shown(t, press - 0.1, press, press + 0.08, press + 0.3);
-    key.style.transform = `translateY(${down * 5}px) scale(${1 - down * 0.06})`;
-    key.style.boxShadow = `0 ${5 - down * 4}px 0 #9ea2b3, 0 16px 34px rgba(0,0,0,.55), 0 0 ${down * 40}px rgba(255,200,61,${down})`;
-  }
-
-  // What is new in 0.4: said so while it is shown.
-  const fresh = shown(t, R - 0.1, R + 0.35, S.mac - 0.5, S.mac - 0.2);
-  $("newbadge").style.opacity = fresh;
-  $("newbadge").style.transform = `scale(${move(t, R - 0.1, R + 0.55, 0.6, 1, ease.back)})`;
 
   // The file manager beside the window, the hand that drags, and what
   // arrived in the folder.
   const fm = Math.min(move(t, D - 0.2, D + 0.6, 0, 1, ease.out), 1 - move(t, H - 0.7, H - 0.15, 0, 1, ease.in));
   $("fmwin").style.visibility = fm > 0 ? "visible" : "hidden";
   $("fmwin").style.opacity = fm;
-  $("fmwin").style.transform = `translateX(${(1 - fm) * 160}px)`;
-  // (Lit up while it is over the folder.)
-  const over = shown(t, carried[1] - 0.2, carried[1], dropped, dropped + 0.35);
-  $("fmwin").style.boxShadow = `0 0 0 1px rgba(255,255,255,.14), 0 40px 90px rgba(0,0,0,.6), 0 0 100px rgba(122,47,232,.4), 0 0 0 ${over * 3}px rgba(255,200,61,${over}), 0 0 ${over * 60}px rgba(255,180,40,${over * 0.6})`;
   if (fm > 0) seen.push(show(files, current(filesReel, t)));
   const k = move(t, carried[0], carried[1], 0, 1, ease.both);
-  const hand = [FROM[0] + (TO[0] - FROM[0]) * k, FROM[1] + (TO[1] - FROM[1]) * k - Math.sin(k * Math.PI) * 90];
+  const hand = [FROM[0] + (TO[0] - FROM[0]) * k, FROM[1] + (TO[1] - FROM[1]) * k - Math.sin(k * Math.PI) * 60];
   const pointer = shown(t, pressed - 0.4, pressed - 0.15, dropped + 0.6, dropped + 0.9);
-  const click = shown(t, pressed - 0.08, pressed, pressed + 0.12, pressed + 0.3) +
-    shown(t, dropped - 0.05, dropped, dropped + 0.05, dropped + 0.25);
   $("pointer").style.opacity = pointer;
   $("pointer").style.visibility = pointer > 0 ? "visible" : "hidden";
-  $("pointer").style.transform = `translate(${hand[0]}px, ${hand[1]}px) scale(${(1 - click * 0.15) / scale})`;
-  const carry = Math.min(move(t, pressed + 0.05, carried[0] + 0.05, 0, 1, ease.out), 1 - move(t, dropped, dropped + 0.3, 0, 1, ease.in));
+  $("pointer").style.transform = `translate(${hand[0]}px, ${hand[1]}px) scale(${1 / scale})`;
+  const carry = Math.min(move(t, pressed + 0.05, carried[0] + 0.05, 0, 1, ease.out), 1 - move(t, dropped, dropped + 0.2, 0, 1, ease.in));
   const ghost = $("ghost");
   ghost.style.visibility = carry > 0 ? "visible" : "hidden";
-  ghost.style.opacity = carry * 0.92;
+  ghost.style.opacity = carry * 0.9;
   ghost.style.backgroundImage = film.linux["drag-1"] ? `url("${film.linux["drag-1"]}")` : "none";
   ghost.style.backgroundPosition = "0 -198px";
-  // Taken up from its place in the list; into the folder at the end.
-  const lift = move(t, pressed, carried[0] + 0.2, 0, 1, ease.out);
-  const sink = move(t, dropped, dropped + 0.3, 0, 1, ease.in);
-  ghost.style.transform = `translate(${hand[0] - 150 + lift * 12}px, ${hand[1] - 15 + lift * 14}px) scale(${1 - sink * 0.5})`;
-  ghost.style.transformOrigin = "150px 15px";
+  ghost.style.transform = `translate(${hand[0] - 138}px, ${hand[1] - 1}px)`;
   arrived.forEach(([fx, fy, fw, fh], n) => {
-    const from = arrivedShown[0] + n * 0.12;
-    const on = shown(t, from, from + 0.35, arrivedShown[1], arrivedShown[1] + 0.25);
-    const grow = move(t, from, from + 0.45, 12, 0, ease.out);
-    Object.assign($("fmark" + (n + 1)).style, { left: fx - 5 - grow + "px", top: fy + 34 - 5 - grow + "px",
-      width: fw + 10 + 2 * grow + "px", height: fh + 10 + 2 * grow + "px", opacity: on });
+    frame($("fmark" + (n + 1)), shown(t, arrivedShown[0], arrivedShown[0] + 0.25, arrivedShown[1], arrivedShown[1] + 0.25), fx, fy, fw, fh);
   });
-  const tagged = shown(t, arrivedShown[0] + 0.4, arrivedShown[0] + 0.75, arrivedShown[1], arrivedShown[1] + 0.25);
-  Object.assign($("ftag").style, { left: "318px", top: 34 + 102 + "px", opacity: tagged,
-    transform: `translate(-50%, ${move(t, arrivedShown[0] + 0.4, arrivedShown[0] + 0.8, 12, 0, ease.out)}px)` });
 
   // The Mac.
   const [mx, my, mscale] = along(t, macCamera);
-  const menter = move(t, S.mac + 0.05, S.mac + 1.0, 0, 1, ease.out);
-  const mleave = move(t, S.end - 0.35, S.end + 0.2, 0, 1, ease.in);
-  $("mcam").style.transform = `translate(${mx + (1 - menter) * 1500}px, ${my + mleave * 500}px) scale(${mscale})`;
-  $("mcam").style.opacity = 1 - mleave;
-  $("mcam").style.visibility = t > S.mac && t < S.end + 0.25 ? "visible" : "hidden";
-  const msway = Math.sin(t * 0.9) * 1.2 * (1 - clamp((mscale - 0.57) / 0.2));
-  $("mtilt").style.transform = `perspective(2600px) rotateY(${(1 - menter) * 30 + msway}deg) rotateX(${mleave * 18}deg)`;
-  seen.push(show(mac, current(macReel, t)));
+  $("mcam").style.transform = `translate(${mx}px, ${my}px) scale(${mscale})`;
+  const macOn = Math.min(move(t, S.mac - 0.1, S.mac + 0.4, 0, 1), move(t, S.end - 0.4, S.end, 1, 0));
+  $("mcam").style.opacity = macOn;
+  $("mcam").style.visibility = macOn > 0 ? "visible" : "hidden";
+  if (macOn > 0) seen.push(show(mac, current(macReel, t)));
 
-  // Words, and the name in the corner.
+  // The line below, and the key being pressed, if one is.
   caption(t);
-  $("shade").style.opacity = shown(t, S.instant + 0.9, S.instant + 1.7, S.end - 0.3, S.end);
-  $("brand").style.opacity = shown(t, S.instant + 0.4, S.instant + 1.0, S.end - 0.3, S.end);
+  const key = $("key");
+  const pressing = presses.find(([, times]) => t >= times[0] - 0.5 && t <= times[times.length - 1] + 0.9);
+  key.style.opacity = 0;
+  if (pressing) {
+    const [label, times] = pressing;
+    const press = times.filter((time) => t >= time - 0.1).pop();
+    key.textContent = label;
+    key.style.opacity = shown(t, times[0] - 0.5, times[0] - 0.25, times[times.length - 1] + 0.6, times[times.length - 1] + 0.9);
+    const down = press === undefined ? 0 : shown(t, press - 0.08, press, press + 0.08, press + 0.2);
+    key.style.transform = `translateY(${down * 3}px)`;
+    key.style.borderBottomWidth = 4 - down * 3 + "px";
+    key.style.background = down > 0.5 ? "#3a3b41" : "#2b2c31";
+  }
 
   // The end.
-  const endStrike = assemble(outroIcon, t, S.end + 0.15);
-  $("outro").style.visibility = t >= S.end ? "visible" : "hidden";
-  outroName.forEach((letter, n) => {
-    const start = S.end + 0.95 + n * 0.04;
-    letter.style.opacity = move(t, start, start + 0.2, 0, 1, ease.out);
-    letter.style.transform = `translateY(${move(t, start, start + 0.55, 70, 0, ease.back)}px)`;
-  });
-  [...$("systems").children].forEach((system, n) => {
-    const start = S.end + 1.9 + n * 0.16;
-    system.style.opacity = move(t, start, start + 0.25, 0, 1, ease.out);
-    system.style.transform = `translateY(${move(t, start, start + 0.5, 30, 0, ease.back)}px) scale(${move(t, start, start + 0.5, 0.8, 1, ease.back)})`;
-  });
-  $("where").style.opacity = move(t, S.end + 2.7, S.end + 3.2, 0, 1, ease.out);
-  $("veil").style.opacity = move(t, LENGTH - 0.45, LENGTH - 0.05, 0, 1);
-
-  // Light: where the bolts strike, and a little at every change of scene.
-  let light = 0;
-  for (const time of [strike, endStrike]) light = Math.max(light, t >= time ? 0.9 * Math.exp(-(t - time) * 5.5) : 0);
-  for (const time of bangs) light = Math.max(light, 0.22 * Math.exp(-Math.abs(t - time) * 9));
-  $("flash").style.opacity = light;
-  // Lines that rush past at every change of scene.
-  for (const streak of streaks) {
-    let on = 0, place = 0;
-    for (const time of [strike - 0.55, ...bangs.map((bang) => bang - 0.3), endStrike - 0.55]) {
-      const k = (t - time - streak.late) / (0.75 / streak.fast);
-      if (k > 0 && k < 1) { on = Math.sin(k * Math.PI); place = k; }
-    }
-    streak.el.style.opacity = on * 0.8;
-    streak.el.style.width = streak.w + "px";
-    streak.el.style.transform = `translate(${-streak.w + place * (1280 + 2 * streak.w)}px, ${streak.y}px)`;
-  }
+  const outro = move(t, S.end, S.end + 0.5, 0, 1, ease.out);
+  $("outro").style.opacity = outro;
+  $("outro").style.visibility = outro > 0 ? "visible" : "hidden";
 
   await Promise.all(seen.filter(Boolean).map((picture) => picture.decode().catch(() => {})));
   await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));

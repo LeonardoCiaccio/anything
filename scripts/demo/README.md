@@ -35,9 +35,9 @@ window, which is photographed before and after.
    ```
 
    Needs `Xvfb`, Openbox, `xdotool`, ImageMagick, Tesseract and PCManFM.
-   The time of the first search is said again in large letters in the
-   video (`callout` in `video/video.html`): it has to be the time that
-   the picture `budget-6` shows.
+   The time of the first search is said again in the line below the
+   picture (`FIRST_SEARCH` in `video/video.html`): it has to be the time
+   that the picture `budget-6` shows, at the bottom left of the window.
 
 3. **The pictures on a Mac.** `scripts/demo/mac-shots.sh` does the same on
    a Mac. The CI workflow runs it on GitHub's Macs when it is started by
@@ -67,7 +67,25 @@ window, which is photographed before and after.
 
 What the video says and when is at the top of the script in
 `video/video.html`: the times of the scenes (`S`), what is typed (`reel`),
-where the camera looks (`camera`), the words below (`captions`), the
+where the camera looks (`camera`), the line below (`captions`), the
 frames around things (`marks`) and the keys that are pressed
-(`presses`). The scenes from `S.rank` to `S.recent` show what version
-0.4 added. The icon in it is read from `assets/logo.svg`.
+(`presses`). The icon in it is read from `assets/logo.svg`.
+
+## What it does and does not do
+
+The video shows the program, goes closer to what is happening in it, and
+says in one plain line what that is. Everything else was taken out, and
+should stay out:
+
+- The camera moves only to follow something: the list as it is typed
+  into, the time, the page, the menu, the folder. It does not sway, tilt
+  or fly in.
+- No light behind the pictures, no flashes or lines rushing past at a
+  change of scene, no letters that bounce in. A scene begins with a fade.
+- No colours the program does not have: a plain dark background, and
+  frames in the yellow the program marks matches with, without a glow.
+- No badges ("new in 0.4"), labels on the frames, logo in the corner or
+  numbers in bubbles: the time is shown where the program shows it.
+- One literal sentence per scene, about what the person sees and can do;
+  not a slogan, and not how the program or the video was made.
+- A key is drawn only while it is pressed, as nothing else shows it.
