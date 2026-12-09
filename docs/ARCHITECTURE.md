@@ -711,6 +711,9 @@ takes notes.
   about the clipboard to the window with the keyboard that once kept the
   second window from coming. The drags under Wayland end with one out of
   a window that was closed and asked for again.
+  `scripts/windows/window-test.ps1` closes and asks again on the CI
+  machine for Windows, where nobody who works on Anything can try it; on
+  a Mac `scripts/mac/window-test.sh` has done so all along.
 
 - The AppImage is tested by starting it: `scripts/linux/appimage-test.sh`
   takes one as `packaging/linux/appimage.sh` writes it, looks at what is

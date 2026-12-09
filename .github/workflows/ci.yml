@@ -262,6 +262,15 @@ jobs:
           cargo build --locked --config .github/cargo-ci.toml -p anything -p anything-cli
           if ($LASTEXITCODE -ne 0) { exit 1 }
           scripts/drag/windows-test.ps1 target/debug "$env:RUNNER_TEMP/drag"
+      # The window closed and asked for again on Windows, where it is
+      # hidden and shown.
+      - name: The window on Windows, closed and asked for again
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          cargo build --locked --config .github/cargo-ci.toml -p anything -p anything-cli
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          scripts/windows/window-test.ps1 target/debug "$env:RUNNER_TEMP/drag/window"
       - name: Keep the pictures of the drags
         if: ${{ !cancelled() && runner.os != 'macOS' }}
         uses: actions/upload-artifact@v7
