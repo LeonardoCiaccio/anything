@@ -436,7 +436,17 @@ The window is an immediate-mode egui application.
   - `wayland.rs` joins the toolkit's connection with a queue of its own,
     as the clipboard library does, to hear the serial of the last press
     of the button — a drag has to be started with it — and hands the
-    compositor a data source and a small picture.
+    compositor a data source and a small picture. It joins once, with the
+    first window, and stays until the program ends, through all the
+    windows that Wayland makes of one (see *Hiding* below): a data device
+    cannot be given back safely. The compositor tells every data device
+    of a program what is on the clipboard, in an object that it numbers
+    itself; told to a device that this side has let go of, the object is
+    never made here, the two sides disagree about the numbers from then
+    on, and the connection ends ("not a valid new object id") — the
+    toolkit's connection, so that no window could be made any more. A
+    window that goes only takes what was known of it along: the surface
+    under the pointer, the press, the drag.
   - `windows.rs` asks the shell for the object that stands for the files,
     the one a folder window drags, and lets the shell run the drag. That
     is a call that returns when the drag is over, and hands out the
@@ -497,7 +507,9 @@ none, `main` blocks on the queue.
   returns early while hidden and nothing asks again: an idle hidden window
   costs no processor time. Wayland has no hidden windows: there the window
   is really closed, `eframe::run_native` returns, and `main` calls it again
-  for the next request (the event loop is reused).
+  for the next request (the event loop is reused, and with it the
+  connection to the compositor: whatever else the program keeps on that
+  connection has to outlast the windows, as `dragout/wayland.rs` does).
 - **macOS** (`mac.rs`). An application there is more than its window: it
   has the menu bar, an icon in the Dock, and is talked to by the system in
   Apple events. So on macOS the program always has a window, also when it
@@ -689,6 +701,16 @@ takes notes.
   pointer of the CI machines, into a window made with Windows Forms and
   one made with AppKit. CI runs all three after the tests and keeps their
   screenshots.
+
+- That the window comes back is tested by closing it and asking for it
+  again, five times over: `scripts/linux/window-test.sh` does it under X11
+  (the window is hidden and shown) and under Wayland (each time a new
+  window), on screens that nobody sees. The Wayland half has a keyboard
+  (`wtype`) and something on the clipboard (`wl-copy`): a screen without
+  them is not what a desk is like, and it was what a compositor says
+  about the clipboard to the window with the keyboard that once kept the
+  second window from coming. The drags under Wayland end with one out of
+  a window that was closed and asked for again.
 
 - The AppImage is tested by starting it: `scripts/linux/appimage-test.sh`
   takes one as `packaging/linux/appimage.sh` writes it, looks at what is
