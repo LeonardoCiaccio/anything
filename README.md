@@ -146,7 +146,9 @@ cd anything-<version>-linux-x86_64
 
 However they arrive, the programs need nothing beyond the usual desktop
 libraries (X11 or Wayland, OpenGL or Vulkan), which are those of your
-system: the AppImage brings none of its own.
+system: the AppImage brings none of its own. They are built on Ubuntu 22.04
+and so run where the C library is that one's or newer (glibc 2.35, in
+distributions since 2022), and not where it is another, as on Alpine.
 
 ### macOS
 
