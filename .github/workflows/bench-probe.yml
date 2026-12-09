@@ -141,7 +141,7 @@ jobs:
           text = open(found[0], encoding="utf-8-sig", errors="replace").read()
           print(found, len(text.splitlines()), "lines")
           for line in text.splitlines():
-              if re.search(r"content|^folder|ntfs_volume|refs_volume|auto_include|instance|^index|^db_", line):
+              if re.search(r"^content_indexing|^folders=|volume", line):
                   print("   ", line[:300])
 
           def write(changes):
@@ -171,10 +171,11 @@ jobs:
               "folders": '"' + corpus.replace("\\", "\\\\") + '"',
           }
           kinds = "*.rs;*.py;*.json;*.md;*.toml;*.h;*.lock;*.rst;*.xml;*.c;*.stderr;*.yml;*.txt;*.yaml;*.s"
+          on = {"content_indexing_enabled": "1", "content_indexing_include_only_files": kinds}
           for label, more in (
-              ("names", {}),
-              ("contents", {"content": "1", "content_include_only_files": kinds}),
-              ("contents again", {"content": "1", "content_include_only_files": kinds}),
+              ("contents", on),
+              ("contents again", on),
+              ("every file", {**on, "content_indexing_include_only_files": ""}),
           ):
               write({**base, **more})
               started = start()
@@ -187,8 +188,10 @@ jobs:
               print("  content:spawn_blocking", ask("-get-result-count", "content:spawn_blocking"))
               print("  content:spawn_blocking", ask("-get-result-count", "content:spawn_blocking"))
               print("  content:tokio", ask("-get-result-count", "content:tokio"))
+              print("  content:<spawn blocking>", ask("-get-result-count", 'content:"spawn blocking"'))
+              print("  after the searches", usage(handle), flush=True)
               stop()
               print("  database", os.path.getsize(db) / 1e6 if os.path.exists(db) else None, "MB", flush=True)
               for line in open(ini, encoding="utf-8-sig", errors="replace").read().splitlines():
-                  if re.search(r"^content|^folders=", line):
+                  if re.search(r"^content_indexing|^folders=", line):
                       print("     ", line[:300])
