@@ -1,5 +1,22 @@
 # What changed
 
+## 0.4.1
+
+- **An AppImage for Linux.** `anything-…-linux-x86_64.AppImage` is the
+  whole program in one file that runs on any distribution of the last few
+  years (the README says which): allow it to run (`chmod +x`), start it,
+  and delete it to be rid of it. Nothing is installed.
+  - `anything-cli` is in the same file: a link to the file by that name
+    runs it.
+  - **Start Anything when I sign in** starts the file where it is.
+  - A new version is installed with a click, as for the other downloads:
+    the file is replaced where it is — from the next version on, as this
+    is the first one there is an AppImage of.
+  - The programs that Anything opens your files in are not told that they
+    belong to an AppImage, and do not keep it mounted after Anything has
+    ended.
+- Nothing else changed in the programs.
+
 ## 0.4.0
 
 - **What you open comes first.** Among results that match equally well, the

@@ -252,12 +252,14 @@ pub fn settings_section(ui: &mut Ui, updater: &Updater, palette: &Palette) -> Op
         ));
     } else if updater.installation().kind().is_none() {
         ui.add_space(2.0);
-        ui.label(small(
+        let why = if crate::appimage::image().is_some() {
+            "This AppImage is a file, or is in a folder, that you may not change, so \
+             Anything announces new versions and leaves installing them to you."
+        } else {
             "This copy of Anything was not installed by its setup program or its \
              install.sh, so it announces new versions and leaves installing them to you."
-                .to_string(),
-            palette.faint,
-        ));
+        };
+        ui.label(small(why.to_string(), palette.faint));
     }
     action
 }

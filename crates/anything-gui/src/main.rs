@@ -3,6 +3,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod appimage;
 mod desktop;
 mod dragout;
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -196,6 +197,8 @@ fn main() -> ExitCode {
     // reads the file table of a drive, and as extraction worker.
     anything_core::ntfs::run_if_helper();
     anything_core::worker::run_if_worker();
+    // Before there are threads: it changes the environment.
+    appimage::take_note();
 
     let raw_args: Vec<String> = std::env::args()
         .skip(1)

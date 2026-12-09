@@ -78,8 +78,11 @@ impl fmt::Display for Version {
 pub enum Kind {
     /// The setup program for Windows.
     Installer,
-    /// The archive for Linux, with its `install.sh`.
+    /// An archive: for Linux the programs with their `install.sh`, for a
+    /// Mac the application.
     Archive,
+    /// The AppImage for Linux.
+    AppImage,
 }
 
 impl Kind {
@@ -87,6 +90,7 @@ impl Kind {
         match text {
             "installer" => Some(Kind::Installer),
             "archive" => Some(Kind::Archive),
+            "appimage" => Some(Kind::AppImage),
             _ => None,
         }
     }
@@ -329,6 +333,11 @@ pub mod testing {
                     "url": format!("{base}/anything-{version}.tar.gz"),
                     "size": archive.len(), "sha256": sha256_hex(archive),
                 },
+                {
+                    "platform": "linux-x86_64", "kind": "appimage",
+                    "url": format!("{base}/anything-{version}.AppImage"),
+                    "size": archive.len(), "sha256": sha256_hex(archive),
+                },
                 // One download for both kinds of Mac.
                 {
                     "platform": "macos-aarch64", "kind": "archive",
@@ -511,6 +520,31 @@ mod tests {
             release.notes.as_deref(),
             Some("https://example.org/notes/v9.8.7")
         );
+    }
+
+    #[test]
+    fn a_system_may_have_downloads_of_more_than_one_kind() {
+        let signer = Signer::new();
+        let manifest = manifest("0.3.0", "https://example.org/d", b"setup", b"archive");
+        let signature = signer.sign(&manifest);
+        let release = read_release(&manifest, Some((&[signer.key()][..], &signature))).unwrap();
+        let url = |kind| {
+            release
+                .package_for("linux-x86_64", kind)
+                .map(|package| package.url.as_str())
+        };
+        assert_eq!(
+            url(Kind::Archive),
+            Some("https://example.org/d/anything-0.3.0.tar.gz")
+        );
+        assert_eq!(
+            url(Kind::AppImage),
+            Some("https://example.org/d/anything-0.3.0.AppImage")
+        );
+        assert_eq!(url(Kind::Installer), None);
+        assert!(release
+            .package_for("windows-x86_64", Kind::AppImage)
+            .is_none());
     }
 
     #[test]

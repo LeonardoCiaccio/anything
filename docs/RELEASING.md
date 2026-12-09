@@ -13,6 +13,7 @@ what has to be set up once so that it arrives signed.
   the "Apple could not verify" notice
 - [winget](#winget) — once, so that `winget install prash-p.Anything`
   installs each release on Windows
+- [The AppImage](#the-appimage) — nothing to set up; what it is made of
 - [What has been tried, and what has not](#what-has-been-tried-and-what-has-not)
 
 Nothing here is required. Without an update key the programs announce new
@@ -44,7 +45,7 @@ The workflow (`.github/workflows/release.yml`):
 | Job | Does |
 | --- | --- |
 | Check before building | version, tag and changelog agree; the update key and its secret belong together |
-| Build for Linux | on Ubuntu 22.04, so that the programs also run on older systems; `.tar.gz` and `.deb` |
+| Build for Linux | on Ubuntu 22.04, so that the programs also run on older systems; `.tar.gz`, `.AppImage` and `.deb` |
 | Build for Windows | `anything.exe`, `anything-cli.exe` |
 | Build for macOS | on a Mac: the programs for Apple's processors and for Intel's, joined into one; `Anything.app`, signed (and notarized, if that is set up), as a `.dmg` and a `.tar.gz` |
 | Package and publish | signs the Windows programs, builds the `.zip` and the installer and signs it, writes `SHA256SUMS.txt`, writes and signs `latest.json`, publishes |
@@ -63,7 +64,9 @@ https://github.com/prash-p/anything/releases/latest/download/latest.json.minisig
 
 `latest.json` is written by `packaging/release-manifest.py`: the version, the
 address of the release's page, and for each download that a program can
-install by itself its address, size and SHA-256. `latest.json.minisig` is its
+install by itself its address, size and SHA-256 — the setup program for
+Windows, the archive and the AppImage for Linux, the archive for macOS; a
+copy asks for the kind that it came from. `latest.json.minisig` is its
 signature, made by `packaging/sign-update.sh`. GitHub sends `latest/download`
 on to the newest release that is neither a draft nor a pre-release, so a
 release becomes *the* new version the moment it is published.
@@ -375,6 +378,42 @@ python3 packaging/winget/manifest.py 0.3.0 anything-0.3.0-windows-x64-setup.exe 
 
 in a fork of the catalogue, and a pull request from there.
 
+## The AppImage
+
+`packaging/linux/appimage.sh` makes the AppImage from the same two programs
+as the archive: it lays them out as an application folder (`AppRun`, the
+menu entry, the icons), packs that into a SquashFS image with `mksquashfs`,
+and puts the *runtime* in front of it — the small program that mounts the
+image when the file is started. Nothing has to be set up for it, and no
+other tool of the AppImage project is involved.
+
+The runtime is not built here. It is the one that the AppImage project
+releases, [type2-runtime](https://github.com/AppImage/type2-runtime), and
+the script fetches it by the name of a dated release and uses it only if
+its SHA-256 is the one written in the script, so that every release of
+Anything is made with a runtime that somebody chose. To move to a later
+one:
+
+1. Pick a dated release there (not `continuous`, whose files change).
+2. Download `runtime-x86_64` and `runtime-aarch64` with their `.sig` files,
+   and check them against the project's key, `signing-pubkey.asc` in that
+   repository:
+
+   ```sh
+   gpg --import signing-pubkey.asc
+   gpg --verify runtime-x86_64.sig runtime-x86_64
+   ```
+
+3. Put the name of the release and the two checksums (`sha256sum`) into
+   `packaging/linux/appimage.sh`, and rehearse a release without
+   publishing.
+
+An AppImage carries no signature of its own that anything here checks:
+what an installed copy believes is, as for every other download, the
+SHA-256 in the signed `latest.json`. The image also names no place to
+update from for the general tools that update AppImages; Anything looks
+for its new versions itself.
+
 ## What has been tried, and what has not
 
 - Replacing an installed copy by a newer one, from the click to the new
@@ -386,6 +425,18 @@ in a fork of the catalogue, and a pull request from there.
   certificate it should not accept, is tested on GitHub's Windows machines
   with every push (`the_real_feed_can_be_asked`; the second half only says
   something while those test servers can be reached).
+- The AppImage has been made the way the workflow makes it and used on
+  Ubuntu 24.04, on a screen that nobody sees (X11): started mounted and
+  started unpacking itself, as the application and as the command line
+  tool; ticked to start when signing in, which wrote the path of the image;
+  and replacing itself by a newer one, from the click to the new version
+  running under the old name, both ways, against a release served from the
+  same computer and signed with a key made for the trial.
+  `scripts/linux/appimage-test.sh` repeats the first half of that with
+  every push that changes code, and on the image of every run of the
+  Release workflow. **Nobody has used it at a desktop yet**, on Wayland, or
+  on another distribution; what it needs there is what the archive needs,
+  since the programs in it are the same.
 - Signing with a certificate from a file has been run with a self-made
   certificate: both programs, the uninstaller inside the installer, and the
   installer, with a timestamp, all verified afterwards.

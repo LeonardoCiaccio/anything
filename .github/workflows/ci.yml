@@ -4,9 +4,10 @@ on:
   # Not for changes that the tests cannot tell apart: documentation and the
   # files that only matter when a release is packaged. Some files under
   # packaging/ are more than that: the key that is built into the program,
-  # the script that the program runs to replace itself on Linux, and what
-  # makes the application for a Mac and describes a release, which the
-  # tests there use to let the application replace itself.
+  # the script that the program runs to replace itself on Linux, what makes
+  # the AppImage there, and what makes the application for a Mac and
+  # describes a release, which the tests there use to let the application
+  # replace itself.
   push:
     branches: [main]
     paths:
@@ -231,6 +232,16 @@ jobs:
             python3-gi gir1.2-gtk-3.0 python3-pyqt5 sway grim jq
           cargo build --locked --config .github/cargo-ci.toml -p anything -p anything-cli
           scripts/drag/linux-test.sh target/debug "$RUNNER_TEMP/drag"
+      # The AppImage for Linux, put together as a release puts it together
+      # and started the way its user starts it: mounted and unpacking
+      # itself, as the application and as the command line tool.
+      - name: The AppImage for Linux
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          sudo apt-get install -y -q --no-install-recommends squashfs-tools fuse3 desktop-file-utils
+          cargo build --locked --config .github/cargo-ci.toml -p anything -p anything-cli
+          image=$(ANYTHING_BIN_DIR=target/debug packaging/linux/appimage.sh "$RUNNER_TEMP/appimage")
+          scripts/linux/appimage-test.sh "$image" "$RUNNER_TEMP/appimage/said"
       - name: Dragging files out of the window on Windows
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: pwsh

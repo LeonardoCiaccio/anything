@@ -92,6 +92,18 @@ jobs:
           test "$(./target/release/anything-cli --version)" = "anything-cli $VERSION"
       - name: Archive
         run: packaging/linux/package.sh dist
+      # One file that holds both programs and runs where it is put: made,
+      # and then started the way its user starts it.
+      - name: AppImage
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends squashfs-tools
+          image=$(packaging/linux/appimage.sh dist)
+          test "$image" = "dist/anything-$VERSION-linux-x86_64.AppImage"
+          ls -l "$image"
+          scripts/linux/appimage-test.sh "$image" "$RUNNER_TEMP/appimage"
       - name: Debian package
         run: |
           cargo install cargo-deb --version 3.8.0 --locked

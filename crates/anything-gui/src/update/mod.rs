@@ -211,6 +211,18 @@ impl Installer for SystemInstaller {
                     &self.restart_args,
                 )
             }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Installation::AppImage(image) => {
+                let staged = install::stage_image(file, image, version)?;
+                install::run_replace_image(
+                    &staged,
+                    image,
+                    &work.join("install.log"),
+                    &self.restart_args,
+                )
+            }
+            #[cfg(not(all(unix, not(target_os = "macos"))))]
+            Installation::AppImage(_) => Err("not on this system".to_string()),
             Installation::Other => {
                 Err("this copy of the program is not one that replaces itself".to_string())
             }

@@ -15,6 +15,10 @@
 //!   the bundle in it is asked for its version, and a small script waits
 //!   for this program to end, puts the new bundle in the place of the old
 //!   one and opens it.
+//! * **An AppImage on Linux, in a folder that can be written.** The new
+//!   image is put next to the old one and asked for its version, and a
+//!   small script gives it the name of the old one, waits for this program
+//!   to end and starts the image again.
 //! * **Anything else** — a package of the distribution, an unpacked
 //!   archive, a build from the source — is not touched: whoever put the
 //!   program there knows how to replace it. The new version is announced,
@@ -24,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use super::feed::{Kind, Version};
+use crate::appimage::Image;
 
 /// How this copy of the program came to be where it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +42,9 @@ pub enum Installation {
     /// This application bundle on a Mac, which can be replaced.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     MacBundle(PathBuf),
+    /// This AppImage on Linux, which can be replaced.
+    #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+    AppImage(Image),
     /// Something this program does not replace by itself.
     Other,
 }
@@ -50,6 +58,17 @@ impl Installation {
         #[cfg(windows)]
         if is_windows_setup(&exe, registered_folder().as_deref()) {
             return Installation::WindowsSetup;
+        }
+        // Before the question about a prefix, and instead of it: in an
+        // image the program lies as it does under a prefix, in a folder
+        // that is gone when the program ends.
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Some(image) = crate::appimage::image() {
+            return if image_can_be_replaced(&image.path) {
+                Installation::AppImage(image.clone())
+            } else {
+                Installation::Other
+            };
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         if let Some(prefix) = linux_prefix(&exe) {
@@ -68,6 +87,7 @@ impl Installation {
         match self {
             Installation::WindowsSetup => Some(Kind::Installer),
             Installation::LinuxPrefix(_) | Installation::MacBundle(_) => Some(Kind::Archive),
+            Installation::AppImage(_) => Some(Kind::AppImage),
             Installation::Other => None,
         }
     }
@@ -84,6 +104,7 @@ pub fn file_name(version: Version, kind: Kind) -> String {
     match kind {
         Kind::Installer => format!("anything-{version}-setup.exe"),
         Kind::Archive => format!("anything-{version}.tar.gz"),
+        Kind::AppImage => format!("anything-{version}.AppImage"),
     }
 }
 
@@ -149,6 +170,14 @@ pub fn linux_prefix(exe: &Path) -> Option<PathBuf> {
     // manager's to replace, even for somebody who may write there.
     let packaged = prefix == Path::new("/usr");
     (layout && !packaged && can_write(bin) && can_write(exe)).then(|| prefix.to_path_buf())
+}
+
+/// Can this user put another file in the place of the image at `image`?
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+pub fn image_can_be_replaced(image: &Path) -> bool {
+    image
+        .parent()
+        .is_some_and(|folder| can_write(folder) && can_write(image))
 }
 
 /// The name of the application bundle in the archive of a release.
@@ -282,7 +311,7 @@ pub fn check_unpacked(folder: &Path, version: Version) -> Result<(), String> {
             return Err(format!("the download has no {name}"));
         }
     }
-    says_version(&folder.join("anything"), version)
+    says_version(&folder.join("anything"), version, &[])
 }
 
 /// The same question for the archive of an application bundle.
@@ -294,12 +323,98 @@ pub fn check_unpacked_bundle(folder: &Path, version: Version) -> Result<(), Stri
             return Err(format!("the download has no {BUNDLE}/Contents/{name}"));
         }
     }
-    says_version(&contents.join("MacOS/anything"), version)
+    says_version(&contents.join("MacOS/anything"), version, &[])
 }
 
-fn says_version(program: &Path, version: Version) -> Result<(), String> {
+/// Where the new image waits, next to the one at `image` that it is to
+/// replace: in the same folder, so that taking its place is one step that
+/// happens entirely or not at all, and under a name that file managers do
+/// not show.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+pub fn staged_image(image: &Path) -> Option<PathBuf> {
+    let mut name = std::ffi::OsString::from(".");
+    name.push(image.file_name()?);
+    name.push(".new");
+    Some(image.with_file_name(name))
+}
+
+/// Put the downloaded image `file` next to the one it is to replace, to be
+/// run by whoever may run that one, and ask it the question that
+/// [`check_unpacked`] asks. Returns where it waits; nothing is left there
+/// when the answer is no.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn stage_image(file: &Path, image: &Image, version: Version) -> Result<PathBuf, String> {
+    if !is_appimage(file) {
+        return Err("the download is not an AppImage".to_string());
+    }
+    stage_program(file, image, version)
+}
+
+/// What [`stage_image`] does, whatever kind of program `file` is.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn stage_program(file: &Path, image: &Image, version: Version) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let staged = staged_image(&image.path).ok_or("the image has no name")?;
+    let stage = || -> std::io::Result<()> {
+        // Not through a link that somebody left under that name.
+        let _ = std::fs::remove_file(&staged);
+        std::fs::copy(file, &staged)?;
+        let mode = std::fs::metadata(&image.path)?.permissions().mode();
+        std::fs::set_permissions(
+            &staged,
+            std::fs::Permissions::from_mode(mode & 0o777 | 0o500),
+        )
+    };
+    let checked = stage()
+        .map_err(|e| {
+            format!(
+                "the new version could not be put next to {} ({e})",
+                image.path.display()
+            )
+        })
+        .and_then(|()| says_version(&staged, version, &image_environment(image)));
+    match checked {
+        Ok(()) => Ok(staged),
+        Err(why) => {
+            let _ = std::fs::remove_file(&staged);
+            Err(why)
+        }
+    }
+}
+
+/// What an image is started with here, besides what this program was
+/// started with: unpacked, where this one had to be.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+fn image_environment(image: &Image) -> Vec<(&'static str, &'static str)> {
+    if image.unpacked {
+        vec![(crate::appimage::UNPACK, "1")]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Does a file begin the way AppImages of the kind that is released do: a
+/// program for Linux with the mark of the format in it?
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+pub fn is_appimage(file: &Path) -> bool {
+    use std::io::Read;
+    let mut start = [0u8; 11];
+    std::fs::File::open(file)
+        .and_then(|mut file| file.read_exact(&mut start))
+        .is_ok()
+        && start.starts_with(b"\x7fELF")
+        && start.ends_with(b"AI\x02")
+}
+
+fn says_version(
+    program: &Path,
+    version: Version,
+    environment: &[(&str, &str)],
+) -> Result<(), String> {
     let output = Command::new(program)
         .arg("--version")
+        .envs(environment.iter().copied())
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("the new version does not start ({e})"))?;
@@ -385,6 +500,42 @@ fi
 exec "$app/Contents/MacOS/anything" "$@"
 "#;
 
+/// Gives the new image the name of the old one, waits for the old program
+/// to end, and starts the image. Its arguments: the new image, the image to
+/// replace, the process to wait for, where to write what happened; and
+/// after those, the arguments for the new program.
+///
+/// The new image is in the folder of the old one, so it takes its place in
+/// one step. The old program runs on from what it was started from, which
+/// the system keeps until the program ends. If the step cannot be taken,
+/// the old image is still there and is what is started.
+#[cfg_attr(not(unix), allow(dead_code))]
+const IMAGE_SCRIPT: &str = r#"
+new=$1; image=$2; old=$3; log=$4
+shift 4
+{
+    if mv -f "$new" "$image"; then
+        echo "Anything is replaced in $image"
+    else
+        rm -f "$new"
+    fi
+} >"$log" 2>&1
+running() {
+    kill -0 "$old" 2>/dev/null || return 1
+    # Ended, though whoever started it has not taken note of that yet?
+    case $(sed -n 's/^State:[[:space:]]*\(.\).*/\1/p' "/proc/$old/status" 2>/dev/null) in
+        Z) return 1 ;;
+    esac
+    return 0
+}
+n=0
+while running && [ "$n" -lt 150 ]; do
+    sleep 0.2 2>/dev/null || sleep 1
+    n=$((n + 1))
+done
+exec "$image" "$@"
+"#;
+
 /// Start replacing the program under `prefix` with the unpacked version in
 /// `folder`. The replacing goes on after this program has ended; it must
 /// end soon.
@@ -394,7 +545,29 @@ pub fn run_replace(
     log: &Path,
     restart_args: &[String],
 ) -> Result<(), String> {
-    run_script(REPLACE_SCRIPT, folder, prefix, log, restart_args)
+    run_script(REPLACE_SCRIPT, folder, prefix, log, restart_args, &[])
+}
+
+/// Start replacing `image` with the new image that [`stage_image`] put at
+/// `staged`. The old program must end soon, for the new one to start.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+pub fn run_replace_image(
+    staged: &Path,
+    image: &Image,
+    log: &Path,
+    restart_args: &[String],
+) -> Result<(), String> {
+    run_script(
+        IMAGE_SCRIPT,
+        staged,
+        &image.path,
+        log,
+        restart_args,
+        &image_environment(image),
+    )
+    .inspect_err(|_| {
+        let _ = std::fs::remove_file(staged);
+    })
 }
 
 /// Start replacing the application bundle at `bundle` with the one that
@@ -407,11 +580,12 @@ pub fn run_replace_bundle(
     log: &Path,
     restart_args: &[String],
 ) -> Result<(), String> {
-    run_script(BUNDLE_SCRIPT, folder, bundle, log, restart_args)
+    run_script(BUNDLE_SCRIPT, folder, bundle, log, restart_args, &[])
 }
 
 /// Run one of the scripts above for this process, in a way that lets it
-/// go on when this process has ended.
+/// go on when this process has ended. `environment` is added to what the
+/// script, and the program it starts, find in theirs.
 #[cfg(unix)]
 fn run_script(
     script: &str,
@@ -419,6 +593,7 @@ fn run_script(
     place: &Path,
     log: &Path,
     restart_args: &[String],
+    environment: &[(&str, &str)],
 ) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
     let mut command = Command::new("sh");
@@ -431,6 +606,7 @@ fn run_script(
         .arg(std::process::id().to_string())
         .arg(log)
         .args(restart_args)
+        .envs(environment.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -456,6 +632,7 @@ fn run_script(
     _place: &Path,
     _log: &Path,
     _restart_args: &[String],
+    _environment: &[(&str, &str)],
 ) -> Result<(), String> {
     Err("not on this system".to_string())
 }
@@ -473,6 +650,10 @@ mod tests {
         assert_eq!(
             file_name(Version(1, 2, 3), Kind::Archive),
             "anything-1.2.3.tar.gz"
+        );
+        assert_eq!(
+            file_name(Version(1, 2, 3), Kind::AppImage),
+            "anything-1.2.3.AppImage"
         );
         // The names that the release gives its downloads.
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -743,6 +924,230 @@ mod tests {
                 std::fs::read_to_string(prefix.join("bin/started")).unwrap(),
                 "old started\n"
             );
+        }
+
+        /// An "image": a script that says its version, and notes how it
+        /// was started in the file `started` next to it.
+        fn image(file: &Path, says: &str) -> Image {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            executable(
+                file,
+                &format!(
+                    "#!/bin/sh\nif [ \"$1\" = --version ]; then echo anything {says}; exit 0; fi\n\
+                     echo \"{says} started $*\" >> \"$(dirname \"$0\")/started\"\n"
+                ),
+            );
+            Image {
+                path: file.to_path_buf(),
+                unpacked: false,
+            }
+        }
+
+        fn version_of(image: &Path) -> String {
+            match Command::new(image).arg("--version").output() {
+                Ok(output) => String::from_utf8_lossy(&output.stdout).trim().to_string(),
+                Err(_) => String::new(),
+            }
+        }
+
+        #[test]
+        fn an_image_that_can_be_replaced() {
+            let tmp = tempfile::tempdir().unwrap();
+            let folder = tmp.path().join("Applications");
+            let old = image(&folder.join("Anything.AppImage"), "1.0.0");
+            assert!(image_can_be_replaced(&old.path));
+            assert_eq!(
+                staged_image(&old.path),
+                Some(folder.join(".Anything.AppImage.new"))
+            );
+            // Not in a folder that cannot be written, and not a file that
+            // cannot be.
+            let closed = |path: &Path, mode: u32| {
+                let before = std::fs::metadata(path).unwrap().permissions();
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+                let (writable_anyway, found) = (can_write(path), image_can_be_replaced(&old.path));
+                std::fs::set_permissions(path, before).unwrap();
+                // The administrator may write anywhere; the tests may run
+                // as one.
+                writable_anyway || !found
+            };
+            assert!(closed(&folder, 0o555));
+            assert!(closed(&old.path, 0o555));
+            assert!(!image_can_be_replaced(Path::new("/")));
+        }
+
+        #[test]
+        fn what_an_appimage_begins_with() {
+            let tmp = tempfile::tempdir().unwrap();
+            let file = tmp.path().join("download");
+            let write = |bytes: &[u8]| std::fs::write(&file, bytes).unwrap();
+            write(b"\x7fELF\x02\x01\x01\x00AI\x02\x00\x00\x00\x00\x00and so on");
+            assert!(is_appimage(&file));
+            // A program that is no AppImage, an AppImage of the older
+            // kind, a page that says "not found", nothing, no file.
+            write(b"\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00and so on");
+            assert!(!is_appimage(&file));
+            write(b"\x7fELF\x02\x01\x01\x00AI\x01\x00\x00\x00\x00\x00and so on");
+            assert!(!is_appimage(&file));
+            write(b"<html>Not found</html>");
+            assert!(!is_appimage(&file));
+            write(b"\x7fELF");
+            assert!(!is_appimage(&file));
+            assert!(!is_appimage(&tmp.path().join("nothing")));
+            // And what is not one is put nowhere.
+            let old = image(&tmp.path().join("Anything.AppImage"), "1.0.0");
+            let error = stage_image(&file, &old, Version(2, 0, 0)).unwrap_err();
+            assert!(error.contains("not an AppImage"), "{error}");
+            assert!(!staged_image(&old.path).unwrap().exists());
+        }
+
+        #[test]
+        fn a_new_image_is_put_next_to_the_old_and_looked_at() {
+            let tmp = tempfile::tempdir().unwrap();
+            let folder = tmp.path().join("Applications");
+            let old = image(&folder.join("Anything.AppImage"), "1.0.0");
+            // Only its owner may run the old image.
+            std::fs::set_permissions(&old.path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            // The download is a file like any other: not to be run.
+            let new = image(&tmp.path().join("updates/anything-2.0.0.AppImage"), "2.0.0");
+            std::fs::set_permissions(&new.path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let staged = stage_program(&new.path, &old, Version(2, 0, 0)).unwrap();
+            assert_eq!(staged, folder.join(".Anything.AppImage.new"));
+            assert_eq!(version_of(&staged), "anything 2.0.0");
+            let mode = std::fs::metadata(&staged).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+            // The old one is as it was.
+            assert_eq!(version_of(&old.path), "anything 1.0.0");
+            // Another version than was announced: nothing is left there.
+            let error = stage_program(&new.path, &old, Version(2, 0, 1)).unwrap_err();
+            assert!(error.contains("2.0.1"), "{error}");
+            assert!(!staged.exists());
+            // A program that does not run here.
+            std::fs::write(&new.path, [0x7f, b'E', b'L', b'F', 0, 0]).unwrap();
+            assert!(stage_program(&new.path, &old, Version(2, 0, 0)).is_err());
+            assert!(!staged.exists());
+            // No download.
+            let error =
+                stage_program(&tmp.path().join("nothing"), &old, Version(2, 0, 0)).unwrap_err();
+            assert!(error.contains("could not be put next to"), "{error}");
+        }
+
+        #[test]
+        fn an_image_is_asked_the_way_this_one_was_started() {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut old = image(&tmp.path().join("Anything.AppImage"), "1.0.0");
+            // An "image" on a computer where nothing can be mounted: it
+            // starts only when told to unpack itself.
+            let new = tmp.path().join("new");
+            executable(
+                &new,
+                &format!(
+                    "#!/bin/sh\n[ \"${}\" = 1 ] || exit 1\necho anything 2.0.0\n",
+                    crate::appimage::UNPACK
+                ),
+            );
+            old.unpacked = true;
+            let staged = stage_program(&new, &old, Version(2, 0, 0)).unwrap();
+            assert!(staged.exists());
+        }
+
+        #[test]
+        fn the_new_image_takes_the_place_of_the_old_and_is_started() {
+            let tmp = tempfile::tempdir().unwrap();
+            let folder = tmp.path().join("Applications");
+            let old = image(&folder.join("Anything.AppImage"), "1.0.0");
+            let new = image(&tmp.path().join("updates/anything-2.0.0.AppImage"), "2.0.0");
+            let staged = stage_program(&new.path, &old, Version(2, 0, 0)).unwrap();
+
+            // A process that ends after a second stands for the old
+            // program. Nobody takes note of its end here, which must not
+            // keep the script waiting either.
+            let mut running = Command::new("sleep").arg("1").spawn().unwrap();
+            let begun = std::time::Instant::now();
+            let log = tmp.path().join("install.log");
+            let status = Command::new("sh")
+                .arg("-c")
+                .arg(IMAGE_SCRIPT)
+                .arg("anything-update")
+                .arg(&staged)
+                .arg(&old.path)
+                .arg(running.id().to_string())
+                .arg(&log)
+                .args(["--data-dir", "some where"])
+                .status()
+                .unwrap();
+            assert!(status.success());
+            // The script came back after the old program had ended, and
+            // not much later.
+            let took = begun.elapsed();
+            assert!(took >= std::time::Duration::from_millis(900), "{took:?}");
+            assert!(took < std::time::Duration::from_secs(15), "{took:?}");
+            assert!(running.try_wait().unwrap().is_some());
+            let said = std::fs::read_to_string(&log).unwrap();
+            assert!(said.contains("Anything is replaced in"), "{said}");
+            // The new version is in the place of the old one, nothing else
+            // is in the folder, and it was started with the arguments of
+            // the old one.
+            assert_eq!(version_of(&old.path), "anything 2.0.0");
+            assert!(!staged.exists());
+            assert_eq!(
+                std::fs::read_to_string(folder.join("started")).unwrap(),
+                "2.0.0 started --data-dir some where\n"
+            );
+        }
+
+        #[test]
+        fn when_the_image_cannot_be_replaced_the_old_one_is_started_again() {
+            let tmp = tempfile::tempdir().unwrap();
+            let folder = tmp.path().join("Applications");
+            let old = image(&folder.join("Anything.AppImage"), "1.0.0");
+            // Nothing was put there.
+            let staged = staged_image(&old.path).unwrap();
+            let log = tmp.path().join("install.log");
+            let status = Command::new("sh")
+                .arg("-c")
+                .arg(IMAGE_SCRIPT)
+                .arg("anything-update")
+                .arg(&staged)
+                .arg(&old.path)
+                // No such process: nothing to wait for.
+                .arg("999999999")
+                .arg(&log)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert_eq!(version_of(&old.path), "anything 1.0.0");
+            assert_eq!(
+                std::fs::read_to_string(folder.join("started")).unwrap(),
+                "1.0.0 started \n"
+            );
+            let said = std::fs::read_to_string(&log).unwrap();
+            assert!(
+                !said.is_empty() && !said.contains("Anything is replaced"),
+                "{said}"
+            );
+        }
+
+        #[test]
+        fn replacing_an_image_goes_on_after_this_program() {
+            // Started the way the program starts it, waiting for a process
+            // that is this test: the new image has the name of the old one
+            // long before that process ends.
+            let tmp = tempfile::tempdir().unwrap();
+            let old = image(&tmp.path().join("Applications/Anything.AppImage"), "1.0.0");
+            let new = image(&tmp.path().join("updates/anything-2.0.0.AppImage"), "2.0.0");
+            let staged = stage_program(&new.path, &old, Version(2, 0, 0)).unwrap();
+            let log = tmp.path().join("install.log");
+            run_replace_image(&staged, &old, &log, &[]).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while version_of(&old.path) != "anything 2.0.0" {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the new version did not arrive"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert!(!staged.exists());
         }
 
         #[test]
