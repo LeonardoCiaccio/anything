@@ -36,6 +36,15 @@ import time
 
 WINDOWS = os.name == "nt"
 
+# What is searched for in the contents once they are indexed, to say what
+# an index is like to use.
+SEARCHES = ["spawn_blocking", "tokio"]
+
+# The files Everything is asked to index the contents of: it wants them
+# named by their endings. These are the text files of the corpus, all but
+# a few; Anything decides by looking, and takes those few as well.
+TEXT_ENDINGS = "rs py json md toml h lock rst xml c stderr yml txt yaml s".split()
+
 
 class Failed(Exception):
     pass
@@ -59,6 +68,42 @@ def run(command, env=None, timeout=3600):
     return seconds, output
 
 
+def run_measured(command):
+    """As `run`, and the most memory the program had at any moment (its
+    own, not that of the programs it started)."""
+    started = time.perf_counter()
+    process = subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL
+    )
+    output = process.stdout.read().decode("utf-8", "replace")
+    if WINDOWS:
+        import ctypes
+        from ctypes import wintypes
+
+        class Memory(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("faults", wintypes.DWORD)] + [
+                (name, ctypes.c_size_t)
+                for name in ("peak", "working", "a", "b", "c", "d", "pagefile", "peak_pagefile")
+            ]
+
+        code = process.wait()
+        seconds = time.perf_counter() - started
+        memory = Memory()
+        memory.cb = ctypes.sizeof(memory)
+        psapi = ctypes.WinDLL("psapi")
+        psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(Memory), wintypes.DWORD]
+        psapi.GetProcessMemoryInfo(int(process._handle), ctypes.byref(memory), memory.cb)
+        peak = memory.peak
+    else:
+        _, status, usage = os.wait4(process.pid, 0)
+        seconds = time.perf_counter() - started
+        code = process.returncode = os.waitstatus_to_exitcode(status)
+        peak = usage.ru_maxrss * 1024
+    if code != 0:
+        raise Failed(f"{command[0]} ended with {code}: {output[-2000:]}")
+    return seconds, output, peak
+
+
 def fresh(folder):
     shutil.rmtree(folder, ignore_errors=True)
     os.makedirs(folder)
@@ -78,12 +123,17 @@ def size_of(folder):
 
 def count_corpus(corpus):
     files = folders = size = 0
+    text = [0, 0]
     for root, dirnames, filenames in os.walk(corpus):
         folders += len(dirnames)
         files += len(filenames)
         for name in filenames:
-            size += os.lstat(os.path.join(root, name)).st_size
-    return files, folders, size
+            length = os.lstat(os.path.join(root, name)).st_size
+            size += length
+            if os.path.splitext(name)[1].lstrip(".") in TEXT_ENDINGS:
+                text[0] += 1
+                text[1] += length
+    return files, folders, size, text
 
 
 # ---------------------------------------------------------------- Anything
@@ -125,13 +175,27 @@ class Anything:
         command = [self.cli, "--data-dir", self.data, "index", self.root, "--no-ocr"]
         if not self.contents:
             command.append("--names-only")
-        seconds, output = run(command)
+        seconds, output, self.memory = run_measured(command)
         found = re.search(r"([\d][\d.,' \u00a0\u202f]*) files and folders indexed", output)
         if not found:
             raise Failed(f"no count in: {output[-2000:]}")
         if self.file_table and "came from the file table" not in output:
             raise Failed(f"the file table was not used: {output[-2000:]}")
         self.index_size = size_of(self.data)
+        if self.contents:
+            with_text = re.search(r"contents of ([\d][\d.,' \u00a0\u202f]*) files", output)
+            self.content_files = int(re.sub(r"\D", "", with_text.group(1))) if with_text else None
+            self.searches = {}
+            for query in SEARCHES:
+                command = [self.cli, "--data-dir", self.data, "search", "--contents", query]
+                run(command)
+                took, output = run(command)
+                counted = re.search(r"([\d][\d.,' \u00a0\u202f]*) results?", output)
+                self.searches[query] = {
+                    "seconds": round(took, 4),
+                    "results": int(re.sub(r"\D", "", counted.group(1))) if counted else None,
+                    "own_account": (re.findall(r" in ([\d.]+ m?s)\b", output) or [None])[-1],
+                }
         return seconds, int(re.sub(r"\D", "", found.group(1)))
 
     def cleanup(self):
@@ -267,13 +331,13 @@ class EverythingProgram:
     WM_USER = 0x0400
     IS_DB_LOADED = 401
 
-    def __init__(self, folder, scratch):
+    def __init__(self, folder, scratch, name="everything"):
         import ctypes
         from ctypes import wintypes
 
         self.exe = os.path.join(folder, "Everything.exe")
         self.es = os.path.join(folder, "es.exe")
-        self.home = os.path.join(scratch, "everything")
+        self.home = os.path.join(scratch, name)
         self.ini = os.path.join(self.home, "Everything.ini")
         self.db = os.path.join(self.home, "Everything.db")
         self.defaults = None
@@ -287,8 +351,43 @@ class EverythingProgram:
             wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t,
             wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t),
         ]
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         self.user32 = user32
+        self.wintypes = wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        self.kernel32 = kernel32
+
+        class Memory(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("faults", wintypes.DWORD)] + [
+                (name, ctypes.c_size_t)
+                for name in ("peak", "working", "a", "b", "c", "d", "pagefile", "peak_pagefile")
+            ]
+
+        self.Memory = Memory
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(Memory), wintypes.DWORD]
+        self.psapi = psapi
         self.version = self.file_version()
+
+    def open(self):
+        """The running Everything, to ask how busy it is."""
+        pid = self.wintypes.DWORD(0)
+        self.user32.GetWindowThreadProcessId(self.window(), self.ctypes.byref(pid))
+        return self.kernel32.OpenProcess(0x1000 | 0x0400, False, pid.value)
+
+    def usage(self, handle):
+        """The processor seconds it has used, and its memory at the most."""
+        times = [self.wintypes.FILETIME() for _ in range(4)]
+        self.kernel32.GetProcessTimes(handle, *[self.ctypes.byref(t) for t in times])
+        used = sum((t.dwHighDateTime << 32) | t.dwLowDateTime for t in times[2:]) / 1e7
+        memory = self.Memory()
+        memory.cb = self.ctypes.sizeof(memory)
+        self.psapi.GetProcessMemoryInfo(handle, self.ctypes.byref(memory), memory.cb)
+        return used, memory.peak
 
     def file_version(self):
         return powershell(f"(Get-Item '{self.exe}').VersionInfo.ProductVersion")
@@ -408,13 +507,16 @@ class Everything:
     """A first index by Everything: of a drive, from its file table, or of
     a folder, by going through it."""
 
-    def __init__(self, program, corpus, drive=None, folder=None):
+    def __init__(self, program, corpus, drive=None, folder=None, contents=False, beta=False):
         self.program = program
         self.corpus = corpus
         self.drive = drive
         self.folder = folder
-        self.tool = "Everything " + program.version
-        if drive:
+        self.contents = contents
+        self.tool = "Everything " + program.version + (" (beta)" if beta else "")
+        if contents:
+            self.what = "names and contents"
+        elif drive:
             self.what = "names, from the file table of the drive"
         elif folder:
             self.what = "names"
@@ -430,9 +532,16 @@ class Everything:
         changes = program.only_drive(self.drive)
         if self.folder:
             changes["folders"] = program.a_list(self.folder)
+        if self.contents:
+            changes["content_indexing_enabled"] = "1"
+            changes["content_indexing_include_only_files"] = ";".join(
+                "*." + ending for ending in TEXT_ENDINGS
+            )
         program.write(changes)
         try:
             seconds = program.start()
+            if self.contents:
+                seconds = self.read_contents()
             search = self.corpus.rstrip("\\") + "\\" if self.corpus else None
             entries = program.count(search)
             while self.expected and entries < self.expected * 0.98:
@@ -450,6 +559,39 @@ class Everything:
         return seconds, entries
 
     expected = None
+
+    def read_contents(self):
+        """Everything says its database is there when it has the names,
+        and reads the contents after that. Nothing says when it is done
+        but that it stops working: the time is that of the last moment it
+        used the processor, seen every twentieth of a second."""
+        program = self.program
+        handle = program.open()
+        try:
+            used, _ = program.usage(handle)
+            last = time.perf_counter()
+            while time.perf_counter() - last < 2.0:
+                if time.perf_counter() - program.started > 1800:
+                    raise Failed("Everything did not come to rest")
+                time.sleep(0.05)
+                now, peak = program.usage(handle)
+                if now - used > 0.005:
+                    used, last = now, time.perf_counter()
+            self.memory = peak
+        finally:
+            program.kernel32.CloseHandle(handle)
+        self.searches = {}
+        for query in SEARCHES:
+            program.count("content:" + query)
+            started = time.perf_counter()
+            results = program.count("content:" + query)
+            self.searches[query] = {
+                "seconds": round(time.perf_counter() - started, 4),
+                "results": results,
+            }
+        if not any(search["results"] for search in self.searches.values()):
+            raise Failed("Everything found nothing in the contents")
+        return last - program.started
 
     def cleanup(self):
         pass
@@ -555,6 +697,27 @@ def table(results):
     return "\n".join(lines)
 
 
+def searches_table(results):
+    lines = [
+        "| Program | Contents of | Most memory while indexing | "
+        + " | ".join(f"`{query}`" for query in SEARCHES)
+        + " |",
+        "| --- | --- | --- |" + " --- |" * len(SEARCHES),
+    ]
+    for r in results:
+        if not r.get("searches"):
+            continue
+        cells = []
+        for query in SEARCHES:
+            search = r["searches"].get(query, {})
+            own = f", of which the search {search['own_account']}" if search.get("own_account") else ""
+            cells.append(f"{search.get('seconds', 0) * 1000:.0f} ms{own} ({search.get('results')} files)")
+        files = f"{r['content_files']:,} files" if r.get("content_files") else "?"
+        memory = f"{r['memory'] / 1e6:.0f} MB" if r.get("memory") else "?"
+        lines.append(f"| {r['tool']} | {files} | {memory} | " + " | ".join(cells) + " |")
+    return "\n".join(lines) if len(lines) > 2 else ""
+
+
 def measure(case, runs, empty_cache, scope):
     result = {"tool": case.tool, "what": case.what, "scope": scope, "cold": [], "warm": []}
     print(f"-- {case.tool}: {case.what} ({scope})", flush=True)
@@ -583,6 +746,9 @@ def measure(case, runs, empty_cache, scope):
         result["index_size"] = case.index_size
         if getattr(case, "own_account", None):
             result["own_account"] = case.own_account
+        for extra in ("searches", "content_files", "memory"):
+            if getattr(case, extra, None):
+                result[extra] = getattr(case, extra)
         if getattr(case, "closing", None):
             result["closing"] = [round(s, 4) for s in case.closing]
             result["waited_for_entries"] = case.waited
@@ -604,6 +770,10 @@ def main():
     parser.add_argument("--corpus", required=True, help="the folder to index")
     parser.add_argument("--anything", help="anything-cli, as built for release")
     parser.add_argument("--everything", help="Windows: the folder with Everything.exe and es.exe")
+    parser.add_argument(
+        "--everything-beta",
+        help="Windows: the same of the Everything in the making (1.5), which can index contents",
+    )
     parser.add_argument("--vhd", help="Windows: the virtual disk the corpus is on, for cold runs")
     parser.add_argument("--also-drive", help="Windows: a whole drive to index as well, e.g. C:")
     parser.add_argument("--scratch", help="where the indexes are put (default: beside the corpus)")
@@ -614,7 +784,7 @@ def main():
 
     corpus = os.path.abspath(args.corpus)
     scratch = fresh(os.path.abspath(args.scratch or corpus.rstrip("\\/") + "-indexes"))
-    files, folders, size = count_corpus(corpus)
+    files, folders, size, text = count_corpus(corpus)
     expected = files + folders
     report = {
         "machine": machine(),
@@ -622,6 +792,8 @@ def main():
             "files": files,
             "folders": folders,
             "bytes": size,
+            "text_files_by_ending": text[0],
+            "text_bytes_by_ending": text[1],
             "filesystem": filesystem(corpus),
         },
         "runs": args.runs,
@@ -661,6 +833,18 @@ def main():
             cases.append((Anything(args.anything, corpus, scratch, False), "corpus"))
             if not args.no_contents:
                 cases.append((Anything(args.anything, corpus, scratch, True), "corpus"))
+        if args.everything_beta and not args.no_contents:
+            beta = EverythingProgram(args.everything_beta, scratch, "everything-beta")
+            beta.kill()
+            seconds, entries = beta.learn()
+            print(f"Everything {beta.version} as it comes: {entries} entries in {seconds:.2f} s")
+            case = Everything(beta, corpus, folder=corpus, beta=True)
+            case.expected = expected
+            cases.append((case, "corpus"))
+            case = Everything(beta, corpus, folder=corpus, contents=True, beta=True)
+            case.expected = expected
+            case.content_files = text[0]
+            cases.append((case, "corpus"))
         if args.also_drive:
             whole = args.also_drive.rstrip("\\")
             if program:
@@ -704,6 +888,14 @@ def main():
         "",
         table([r for r in report["results"] if r["scope"] == "corpus"]),
     ]
+    searching = searches_table(report["results"])
+    if searching:
+        lines += [
+            "",
+            "Searching the contents, once indexed (a whole run of the command line program each time):",
+            "",
+            searching,
+        ]
     for scope in sorted({r["scope"] for r in report["results"]} - {"corpus"}):
         lines += ["", f"The whole of {scope}:", "", table([r for r in report["results"] if r["scope"] == scope])]
     text = "\n".join(lines)

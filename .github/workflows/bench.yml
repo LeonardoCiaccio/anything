@@ -65,6 +65,9 @@ jobs:
     env:
       EVERYTHING_ZIP: Everything-1.4.1.1032.x64.zip
       EVERYTHING_SHA256: 698df475ec44e638f66f1b6a32d28fea613cec78d3b6310e6abe53431eeb940c
+      # The Everything in the making: the one that can index contents.
+      EVERYTHING_BETA_ZIP: Everything-1.5.0.1424b.x64.zip
+      EVERYTHING_BETA_SHA256: f8e5d907305fc1aff288ad4d722548f36a1ef8c3389933b1fbc935dba7083084
       ES_ZIP: ES-1.1.1.40.x64.zip
       ES_SHA256: a4e0f429c03f7b768cf777ad25a55c10c1b82ff06d5cae4ac52925b7b19b16ec
     steps:
@@ -97,20 +100,25 @@ jobs:
         run: python scripts\bench\make_corpus.py X:\corpus
       - name: Everything
         run: |
-          $folder = New-Item -ItemType Directory "$env:RUNNER_TEMP\everything"
-          foreach ($file in @(@($env:EVERYTHING_ZIP, $env:EVERYTHING_SHA256), @($env:ES_ZIP, $env:ES_SHA256))) {
-            $zip = "$env:RUNNER_TEMP\$($file[0])"
-            Invoke-WebRequest "https://www.voidtools.com/$($file[0])" -OutFile $zip
-            if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $file[1]) { throw "$($file[0]) is not the file expected" }
-            Expand-Archive $zip -DestinationPath $folder
+          function Fetch($name, $sha, $folder) {
+            $zip = "$env:RUNNER_TEMP\$name"
+            if (-not (Test-Path $zip)) { Invoke-WebRequest "https://www.voidtools.com/$name" -OutFile $zip }
+            if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $sha) { throw "$name is not the file expected" }
+            Expand-Archive $zip -DestinationPath $folder -Force
           }
-          Get-ChildItem $folder
+          foreach ($one in @(@("everything", $env:EVERYTHING_ZIP, $env:EVERYTHING_SHA256), @("everything-beta", $env:EVERYTHING_BETA_ZIP, $env:EVERYTHING_BETA_SHA256))) {
+            $folder = New-Item -ItemType Directory "$env:RUNNER_TEMP\$($one[0])"
+            Fetch $one[1] $one[2] $folder
+            Fetch $env:ES_ZIP $env:ES_SHA256 $folder
+            Get-ChildItem $folder
+          }
       - name: Measure
         run: >
           python scripts\bench\index_bench.py
           --corpus X:\corpus
           --anything target\release\anything-cli.exe
           --everything "$env:RUNNER_TEMP\everything"
+          --everything-beta "$env:RUNNER_TEMP\everything-beta"
           --vhd "$env:RUNNER_TEMP\bench.vhdx"
           --scratch "$env:RUNNER_TEMP\indexes"
           --also-drive C:
