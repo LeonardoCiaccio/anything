@@ -1,0 +1,176 @@
+name: Index times
+
+# How long a first index takes, beside the programs Anything is compared
+# with: FSearch and plocate on Linux, Everything on Windows. Each job
+# measures all of them on one machine and over the same files
+# (scripts/bench). The table is on the page of the run, the numbers behind
+# it are in its artifacts.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "scripts/bench/**"
+      - ".github/workflows/bench.yml"
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  linux:
+    name: Linux, beside FSearch and plocate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install FSearch and plocate
+        run: |
+          sudo add-apt-repository -y ppa:christian-boxdoerfer/fsearch-stable
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends fsearch plocate
+      - run: cargo build --release --locked -p anything-cli
+      - name: The files
+        run: python3 scripts/bench/make_corpus.py "$RUNNER_TEMP/bench/corpus"
+      - name: Measure
+        # Emptying the cache of the system takes root.
+        run: >
+          sudo --preserve-env=GITHUB_STEP_SUMMARY
+          python3 scripts/bench/index_bench.py
+          --corpus "$RUNNER_TEMP/bench/corpus"
+          --anything target/release/anything-cli
+          --out index-times-linux.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: index-times-linux
+          path: index-times-linux.json
+
+  windows:
+    name: Windows, beside Everything
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      EVERYTHING_ZIP: Everything-1.4.1.1032.x64.zip
+      EVERYTHING_SHA256: 698df475ec44e638f66f1b6a32d28fea613cec78d3b6310e6abe53431eeb940c
+      ES_ZIP: ES-1.1.1.40.x64.zip
+      ES_SHA256: a4e0f429c03f7b768cf777ad25a55c10c1b82ff06d5cae4ac52925b7b19b16ec
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p anything-cli
+      # A drive with nothing on it but the files: Everything takes its list
+      # from the file table of a whole drive, and so can Anything. Being a
+      # virtual disk, it can be taken away between runs, after which
+      # Windows has nothing of it in memory.
+      - name: A drive for the files
+        run: |
+          $vhd = "$env:RUNNER_TEMP\bench.vhdx"
+          @"
+          create vdisk file="$vhd" maximum=6144 type=expandable
+          select vdisk file="$vhd"
+          attach vdisk
+          create partition primary
+          format fs=ntfs quick label=BENCH
+          assign letter=X
+          "@ | Set-Content -Encoding ascii "$env:RUNNER_TEMP\make-disk.txt"
+          diskpart /s "$env:RUNNER_TEMP\make-disk.txt"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-Volume -DriveLetter X | Format-List DriveLetter, FileSystem, Size
+      - name: The files
+        run: python scripts\bench\make_corpus.py X:\corpus
+      - name: Everything
+        run: |
+          $folder = New-Item -ItemType Directory "$env:RUNNER_TEMP\everything"
+          foreach ($file in @(@($env:EVERYTHING_ZIP, $env:EVERYTHING_SHA256), @($env:ES_ZIP, $env:ES_SHA256))) {
+            $zip = "$env:RUNNER_TEMP\$($file[0])"
+            Invoke-WebRequest "https://www.voidtools.com/$($file[0])" -OutFile $zip
+            if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $file[1]) { throw "$($file[0]) is not the file expected" }
+            Expand-Archive $zip -DestinationPath $folder
+          }
+          Get-ChildItem $folder
+      - name: Measure
+        run: >
+          python scripts\bench\index_bench.py
+          --corpus X:\corpus
+          --anything target\release\anything-cli.exe
+          --everything "$env:RUNNER_TEMP\everything"
+          --vhd "$env:RUNNER_TEMP\bench.vhdx"
+          --scratch "$env:RUNNER_TEMP\indexes"
+          --also-drive C:
+          --out index-times-windows.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: index-times-windows
+          path: index-times-windows.json
+
+  # For now: Everything alone, without waiting for Anything to be built.
+  probe:
+    name: Everything alone
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      EVERYTHING_ZIP: Everything-1.4.1.1032.x64.zip
+      EVERYTHING_SHA256: 698df475ec44e638f66f1b6a32d28fea613cec78d3b6310e6abe53431eeb940c
+      ES_ZIP: ES-1.1.1.40.x64.zip
+      ES_SHA256: a4e0f429c03f7b768cf777ad25a55c10c1b82ff06d5cae4ac52925b7b19b16ec
+    steps:
+      - uses: actions/checkout@v7
+      - name: A drive for the files
+        run: |
+          $vhd = "$env:RUNNER_TEMP\bench.vhdx"
+          @"
+          create vdisk file="$vhd" maximum=6144 type=expandable
+          select vdisk file="$vhd"
+          attach vdisk
+          create partition primary
+          format fs=ntfs quick label=BENCH
+          assign letter=X
+          "@ | Set-Content -Encoding ascii "$env:RUNNER_TEMP\make-disk.txt"
+          diskpart /s "$env:RUNNER_TEMP\make-disk.txt"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-Volume -DriveLetter X | Format-List DriveLetter, FileSystem, Size
+      - name: The files
+        run: python scripts\bench\make_corpus.py X:\corpus
+      - name: Everything
+        run: |
+          $folder = New-Item -ItemType Directory "$env:RUNNER_TEMP\everything"
+          foreach ($file in @(@($env:EVERYTHING_ZIP, $env:EVERYTHING_SHA256), @($env:ES_ZIP, $env:ES_SHA256))) {
+            $zip = "$env:RUNNER_TEMP\$($file[0])"
+            Invoke-WebRequest "https://www.voidtools.com/$($file[0])" -OutFile $zip
+            if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $file[1]) { throw "$($file[0]) is not the file expected" }
+            Expand-Archive $zip -DestinationPath $folder
+          }
+          Get-ChildItem $folder
+      - name: Measure
+        run: >
+          python scripts\bench\index_bench.py
+          --corpus X:\corpus
+          --everything "$env:RUNNER_TEMP\everything"
+          --vhd "$env:RUNNER_TEMP\bench.vhdx"
+          --scratch "$env:RUNNER_TEMP\indexes"
+          --also-drive C:
+          --runs 2
+          --out index-times-probe.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: index-times-probe
+          path: index-times-probe.json
