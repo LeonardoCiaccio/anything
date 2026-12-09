@@ -104,7 +104,37 @@ Debian, Ubuntu and relatives:
 sudo apt install ./anything_*_amd64.deb
 ```
 
-Any other distribution:
+Any distribution, without installing anything — the
+[AppImage](https://appimage.org/) is one file that is the whole program:
+
+```sh
+chmod +x anything-<version>-linux-x86_64.AppImage
+./anything-<version>-linux-x86_64.AppImage
+```
+
+Keep the file wherever you like (`~/Applications` is a common place) and
+start it from there; deleting it is all there is to removing it. Run this
+way, Anything puts itself into no application menu: that is the business of
+the tools for AppImages, such as
+[Gear Lever](https://github.com/mijorus/gearlever) or
+[AppImageLauncher](https://github.com/TheAssassin/AppImageLauncher), if you
+use one. **Start Anything when I sign in** in the settings works as it does
+anywhere else, for the file where it is then.
+
+The command line tool is in the same file. It is what runs when the file is
+started under the name `anything-cli`, as through a link:
+
+```sh
+ln -s ~/Applications/anything-<version>-linux-x86_64.AppImage ~/.local/bin/anything-cli
+anything-cli search walrus
+```
+
+To start, an AppImage mounts what is in it, which takes FUSE (`fusermount`,
+in the package `fuse3` or `fuse`; desktop distributions have it). Where
+there is none — in a container, say — `APPIMAGE_EXTRACT_AND_RUN=1` in the
+environment has it unpack itself for each run instead.
+
+Any distribution, installed by a script:
 
 ```sh
 tar xzf anything-<version>-linux-x86_64.tar.gz
@@ -112,8 +142,11 @@ cd anything-<version>-linux-x86_64
 ./install.sh            # into ~/.local; use `sudo ./install.sh --system` for /usr/local
 ```
 
-`./install.sh --uninstall` removes it again. The programs need nothing beyond
-the usual desktop libraries (X11 or Wayland, OpenGL or Vulkan).
+`./install.sh --uninstall` removes it again.
+
+However they arrive, the programs need nothing beyond the usual desktop
+libraries (X11 or Wayland, OpenGL or Vulkan), which are those of your
+system: the AppImage brings none of its own.
 
 ### macOS
 
@@ -456,8 +489,11 @@ status bar says so:
 - **Install and restart** fetches the new version, checks it, puts it in
   place and starts Anything again. It is offered where Anything was
   installed by its setup program (Windows), by its `install.sh` into your
-  own account (Linux), or as an application in a folder you may change,
-  such as Applications (macOS), and the release is signed.
+  own account or as an AppImage in a folder you may change (Linux), or as
+  an application in a folder you may change, such as Applications (macOS),
+  and the release is signed. An AppImage is replaced where it is and keeps
+  the name it has, whatever version that name mentions; give the file a
+  name without one, such as `Anything.AppImage`, if that bothers you.
 - Otherwise — the portable `.zip`, the Debian package, an installation for
   all users, a copy you built yourself — **Open the download page** takes
   you to the new version, and you install it the way you installed this
@@ -776,9 +812,10 @@ the top of this page is made by what is in `scripts/demo`, which says how.
 ### Building the downloads
 
 ```sh
-# Linux archive and Debian package
+# Linux archive, AppImage and Debian package
 cargo build --release -p anything -p anything-cli
 packaging/linux/package.sh
+packaging/linux/appimage.sh             # needs squashfs-tools and curl
 cargo deb -p anything --no-build        # needs cargo-deb
 
 # Windows archive and installer (needs zip and NSIS; also works on Linux
@@ -800,7 +837,8 @@ each takes.
 
 Every push to `main` that changes code runs the tests on all three systems;
 on the Macs the application is also put together, opened, and looked at
-(`scripts/mac/window-test.sh`).
+(`scripts/mac/window-test.sh`), and on Linux the AppImage is put together
+and started (`scripts/linux/appimage-test.sh`).
 
 ## Licence
 

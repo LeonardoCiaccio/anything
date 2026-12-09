@@ -550,6 +550,22 @@ none, `main` blocks on the queue.
   a place of its own choosing, as it does with an application opened
   straight from the downloads folder, is not registered: the path would
   not exist the next day.)
+- **From an AppImage** (`appimage.rs`). The AppImage for Linux
+  (`packaging/linux/appimage.sh`) is the runtime of the AppImage project
+  with a SquashFS image behind it, which holds the two programs, the menu
+  entry, the icons and an `AppRun` that starts the window — or the command
+  line tool, when the image was started under the name `anything-cli`. No
+  libraries are in it: what the programs load is the system's. The runtime
+  mounts the image on a temporary folder and tells the program in its
+  environment where the image is (`APPIMAGE`) and where it is mounted
+  (`APPDIR`). The program believes that only when it finds itself under
+  that folder, since any program started from an AppImage inherits the
+  same words; then the image is what starts at login and what a new
+  version replaces. Having read them, it takes the runtime's variables out
+  of its environment and marks the files that the runtime left open to be
+  closed in its children, so that the programs it opens documents in are
+  neither told that they are an AppImage nor keep the image mounted after
+  Anything has ended.
 
 ### New versions (`update/`)
 
@@ -585,7 +601,13 @@ changes the program itself; it is built to do little and to believe less.
   Installed by `install.sh` under a prefix that the user may write to
   (Linux): the archive is unpacked, the new program is asked for its
   version, and a detached shell runs the new `install.sh`, waits for the old
-  program to end and starts the new one. Running from an application
+  program to end and starts the new one. Running from an AppImage in a
+  folder that the user may write to (Linux; `appimage.rs` says how that is
+  told): the new image is copied next to the old one under a hidden name,
+  must begin as an AppImage begins and say the new version when asked, and
+  a detached shell renames it over the old one — one step, which leaves
+  the running program what it was started from — waits for the old program
+  to end and starts the image. Running from an application
   bundle (macOS; `Anything.app/Contents/MacOS/anything`, in a folder the
   user may write to): the archive is unpacked, the bundle in it must be
   one — both programs, an `Info.plist` that names the version, and the new
@@ -638,7 +660,8 @@ takes notes.
   server on the same computer for everything about fetching, against
   signatures made by the `minisign` program itself
   (`update/fixtures`) as well as by a key of the test's own, and with the
-  real `install.sh` for replacing an installed copy. One test goes out to
+  real `install.sh` for replacing an installed copy; AppImages and
+  application bundles are stood in for by scripts. One test goes out to
   the network — only where `ANYTHING_TEST_NETWORK` is set, as it is in CI —
   to see that the system's certificates are consulted the way they should
   be, on Windows in particular.
@@ -666,6 +689,16 @@ takes notes.
   pointer of the CI machines, into a window made with Windows Forms and
   one made with AppKit. CI runs all three after the tests and keeps their
   screenshots.
+
+- The AppImage is tested by starting it: `scripts/linux/appimage-test.sh`
+  takes one as `packaging/linux/appimage.sh` writes it, looks at what is
+  in it, and starts it both ways that an AppImage starts — mounted, where
+  the computer has FUSE, and unpacking itself — as the command line tool
+  through a link by its name, and as the application in the background,
+  which has to take itself for that image, keep the image and its mount
+  from the processes it starts, and leave nothing mounted when a second
+  start tells it to quit. CI runs it on an image of the debug build, and
+  the release workflow on the image it is about to publish.
 
 - On a Mac nothing is tried by hand: nobody who works on Anything has one.
   The whole suite runs in CI on both kinds of Mac (Apple's processors and

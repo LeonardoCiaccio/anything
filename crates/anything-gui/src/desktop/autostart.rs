@@ -27,9 +27,8 @@ impl Program {
     pub fn current(args: Vec<String>) -> Option<Program> {
         // Inside an AppImage the executable is in a mount that is gone
         // after the program ends; the image itself is what to start.
-        let exe = std::env::var_os("APPIMAGE")
-            .map(PathBuf::from)
-            .filter(|image| image.is_absolute() && image.is_file())
+        let exe = crate::appimage::image()
+            .map(|image| image.path.clone())
             .or_else(|| std::env::current_exe().ok())?;
         Some(Program { exe, args })
     }
