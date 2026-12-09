@@ -4,9 +4,8 @@
 
 - **An AppImage for Linux.** `anything-…-linux-x86_64.AppImage` is the
   whole program in one file that runs on any distribution of the last few
-  years (the README says which): allow it to run
-  (`chmod +x`), start it, and delete it to be rid of it. Nothing is
-  installed.
+  years (the README says which): allow it to run (`chmod +x`), start it,
+  and delete it to be rid of it. Nothing is installed.
   - `anything-cli` is in the same file: a link to the file by that name
     runs it.
   - **Start Anything when I sign in** starts the file where it is.
