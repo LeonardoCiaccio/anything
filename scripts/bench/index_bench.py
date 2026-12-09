@@ -414,7 +414,13 @@ class Everything:
         self.drive = drive
         self.folder = folder
         self.tool = "Everything " + program.version
-        self.what = "names, from the file table of the drive" if drive else "names"
+        if drive:
+            self.what = "names, from the file table of the drive"
+        elif folder:
+            self.what = "names"
+        else:
+            # What of the times above is Everything coming up at all.
+            self.what = "nothing: the program starts and has an empty index"
         self.index_size = None
         self.closing = []
         self.waited = False
@@ -540,7 +546,7 @@ def table(results):
         if r.get("error"):
             lines.append(f"| {r['tool']} | {r['what']} | failed | | | |")
             continue
-        entries = f"{r['entries']:,}" if r.get("entries") else "?"
+        entries = f"{r['entries']:,}" if r.get("entries") is not None else "?"
         size = f"{r['index_size'] / 1e6:.1f} MB" if r.get("index_size") else "?"
         lines.append(
             f"| {r['tool']} | {r['what']} | {seconds_text(r['cold'])} | "
@@ -592,6 +598,8 @@ def measure(case, runs, empty_cache, scope):
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--corpus", required=True, help="the folder to index")
     parser.add_argument("--anything", help="anything-cli, as built for release")
@@ -639,6 +647,7 @@ def main():
                 "entries": entries,
                 "drives": program.drives(),
             }
+            cases.append((Everything(program, None), "corpus"))
             case = Everything(program, corpus, drive=drive)
             case.expected = expected
             cases.append((case, "corpus"))
