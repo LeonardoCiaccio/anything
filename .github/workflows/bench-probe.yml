@@ -1,0 +1,194 @@
+name: Index times (trying Everything 1.5)
+
+# For now: how Everything 1.5, which can index contents, is told to do so,
+# and how to tell when it has. Goes again once scripts/bench knows.
+
+on:
+  push:
+    paths:
+      - ".github/workflows/bench-probe.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: The files
+        run: python scripts\bench\make_corpus.py "$env:RUNNER_TEMP\pc\corpus"
+      - name: Everything 1.5
+        run: |
+          $folder = New-Item -ItemType Directory "$env:RUNNER_TEMP\everything15"
+          foreach ($file in @(@("Everything-1.5.0.1424b.x64.zip", "f8e5d907305fc1aff288ad4d722548f36a1ef8c3389933b1fbc935dba7083084"), @("ES-1.1.1.40.x64.zip", "a4e0f429c03f7b768cf777ad25a55c10c1b82ff06d5cae4ac52925b7b19b16ec"))) {
+            $zip = "$env:RUNNER_TEMP\$($file[0])"
+            Invoke-WebRequest "https://www.voidtools.com/$($file[0])" -OutFile $zip
+            if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $file[1]) { throw "$($file[0]) is not the file expected" }
+            Expand-Archive $zip -DestinationPath $folder
+          }
+      - name: Try
+        shell: python
+        run: |
+          import ctypes, os, re, subprocess, sys, time
+          from ctypes import wintypes
+          sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+          temp = os.environ["RUNNER_TEMP"]
+          folder = os.path.join(temp, "everything15")
+          exe = os.path.join(folder, "Everything.exe")
+          es = os.path.join(folder, "es.exe")
+          corpus = os.path.join(temp, "pc", "corpus")
+          home = os.path.join(temp, "e15")
+          os.makedirs(home, exist_ok=True)
+          ini = os.path.join(home, "Everything.ini")
+          db = os.path.join(home, "Everything.db")
+          user32 = ctypes.WinDLL("user32")
+          kernel32 = ctypes.WinDLL("kernel32")
+          psapi = ctypes.WinDLL("psapi")
+          kernel32.OpenProcess.restype = wintypes.HANDLE
+          user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t, wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
+          ENUM = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+          def windows():
+              found = []
+              def each(hwnd, _):
+                  name = ctypes.create_unicode_buffer(256)
+                  user32.GetClassNameW(hwnd, name, 256)
+                  if name.value.startswith("EVERYTHING"):
+                      found.append((hwnd, name.value))
+                  return True
+              user32.EnumWindows(ENUM(each), 0)
+              return found
+
+          def notification():
+              for hwnd, name in windows():
+                  if name.startswith("EVERYTHING_TASKBAR_NOTIFICATION"):
+                      return hwnd
+              return None
+
+          def loaded():
+              hwnd = notification()
+              if not hwnd:
+                  return False
+              answer = ctypes.c_size_t(0)
+              sent = user32.SendMessageTimeoutW(hwnd, 0x400, 401, 0, 2, 200, ctypes.byref(answer))
+              return bool(sent) and answer.value != 0
+
+          class Counters(ctypes.Structure):
+              _fields_ = [("cb", wintypes.DWORD), ("faults", wintypes.DWORD)] + [(n, ctypes.c_size_t) for n in ("peak", "working", "a", "b", "c", "d", "pagefile", "peakpagefile")]
+
+          def process():
+              pid = wintypes.DWORD(0)
+              user32.GetWindowThreadProcessId(notification(), ctypes.byref(pid))
+              return kernel32.OpenProcess(0x1000 | 0x0400, False, pid.value), pid.value
+
+          def usage(handle):
+              times = [wintypes.FILETIME() for _ in range(4)]
+              kernel32.GetProcessTimes(wintypes.HANDLE(handle), *[ctypes.byref(t) for t in times])
+              cpu = sum(((t.dwHighDateTime << 32) | t.dwLowDateTime) for t in times[2:]) / 1e7
+              counters = Counters()
+              counters.cb = ctypes.sizeof(counters)
+              psapi.GetProcessMemoryInfo(wintypes.HANDLE(handle), ctypes.byref(counters), counters.cb)
+              return cpu, counters.working / 1e6
+
+          def ask(*words):
+              for instance in ([], ["-instance", "1.5a"]):
+                  started = time.perf_counter()
+                  done = subprocess.run([es, *instance, *words], capture_output=True, text=True, timeout=600)
+                  if done.returncode == 0:
+                      return done.stdout.strip(), time.perf_counter() - started, instance
+              return f"es failed: {done.returncode} {done.stdout} {done.stderr}", 0, None
+
+          def start():
+              started = time.perf_counter()
+              subprocess.Popen([exe, "-startup", "-config", ini, "-db", db], stdin=subprocess.DEVNULL)
+              while not loaded():
+                  if time.perf_counter() - started > 600:
+                      print("not loaded after 600 s; windows:", windows())
+                      break
+                  time.sleep(0.005)
+              return started
+
+          def stop():
+              subprocess.run([exe, "-exit"], timeout=120)
+              subprocess.run([exe, "-instance", "1.5a", "-exit"], timeout=120)
+              waited = time.perf_counter()
+              while notification() and time.perf_counter() - waited < 120:
+                  time.sleep(0.05)
+              subprocess.run(["taskkill", "/F", "/IM", "Everything.exe"], capture_output=True)
+
+          def settle(started, handle, label):
+              quiet = 0
+              before = usage(handle)[0]
+              while quiet < 4 and time.perf_counter() - started < 900:
+                  time.sleep(0.5)
+                  cpu, memory = usage(handle)
+                  quiet = quiet + 1 if cpu - before < 0.03 else 0
+                  before = cpu
+                  print(f"  {label} {time.perf_counter() - started:7.2f} s  cpu {cpu:7.2f} s  memory {memory:7.0f} MB", flush=True)
+
+          # As it comes.
+          started = start()
+          print(f"loaded after {time.perf_counter() - started:.2f} s; windows: {windows()}")
+          handle, pid = process()
+          print("process", pid, usage(handle))
+          print("everything:", ask("-get-result-count"))
+          print("corpus:", ask("-get-result-count", corpus + "\\"))
+          stop()
+          print(os.listdir(home), os.listdir(folder))
+          found = [os.path.join(d, n) for d in (home, folder) for n in os.listdir(d) if n.lower().endswith(".ini")]
+          text = open(found[0], encoding="utf-8-sig", errors="replace").read()
+          print(found, len(text.splitlines()), "lines")
+          for line in text.splitlines():
+              if re.search(r"content|^folder|ntfs_volume|refs_volume|auto_include|instance|^index|^db_", line):
+                  print("   ", line[:300])
+
+          def write(changes):
+              new = text
+              for key, value in changes.items():
+                  line = re.compile(rf"^{re.escape(key)}=.*$", re.MULTILINE)
+                  if line.search(new):
+                      new = line.sub(lambda _: f"{key}={value}", new, count=1)
+                  else:
+                      print("no line for", key)
+                      new = new.rstrip("\n") + f"\n{key}={value}\n"
+              for name in os.listdir(home):
+                  os.remove(os.path.join(home, name))
+              open(ini, "w", encoding="utf-8").write(new)
+
+          def value(key):
+              found = re.search(rf"^{re.escape(key)}=(.*)$", text, re.MULTILINE)
+              return found.group(1) if found else ""
+
+          drives = value("ntfs_volume_paths").split(",")
+          base = {
+              "auto_include_fixed_volumes": "0",
+              "auto_include_removable_volumes": "0",
+              "auto_include_fixed_refs_volumes": "0",
+              "auto_include_removable_refs_volumes": "0",
+              "ntfs_volume_includes": ",".join("0" for _ in drives),
+              "folders": '"' + corpus.replace("\\", "\\\\") + '"',
+          }
+          kinds = "*.rs;*.py;*.json;*.md;*.toml;*.h;*.lock;*.rst;*.xml;*.c;*.stderr;*.yml;*.txt;*.yaml;*.s"
+          for label, more in (
+              ("names", {}),
+              ("contents", {"content": "1", "content_include_only_files": kinds}),
+              ("contents again", {"content": "1", "content_include_only_files": kinds}),
+          ):
+              write({**base, **more})
+              started = start()
+              at = time.perf_counter() - started
+              handle, pid = process()
+              print(f"{label}: loaded after {at:.2f} s, {usage(handle)}", flush=True)
+              print("  corpus:", ask("-get-result-count", corpus + "\\"))
+              settle(started, handle, label)
+              print("  corpus:", ask("-get-result-count", corpus + "\\"))
+              print("  content:spawn_blocking", ask("-get-result-count", "content:spawn_blocking"))
+              print("  content:spawn_blocking", ask("-get-result-count", "content:spawn_blocking"))
+              print("  content:tokio", ask("-get-result-count", "content:tokio"))
+              stop()
+              print("  database", os.path.getsize(db) / 1e6 if os.path.exists(db) else None, "MB", flush=True)
+              for line in open(ini, encoding="utf-8-sig", errors="replace").read().splitlines():
+                  if re.search(r"^content|^folders=", line):
+                      print("     ", line[:300])
