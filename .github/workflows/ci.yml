@@ -232,6 +232,19 @@ jobs:
             python3-gi gir1.2-gtk-3.0 python3-pyqt5 sway grim jq
           cargo build --locked --config .github/cargo-ci.toml -p anything -p anything-cli
           scripts/drag/linux-test.sh target/debug "$RUNNER_TEMP/drag"
+      # The window closed and asked for again, several times over, which
+      # under Wayland is a new window each time: with a keyboard and a
+      # clipboard there, as on a desk. (Its pictures are kept with those
+      # of the drags.)
+      - name: The window on Linux, closed and asked for again
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          sudo apt-get install -y -q --no-install-recommends \
+            xvfb openbox xdotool imagemagick \
+            libgl1-mesa-dri libglx-mesa0 libegl-mesa0 libegl1 libgles2 libvulkan1 mesa-vulkan-drivers \
+            sway grim jq wtype wl-clipboard
+          cargo build --locked --config .github/cargo-ci.toml -p anything -p anything-cli
+          scripts/linux/window-test.sh target/debug "$RUNNER_TEMP/drag/window"
       # The AppImage for Linux, put together as a release puts it together
       # and started the way its user starts it: mounted and unpacking
       # itself, as the application and as the command line tool.
@@ -249,6 +262,15 @@ jobs:
           cargo build --locked --config .github/cargo-ci.toml -p anything -p anything-cli
           if ($LASTEXITCODE -ne 0) { exit 1 }
           scripts/drag/windows-test.ps1 target/debug "$env:RUNNER_TEMP/drag"
+      # The window closed and asked for again on Windows, where it is
+      # hidden and shown.
+      - name: The window on Windows, closed and asked for again
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          cargo build --locked --config .github/cargo-ci.toml -p anything -p anything-cli
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          scripts/windows/window-test.ps1 target/debug "$env:RUNNER_TEMP/drag/window"
       - name: Keep the pictures of the drags
         if: ${{ !cancelled() && runner.os != 'macOS' }}
         uses: actions/upload-artifact@v7

@@ -1,5 +1,23 @@
 # What changed
 
+## 0.4.2
+
+- **Under Wayland the window comes back.** With **Keep running when the
+  window is closed** switched on, the window was asked for again — from
+  the tray icon, with the shortcut of the desktop, or by starting Anything
+  once more — and came up empty and stopped answering, sooner or later
+  and on KDE the first time; then "Anything cannot create its window.
+  Found no glutin configs…", and the program ended. Under Wayland a
+  window that is closed is gone and the next one is new, and the part of
+  the program that listens for files being dragged out of the window was
+  given up and made again with each of them, which a compositor that has
+  something to say about the clipboard does not put up with. It now
+  stays for as long as the program runs.
+  - Windows, macOS and X11 were not affected: there the window is hidden
+    and shown again.
+- When the window cannot be made, the message says what went wrong first,
+  and not only what OpenGL had to say after it.
+
 ## 0.4.1
 
 - **An AppImage for Linux.** `anything-…-linux-x86_64.AppImage` is the

@@ -337,6 +337,7 @@ fn main() -> ExitCode {
     };
     let result = run(&desktop, &engine, &updater, window_state, first);
 
+    dragout::shutdown();
     desktop.stop();
     desktop.terminated();
     drop(engine);
@@ -367,6 +368,9 @@ fn run(
         Some("glow") | Some("opengl") => eframe::Renderer::Glow,
         _ => eframe::Renderer::Wgpu,
     };
+    // Why the default renderer was given up, until OpenGL has shown a
+    // window in its place.
+    let mut gave_up: Option<String> = None;
     let mut next = first;
     loop {
         let start = match next.take() {
@@ -448,18 +452,43 @@ fn run(
             // and no shortcut on a Mac: nothing could bring a window back.
             Ok(()) if cfg!(target_os = "macos") => return Ok(()),
             // The window was closed; the program stays.
-            Ok(()) => log::info!("window closed; running in the background"),
+            Ok(()) => {
+                gave_up = None;
+                log::info!("window closed; running in the background");
+            }
             Err(e) => {
                 log::error!("cannot show the window ({renderer:?}): {e}");
-                if forced.is_none() && matches!(renderer, eframe::Renderer::Wgpu) {
+                // Where the event loop itself has failed (there is no
+                // display, or the connection to it is lost) there is
+                // nothing to draw on, with whatever.
+                let nothing_to_draw_on = matches!(e, eframe::Error::WinitEventLoop(_));
+                if !nothing_to_draw_on
+                    && forced.is_none()
+                    && matches!(renderer, eframe::Renderer::Wgpu)
+                {
                     // No usable GPU API for the default renderer: try OpenGL.
                     renderer = eframe::Renderer::Glow;
+                    gave_up = Some(e.to_string());
                     next = Some(start);
                 } else {
-                    return Err(format!("Anything cannot create its window.\n\n{e}"));
+                    return Err(no_window(gave_up.as_deref(), &e.to_string()));
                 }
             }
         }
+    }
+}
+
+/// What to tell the user when no window can be made. `first` is what went
+/// wrong before OpenGL was tried in place of the default renderer, if it
+/// was: more often than not that is the cause, and what OpenGL says
+/// afterwards only follows from it.
+fn no_window(first: Option<&str>, last: &str) -> String {
+    match first {
+        Some(first) => format!(
+            "Anything cannot create its window.\n\n{first}\n\n\
+             Drawing it with OpenGL instead did not work either:\n\n{last}"
+        ),
+        None => format!("Anything cannot create its window.\n\n{last}"),
     }
 }
 
@@ -510,6 +539,21 @@ mod tests {
         // A search needs a window.
         assert!(parse(&["--background", "report"]).is_err());
         assert!(parse(&["--quit", "report"]).is_err());
+    }
+
+    #[test]
+    fn what_went_wrong_first_is_told_first() {
+        assert_eq!(
+            no_window(None, "no display"),
+            "Anything cannot create its window.\n\nno display"
+        );
+        let both = no_window(Some("the connection is lost"), "no OpenGL");
+        let (first, last) = (
+            both.find("the connection is lost").unwrap(),
+            both.find("no OpenGL").unwrap(),
+        );
+        assert!(both.starts_with("Anything cannot create its window."));
+        assert!(first < last);
     }
 
     #[test]

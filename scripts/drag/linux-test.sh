@@ -271,6 +271,8 @@ EOF
     SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.* | head -n 1)
     export SWAYSOCK
     setup wayland
+    # Closing the window, further down, is to leave the program running.
+    echo '{"keep_running":true,"asked_about_closing":true,"hotkey":""}' > "$work/data-wayland/background.json"
     (cd "$work" && ours "$bin/anything" --data-dir "$work/data-wayland" dragme-one \
         > "$out/wayland-program.txt" 2>&1) &
     # rect <name or app id>: where a window is, as RX RY RW RH.
@@ -352,6 +354,38 @@ EOF
         check "gets none" test "$(lines refused uri)" = 0
     fi
     away
+
+    # Under Wayland a window that is closed is gone, and the next one is a
+    # new window: what listens for the press that begins a drag has to
+    # know the new one.
+    say "Wayland: the window closed and asked for again"
+    swaymsg '[app_id="anything"] kill' > /dev/null
+    for n in $(seq 40); do
+        rect Anything || break
+        sleep 0.25
+    done
+    sleep 1
+    check "the program keeps running without its window" running
+    ours "$bin/anything" --data-dir "$work/data-wayland" dragme-one > /dev/null 2>&1
+    for n in $(seq 60); do
+        rect Anything && break
+        sleep 0.5
+    done
+    if ! rect Anything; then
+        bad "the window did not come back"
+    else
+        sleep 2
+        target again
+        if rect DropTarget; then
+            drag_to $((RX + RW / 2)) $((RY + RH / 2))
+            picture 3-again
+            show again
+            check "a file is dragged out of the new window" test "$(dropped again)" = "$files/dragme-one.txt "
+        else
+            bad "the window to drop on did not come up"
+        fi
+        away
+    fi
     check "the program is still running" running
     if grep -i "panicked" "$out/wayland-program.txt"; then bad "the program said it panicked"; fi
 

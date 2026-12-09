@@ -103,6 +103,14 @@ pub enum Feedback {
     Ours { accepted: bool },
 }
 
+/// To be called when the program ends, after its last window has gone and
+/// before the window toolkit lets go of its connection: what listens for
+/// drags beyond the life of a window (under Wayland) stops.
+pub fn shutdown() {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    wayland::shutdown();
+}
+
 /// The drags of this window: one at a time.
 #[derive(Default)]
 pub struct DragOut {
@@ -132,8 +140,7 @@ impl DragOut {
         }
     }
 
-    /// To be called when the program is told to exit, before the window
-    /// goes.
+    /// To be called before the window goes.
     pub fn detach(&mut self) {
         #[cfg(all(unix, not(target_os = "macos")))]
         self.wayland.detach();
@@ -173,7 +180,7 @@ impl DragOut {
                     Feedback::Ours { accepted: false }
                 }
                 None => {
-                    self.wayland.drag(&paths, progress.clone())?;
+                    self.wayland.drag(frame, &paths, progress.clone())?;
                     Feedback::Systems
                 }
             };
