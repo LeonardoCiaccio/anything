@@ -156,25 +156,21 @@ way() {
     if [ "$how" = mounted ]; then
         unmounted() { let_go && [ -z "$(find "$work/tmp" -maxdepth 1 -name '.mount_*')" ]; }
         check "and nothing stays mounted" within 20 unmounted
+        unmounted || {
+            grep -F " $work/tmp/" /proc/mounts
+            ls -la "$work/tmp"
+        } | sed 's/^/   /'
     fi
 }
 
-# Is this a computer on which an image can be mounted? An image that is
-# asked to mount itself and no more stays until it is stopped, and then
-# leaves the folder that it was mounted on, empty.
-(cd "$work" && ours "$copy" --appimage-mount > "$work/mounted.txt" 2> "$out/mount.txt") &
-mounting=$!
-answered() { [ -s "$work/mounted.txt" ] || ! kill -0 "$mounting" 2> /dev/null; }
-within 20 answered
-tried=$(head -n 1 "$work/mounted.txt")
-can_mount=false
-[ -x "$tried/AppRun" ] && can_mount=true
-pkill -f "^$copy --appimage-mount" 2> /dev/null
-wait "$mounting" 2> /dev/null
+# Is this a computer on which an image can be mounted? One that cannot
+# says so instead of starting the program. Asked by starting it as anybody
+# would: an image that is told to mount itself and no more (--appimage-mount)
+# has to be stopped, and one that is stopped while it is mounted may leave
+# the mount behind.
 let_go() { ! grep -qF " $work/tmp/" /proc/mounts; }
-within 20 let_go || bad "what was mounted to see whether it can be stays mounted"
-case "$tried" in "$work/tmp/".mount_*) rmdir "$tried" 2> /dev/null ;; esac
-if $can_mount; then
+unset APPIMAGE_EXTRACT_AND_RUN
+if [ "$(ours "$copy" --version 2> "$out/mount.txt")" = "anything $version" ]; then
     way mounted
 else
     say "mounted: left out"
