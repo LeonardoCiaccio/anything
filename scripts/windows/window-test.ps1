@@ -18,26 +18,26 @@ Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public static class Desk {
-    [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
     public delegate bool Each(IntPtr window, IntPtr extra);
     [DllImport("user32.dll")] public static extern bool EnumWindows(Each each, IntPtr extra);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
-    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr window, uint message, IntPtr first, IntPtr second);
-    // The window of a program that people see: the largest one that is
-    // shown. (It has others, for its icon next to the clock and for its
-    // shortcut, which nobody sees.)
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr window, System.Text.StringBuilder text, int most);
+    // The window of the program that people see: the one that is shown
+    // and called Anything. (It has others that nobody sees, for its icon
+    // next to the clock and for its shortcut; and a build that is not a
+    // release has a console, which Windows counts as a window of the
+    // program, and which stays when the window goes.)
     public static IntPtr WindowOf(uint process) {
         IntPtr found = IntPtr.Zero;
-        long largest = 0;
         EnumWindows(delegate(IntPtr window, IntPtr extra) {
             uint owner;
             GetWindowThreadProcessId(window, out owner);
-            Rect rect;
-            if (owner == process && IsWindowVisible(window) && GetWindowRect(window, out rect)) {
-                long area = (long)(rect.Right - rect.Left) * (rect.Bottom - rect.Top);
-                if (area > largest) { largest = area; found = window; }
+            if (owner == process && IsWindowVisible(window)) {
+                System.Text.StringBuilder text = new System.Text.StringBuilder(64);
+                GetWindowTextW(window, text, text.Capacity);
+                if (text.ToString() == "Anything") { found = window; }
             }
             return true;
         }, IntPtr.Zero);
