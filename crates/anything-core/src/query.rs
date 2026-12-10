@@ -721,7 +721,7 @@ fn parse_date_filter(v: &str, now: Now) -> Option<Range<i64>> {
         let max = if b.is_empty() {
             None
         } else {
-            Some(day_ns(period(b)?.end_day) - 1)
+            Some(day_ns(period(b)?.end_day).saturating_sub(1))
         };
         return range(min, max);
     }
@@ -741,8 +741,8 @@ fn parse_date_filter(v: &str, now: Now) -> Option<Range<i64>> {
             return match (newer, inclusive) {
                 (true, true) => range(Some(day_ns(p.start_day)), None),
                 (true, false) => range(Some(day_ns(p.end_day)), None),
-                (false, true) => range(None, Some(day_ns(p.end_day) - 1)),
-                (false, false) => range(None, Some(day_ns(p.start_day) - 1)),
+                (false, true) => range(None, Some(day_ns(p.end_day).saturating_sub(1))),
+                (false, false) => range(None, Some(day_ns(p.start_day).saturating_sub(1))),
             };
         }
     }
@@ -750,7 +750,10 @@ fn parse_date_filter(v: &str, now: Now) -> Option<Range<i64>> {
         return range(Some((now.unix_secs - secs).saturating_mul(NS)), None);
     }
     let p = period(v.strip_prefix('=').unwrap_or(&v))?;
-    range(Some(day_ns(p.start_day)), Some(day_ns(p.end_day) - 1))
+    range(
+        Some(day_ns(p.start_day)),
+        Some(day_ns(p.end_day).saturating_sub(1)),
+    )
 }
 
 #[cfg(test)]
@@ -1165,6 +1168,18 @@ mod tests {
         assert!(parse_date_filter("2023-02-30", NOW).is_none());
         assert!(parse_date_filter("someday", NOW).is_none());
         assert!(parse_date_filter("24-01-01", NOW).is_none());
+    }
+
+    #[test]
+    fn dates_before_nanosecond_range_do_not_wrap() {
+        // Accepted calendar dates can predate i64 nanoseconds. Turning an
+        // exclusive end into an inclusive bound must preserve saturation,
+        // rather than panic in debug builds or wrap to i64::MAX in release.
+        for value in ["1601", "1601-01-01", "<1601", "<=1601", "..1601"] {
+            let range = parse_date_filter(value, NOW).unwrap();
+            assert_eq!(range.max, Some(i64::MIN), "{value}");
+            assert!(!range.contains(NOW.unix_secs * NS), "{value}");
+        }
     }
 
     #[test]
