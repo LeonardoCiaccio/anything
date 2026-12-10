@@ -35,7 +35,7 @@ use rayon::prelude::*;
 use crate::filetypes::Category;
 use crate::query::{Atom, AtomKind, Query, Range, Scope, SearchMode, SearchOptions};
 use crate::table::FileTable;
-use crate::text::fold;
+use crate::text::{fold, is_word_char};
 use crate::textmatch::TokenGlob;
 
 /// Entries per parallel work unit.
@@ -213,11 +213,16 @@ impl NameNeedle {
         if !self.whole_word {
             return self.finder.find(hay);
         }
+        // Names and folded keys are UTF-8. Classify neighbouring characters,
+        // not bytes: non-ASCII punctuation separates words just as '-' does.
+        let text = std::str::from_utf8(hay).ok()?;
         self.finder.find_iter(hay).find(|&pos| {
-            let before = pos == 0 || !word_byte(hay[pos - 1]);
             let end = pos + self.needle.len();
-            let after = end == hay.len() || !word_byte(hay[end]);
-            before && after
+            let (Some(before), Some(after)) = (text.get(..pos), text.get(end..)) else {
+                return false;
+            };
+            !before.chars().next_back().is_some_and(is_word_char)
+                && !after.chars().next().is_some_and(is_word_char)
         })
     }
 
@@ -1123,6 +1128,30 @@ mod tests {
         );
         assert_eq!(search_with(&t, "repor", opts), Vec::<String>::new());
         assert_eq!(search_with(&t, "img", opts).len(), 2);
+    }
+
+    #[test]
+    fn whole_word_respects_unicode_boundaries() {
+        let t = table(&[
+            ("annual-report.txt", 1, 0),
+            ("annual—report.txt", 1, 0),
+            ("“report”.txt", 1, 0),
+            ("éreport.txt", 1, 0),
+            ("reporté.txt", 1, 0),
+            ("reports.txt", 1, 0),
+        ]);
+        for match_case in [false, true] {
+            let opts = SearchOptions {
+                whole_word: true,
+                match_case,
+                ..names_mode()
+            };
+            assert_eq!(
+                sorted(search_with(&t, "report", opts)),
+                ["annual-report.txt", "annual—report.txt", "“report”.txt"],
+                "match_case={match_case}"
+            );
+        }
     }
 
     #[test]
