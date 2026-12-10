@@ -115,7 +115,9 @@ minisign -G -p update-key.pub -s update-key.key
 ```
 
 It asks for a password to protect the secret half with (add `-W` for a key
-without one). Then:
+without one). With minisign 2 or later, add `-E`: the key has to be an
+Ed25519 key, which is the kind that the programs check, and from version 2
+on minisign makes another kind unless it is asked. Then:
 
 1. Copy the contents of `update-key.pub` (two lines; the second is the key)
    to the end of `packaging/update-key.pub`, and commit that.

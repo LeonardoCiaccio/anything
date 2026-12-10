@@ -800,9 +800,12 @@ mod trial {
         }
         if let Some(file) = var("ANYTHING_TRY_UPDATE_KEY") {
             parts.keys = std::fs::read_to_string(&file)
-                .ok()
-                .and_then(|text| feed::parse_keys(&text).ok())
-                .unwrap_or_default();
+                .map_err(|e| e.to_string())
+                .and_then(|text| feed::parse_keys(&text))
+                .unwrap_or_else(|why| {
+                    log::warn!("updates: no key to try out with in {file}: {why}");
+                    Vec::new()
+                });
         }
     }
 }
