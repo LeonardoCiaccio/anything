@@ -35,7 +35,7 @@ use rayon::prelude::*;
 use crate::filetypes::Category;
 use crate::query::{Atom, AtomKind, Query, Range, Scope, SearchMode, SearchOptions};
 use crate::table::FileTable;
-use crate::text::fold;
+use crate::text::{fold, is_word_char};
 use crate::textmatch::TokenGlob;
 
 /// Entries per parallel work unit.
@@ -161,8 +161,46 @@ fn simple_extension_glob(pattern: &str) -> Option<&str> {
     (!ext.is_empty() && !ext.contains(['*', '?', '.', '/', '\\'])).then_some(ext)
 }
 
-fn word_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b >= 0x80
+/// Whether no word character ends just before `pos` in `hay`.
+///
+/// Names and folded keys are UTF-8, so only the one character next to `pos`
+/// is decoded, not the whole name: non-ASCII punctuation separates words
+/// just as '-' does, while letters such as 'é' do not. A byte that is not
+/// part of a valid character counts as part of a word.
+#[inline]
+fn starts_word(hay: &[u8], pos: usize) -> bool {
+    let Some(&b) = pos.checked_sub(1).and_then(|i| hay.get(i)) else {
+        return true;
+    };
+    if b.is_ascii() {
+        return !b.is_ascii_alphanumeric();
+    }
+    match hay[pos.saturating_sub(4)..pos].utf8_chunks().last() {
+        Some(chunk) if chunk.invalid().is_empty() => {
+            !chunk.valid().chars().next_back().is_some_and(is_word_char)
+        }
+        _ => false,
+    }
+}
+
+/// Whether no word character begins at `end` in `hay`; see [`starts_word`].
+#[inline]
+fn ends_word(hay: &[u8], end: usize) -> bool {
+    let Some(&b) = hay.get(end) else {
+        return true;
+    };
+    if b.is_ascii() {
+        return !b.is_ascii_alphanumeric();
+    }
+    let window = &hay[end..hay.len().min(end + 4)];
+    match window
+        .utf8_chunks()
+        .next()
+        .and_then(|c| c.valid().chars().next())
+    {
+        Some(c) => !is_word_char(c),
+        None => false,
+    }
 }
 
 impl NameNeedle {
@@ -213,12 +251,9 @@ impl NameNeedle {
         if !self.whole_word {
             return self.finder.find(hay);
         }
-        self.finder.find_iter(hay).find(|&pos| {
-            let before = pos == 0 || !word_byte(hay[pos - 1]);
-            let end = pos + self.needle.len();
-            let after = end == hay.len() || !word_byte(hay[end]);
-            before && after
-        })
+        self.finder
+            .find_iter(hay)
+            .find(|&pos| starts_word(hay, pos) && ends_word(hay, pos + self.needle.len()))
     }
 
     #[inline]
@@ -724,7 +759,7 @@ fn match_quality(key: &[u8], pos: usize, needle_len: usize) -> f32 {
         95.0
     } else if pos == 0 {
         80.0
-    } else if !word_byte(key[pos - 1]) {
+    } else if starts_word(key, pos) {
         60.0
     } else {
         40.0
@@ -1123,6 +1158,73 @@ mod tests {
         );
         assert_eq!(search_with(&t, "repor", opts), Vec::<String>::new());
         assert_eq!(search_with(&t, "img", opts).len(), 2);
+    }
+
+    #[test]
+    fn whole_word_respects_unicode_boundaries() {
+        let t = table(&[
+            ("annual-report.txt", 1, 0),
+            ("annual—report.txt", 1, 0),
+            ("“report”.txt", 1, 0),
+            ("éreport.txt", 1, 0),
+            ("reporté.txt", 1, 0),
+            ("reports.txt", 1, 0),
+        ]);
+        for match_case in [false, true] {
+            let opts = SearchOptions {
+                whole_word: true,
+                match_case,
+                ..names_mode()
+            };
+            assert_eq!(
+                sorted(search_with(&t, "report", opts)),
+                ["annual-report.txt", "annual—report.txt", "“report”.txt"],
+                "match_case={match_case}"
+            );
+        }
+    }
+
+    #[test]
+    fn word_edges_decode_only_the_neighbouring_character() {
+        let hay = "a—report”é".as_bytes();
+        let pos = "a—".len();
+        let end = pos + "report".len();
+        assert!(starts_word(hay, pos));
+        assert!(ends_word(hay, end));
+        assert!(starts_word(hay, 0));
+        assert!(ends_word(hay, hay.len()));
+        // Letters, ASCII or not, join words.
+        assert!(!starts_word(b"areport", 1));
+        assert!(!ends_word("reporté".as_bytes(), 6));
+        assert!(!starts_word("éreport".as_bytes(), 2));
+        // Bytes that are not valid UTF-8 never separate words.
+        assert!(!starts_word(b"\x80report", 1));
+        assert!(!starts_word(b"\xe2\x80report", 2));
+        assert!(!ends_word(b"report\x80", 6));
+        assert!(!ends_word(b"report\xe2\x80", 6));
+    }
+
+    #[test]
+    fn unicode_punctuation_ranks_as_a_word_start() {
+        // The search begins a word after an em dash, as after '-'; after a
+        // letter it is in the middle of one.
+        let quality = |name: &str| {
+            let pos = name.find("report").unwrap();
+            match_quality(name.as_bytes(), pos, "report".len())
+        };
+        let len_penalty = |name: &str| name.len() as f32 * 0.15;
+        for (name, base) in [
+            ("annual-report.txt", 60.0),
+            ("annual—report.txt", 60.0),
+            ("“report”.txt", 60.0),
+            ("annualreport.txt", 40.0),
+            ("annualéreport.txt", 40.0),
+        ] {
+            assert!(
+                (quality(name) - (base - len_penalty(name))).abs() < 1e-4,
+                "{name}"
+            );
+        }
     }
 
     #[test]
