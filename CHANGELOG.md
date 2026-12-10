@@ -1,5 +1,20 @@
 # What changed
 
+## 0.4.3
+
+- **Whole words in names, after any dash or quotation mark.** Searching
+  names for whole words found `report` in `annual-report.txt` but not in
+  `annual—report.txt` or `“report”.txt`: every character outside plain
+  ASCII counted as part of a word, punctuation included. Now a name is cut
+  into words as its contents are — at dashes, quotation marks and other
+  punctuation from any script, while letters such as `é` still belong to
+  the word — and such a name is ranked as one in which the search begins
+  a word. Searching is as fast as before.
+- **Dates before 1677 in `modified:`.** `modified:1601` (`<1650`, `..1660`
+  and the like) found every file. The index keeps times from 1677 on, and
+  the end of such a range went round to the far future; now only the files
+  whose own date is before 1677 are found.
+
 ## 0.4.2
 
 - **Under Wayland the window comes back.** With **Keep running when the
