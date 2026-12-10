@@ -308,6 +308,107 @@ fn configuration_changes_are_applied() {
 }
 
 #[test]
+fn a_folder_is_left_out_and_taken_back() {
+    let env = env();
+    let engine = open(&env, false);
+    engine.add_root(&root_of(&env)).unwrap();
+    assert!(engine.wait_idle(WAIT));
+    assert_eq!(all(&engine, "capacitor"), ["design.md", "main.rs"]);
+
+    // One folder goes, with everything in it; the one next to it stays.
+    let alpha = env.docs.join("projects").join("alpha");
+    let alpha = alpha.to_str().unwrap();
+    assert_eq!(engine.exclude_folder(alpha).unwrap(), alpha);
+    assert!(engine.wait_idle(WAIT));
+    assert_eq!(all(&engine, "capacitor"), Vec::<String>::new());
+    assert_eq!(
+        names(&engine, "alpha", SearchMode::Names),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        names(&engine, "design", SearchMode::Names),
+        Vec::<String>::new()
+    );
+    assert_eq!(all(&engine, "revenue"), ["report.html"]);
+    assert_eq!(engine.config().excluded_folders, [alpha]);
+    // Asked for twice, it is on the list once.
+    engine
+        .exclude_folder(&format!("{alpha}{}", std::path::MAIN_SEPARATOR))
+        .unwrap();
+    assert_eq!(engine.config().excluded_folders, [alpha]);
+
+    // What arrives in it later is not indexed either, …
+    std::fs::write(
+        Path::new(alpha).join("later.txt"),
+        "another capacitor arrives",
+    )
+    .unwrap();
+    engine.paths_changed(vec![Path::new(alpha).join("later.txt")]);
+    engine.rescan();
+    assert!(engine.wait_idle(WAIT));
+    assert_eq!(all(&engine, "capacitor"), Vec::<String>::new());
+    // … nor when the program starts again.
+    drop(engine);
+    let engine = open(&env, false);
+    assert!(engine.wait_idle(WAIT));
+    assert_eq!(all(&engine, "capacitor"), Vec::<String>::new());
+    assert_eq!(all(&engine, "revenue"), ["report.html"]);
+
+    // An indexed folder is indexed: neither it nor a folder that holds it
+    // can be left out.
+    let itself = engine.exclude_folder(&root_of(&env)).unwrap_err();
+    assert!(
+        itself.to_string().contains("is an indexed folder"),
+        "{itself}"
+    );
+    let above = env.docs.parent().unwrap().to_str().unwrap();
+    let above = engine.exclude_folder(above).unwrap_err();
+    assert!(
+        above.to_string().contains("holds the indexed folder"),
+        "{above}"
+    );
+    assert_eq!(engine.config().excluded_folders, [alpha]);
+
+    // Taken off the list, the folder is indexed again.
+    assert!(engine.include_folder(alpha).unwrap());
+    assert!(engine.wait_idle(WAIT));
+    assert_eq!(
+        all(&engine, "capacitor"),
+        ["design.md", "later.txt", "main.rs"]
+    );
+    assert!(engine.config().excluded_folders.is_empty());
+    assert!(!engine.include_folder(alpha).unwrap());
+}
+
+#[test]
+fn a_folder_that_is_left_out_is_not_followed() {
+    let env = env();
+    let engine = open(&env, true);
+    engine.add_root(&root_of(&env)).unwrap();
+    let notes = env.docs.join("notes");
+    engine.exclude_folder(notes.to_str().unwrap()).unwrap();
+    assert!(engine.wait_idle(WAIT));
+    assert_eq!(all(&engine, "plumber"), Vec::<String>::new());
+
+    // A file in the folder, and one next to the folder that says when the
+    // first would have been seen.
+    std::fs::write(notes.join("live.txt"), "streaming penguins").unwrap();
+    std::fs::create_dir(notes.join("deeper")).unwrap();
+    std::fs::write(notes.join("deeper").join("more.txt"), "diving penguins").unwrap();
+    std::fs::write(env.docs.join("beside.txt"), "waddling penguins").unwrap();
+    wait_for("the file next to the folder", || {
+        all(&engine, "penguins") == ["beside.txt"]
+    });
+    assert!(engine.wait_idle(WAIT));
+    assert_eq!(all(&engine, "penguins"), ["beside.txt"]);
+
+    // A folder gone from the disk can still be taken off the list.
+    std::fs::remove_dir_all(&notes).unwrap();
+    assert!(engine.include_folder(notes.to_str().unwrap()).unwrap());
+    assert!(engine.config().excluded_folders.is_empty());
+}
+
+#[test]
 fn live_updates_follow_the_file_system() {
     let env = env();
     let engine = open(&env, true);

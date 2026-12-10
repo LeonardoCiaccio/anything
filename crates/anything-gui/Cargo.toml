@@ -162,7 +162,7 @@ a compact index up to date in the background."""
 depends = "$auto"
 # tesseract-ocr: text recognition for scanned documents; it brings English
 # and the orientation data along.
-recommends = "libgl1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, xdg-desktop-portal | zenity, tesseract-ocr"
+recommends = "libgl1, libxkbcommon0, libxkbcommon-x11-0, libxcursor1, libxi6, libwayland-client0, xdg-desktop-portal | zenity, tesseract-ocr"
 assets = [
     ["target/release/anything", "usr/bin/", "755"],
     ["target/release/anything-cli", "usr/bin/", "755"],

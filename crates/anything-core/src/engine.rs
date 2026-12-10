@@ -49,7 +49,9 @@ use std::time::{Duration, Instant, SystemTime};
 use crossbeam_channel::{bounded, never, select, unbounded, Receiver, Sender, TrySendError};
 use parking_lot::{Condvar, Mutex, RwLock};
 
-use crate::config::{normalize_root, path_is_within, Config, DataPaths, Excluder};
+use crate::config::{
+    normalize_excluded_folder, normalize_root, path_is_within, Config, DataPaths, Excluder,
+};
 use crate::content::{ContentError, ContentIndex, ContentPlan};
 use crate::extract::{ExtractError, ExtractOptions, Extracted};
 use crate::filetypes::ContentKind;
@@ -558,6 +560,38 @@ impl Engine {
         let normalized = normalize_root(path).unwrap_or_else(|_| path.to_string());
         config.roots.retain(|r| *r != normalized && r != path);
         self.set_config(config)
+    }
+
+    /// Leave a folder out of the index, with everything in it: what is
+    /// indexed of it goes, and nothing in it is found from then on.
+    /// Returns its normalised path.
+    pub fn exclude_folder(&self, path: &str) -> io::Result<String> {
+        self.ensure_writable()?;
+        let folder = normalize_excluded_folder(path)?;
+        let mut config = self.config();
+        if let Some(why) = config.why_not_excluded(&folder) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
+        if !config.excluded_folders.contains(&folder) {
+            config.excluded_folders.push(folder.clone());
+            self.set_config(config)?;
+        }
+        Ok(folder)
+    }
+
+    /// Index a folder again that was left out. Returns whether it was.
+    pub fn include_folder(&self, path: &str) -> io::Result<bool> {
+        let mut config = self.config();
+        let normalized = normalize_excluded_folder(path).unwrap_or_else(|_| path.to_string());
+        let before = config.excluded_folders.len();
+        config
+            .excluded_folders
+            .retain(|folder| *folder != normalized && folder != path);
+        if config.excluded_folders.len() == before {
+            return Ok(false);
+        }
+        self.set_config(config)?;
+        Ok(true)
     }
 
     /// Rescan all indexed folders now.
@@ -1428,10 +1462,11 @@ impl Coordinator {
         if let Some(dir) = &config_dir {
             always.push(dir);
         }
-        self.excluder = Arc::new(Excluder::new(&new.exclude, &always));
+        self.excluder = Arc::new(Excluder::for_config(&new, &always));
         self.walk_options = WalkOptions::from_config(&new);
 
         let policy_changed = old.exclude != new.exclude
+            || old.excluded_folders != new.excluded_folders
             || old.index_hidden != new.index_hidden
             || old.index_contents != new.index_contents
             || old.index_unknown_as_text != new.index_unknown_as_text

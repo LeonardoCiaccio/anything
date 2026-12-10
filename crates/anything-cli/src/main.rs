@@ -48,6 +48,10 @@ enum Command {
     Index {
         /// Folders to add
         paths: Vec<String>,
+        /// Leave this folder out, with everything in it (may be repeated);
+        /// `anything-cli exclude` shows and changes the list afterwards
+        #[arg(long, value_name = "FOLDER")]
+        exclude: Vec<String>,
         /// Index file names only, not contents
         #[arg(long)]
         names_only: bool,
@@ -64,6 +68,11 @@ enum Command {
     Roots {
         #[command(subcommand)]
         action: Option<RootsAction>,
+    },
+    /// List the folders that are left out of the index, or add/remove some
+    Exclude {
+        #[command(subcommand)]
+        action: Option<ExcludeAction>,
     },
     /// Keep the index up to date until interrupted (Ctrl-C)
     Watch,
@@ -87,6 +96,21 @@ enum RootsAction {
     Add { path: String },
     /// Remove a folder and everything indexed under it
     Remove { path: String },
+}
+
+#[derive(Subcommand)]
+enum ExcludeAction {
+    /// Leave folders out: nothing in them is indexed, so nothing in them
+    /// is found
+    Add {
+        #[arg(required = true, value_name = "FOLDER")]
+        paths: Vec<String>,
+    },
+    /// Index folders again that were left out
+    Remove {
+        #[arg(required = true, value_name = "FOLDER")]
+        paths: Vec<String>,
+    },
 }
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -231,12 +255,14 @@ fn main() -> ExitCode {
     let result = match cli.command {
         Command::Index {
             paths: roots,
+            exclude,
             names_only,
             no_ocr,
-        } => cmd_index(paths, roots, names_only, no_ocr),
+        } => cmd_index(paths, roots, exclude, names_only, no_ocr),
         Command::Search(args) => cmd_search(paths, args),
         Command::Status => cmd_status(paths),
         Command::Roots { action } => cmd_roots(paths, action),
+        Command::Exclude { action } => cmd_exclude(paths, action),
         Command::Watch => cmd_watch(paths),
         Command::Extract {
             file,
@@ -426,7 +452,13 @@ fn install_interrupt_flag() -> Arc<AtomicBool> {
     flag
 }
 
-fn cmd_index(paths: DataPaths, roots: Vec<String>, names_only: bool, no_ocr: bool) -> CmdResult {
+fn cmd_index(
+    paths: DataPaths,
+    roots: Vec<String>,
+    exclude: Vec<String>,
+    names_only: bool,
+    no_ocr: bool,
+) -> CmdResult {
     let recognition = if no_ocr {
         Recognition::Off
     } else {
@@ -446,6 +478,12 @@ fn cmd_index(paths: DataPaths, roots: Vec<String>, names_only: bool, no_ocr: boo
             .add_root(root)
             .map_err(|e| format!("cannot add {root}: {e}"))?;
         eprintln!("indexing {added}");
+    }
+    for folder in &exclude {
+        let left_out = engine
+            .exclude_folder(folder)
+            .map_err(|e| format!("cannot leave out {folder}: {e}"))?;
+        eprintln!("leaving out {left_out}");
     }
     if engine.config().roots.is_empty() {
         return Err(
@@ -511,6 +549,10 @@ fn cmd_status(paths: DataPaths) -> CmdResult {
     for (i, root) in config.roots.iter().enumerate() {
         let label = if i == 0 { "Folders:" } else { "" };
         println!("{label:<15} {root}");
+    }
+    for (i, folder) in config.excluded_folders.iter().enumerate() {
+        let label = if i == 0 { "Left out:" } else { "" };
+        println!("{label:<15} {folder}");
     }
     println!(
         "Entries:        {} files and folders",
@@ -579,6 +621,50 @@ fn cmd_roots(paths: DataPaths, action: Option<RootsAction>) -> CmdResult {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_exclude(paths: DataPaths, action: Option<ExcludeAction>) -> CmdResult {
+    let Some(action) = action else {
+        let engine = open(paths, true, false)?;
+        for folder in engine.config().excluded_folders {
+            println!("{folder}");
+        }
+        return Ok(ExitCode::SUCCESS);
+    };
+    let engine = open(paths, false, false)?;
+    if engine.is_read_only() {
+        return Err(OWNED_ELSEWHERE.into());
+    }
+    let interrupted = install_interrupt_flag();
+    // Each folder for itself: one that cannot be done does not keep the
+    // others from being done, and the index follows what was.
+    let mut failed = None;
+    match action {
+        ExcludeAction::Add { paths } => {
+            for path in paths {
+                match engine.exclude_folder(&path) {
+                    Ok(folder) => eprintln!("leaving out {folder}"),
+                    Err(e) => failed = Some(format!("cannot leave out {path}: {e}")),
+                }
+            }
+        }
+        ExcludeAction::Remove { paths } => {
+            for path in paths {
+                match engine.include_folder(&path) {
+                    Ok(true) => eprintln!("indexing {path} again"),
+                    Ok(false) => failed = Some(format!("{path} is not left out")),
+                    Err(e) => failed = Some(format!("cannot index {path} again: {e}")),
+                }
+            }
+        }
+    }
+    follow_progress(&engine, &interrupted);
+    engine.shutdown();
+    print_summary(&engine.status(), false);
+    match failed {
+        Some(message) => Err(message),
+        None => Ok(ExitCode::SUCCESS),
+    }
 }
 
 // ---------------------------------------------------------------------------

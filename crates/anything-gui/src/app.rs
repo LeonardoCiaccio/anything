@@ -9,6 +9,7 @@ use anything_core::fuzzy::Correction;
 use anything_core::ocr;
 use anything_core::query::{SearchMode, SearchOptions};
 use anything_core::search::{SearchError, SearchRequest, SearchResults, SortKey, Suggestion};
+use anything_core::table::split_path;
 use anything_core::text::format_count;
 use eframe::egui::{self, Align, Align2, FontId, Key, Layout, Modifiers, RichText, TextEdit, Ui};
 use serde::{Deserialize, Serialize};
@@ -215,6 +216,8 @@ enum Confirm {
     /// Opening so many files at once that it may not be meant.
     Open(Vec<Item>),
     Trash(Vec<Item>),
+    /// Leaving a folder out of the index (the one item).
+    Exclude(Vec<Item>),
 }
 
 /// A search that has stood this long with results on screen is taken to be
@@ -1067,6 +1070,30 @@ impl AnythingApp {
         });
     }
 
+    fn ask_about_excluding(&mut self, folder: String) {
+        let name = split_path(&folder).map_or(folder.as_str(), |(_, name)| name);
+        self.confirm = Some(Confirm::Exclude(vec![Item {
+            id: 0,
+            name: name.to_string(),
+            path: folder,
+            is_dir: true,
+        }]));
+    }
+
+    /// Leave a folder out of the index from now on.
+    fn exclude_folder(&mut self, folder: String) {
+        let engine = self.engine.clone();
+        self.launch_reporting(move || {
+            Some(match engine.exclude_folder(&folder) {
+                Ok(folder) => Ok(format!(
+                    "{} is left out of the index",
+                    crate::results::shorten_home(&folder)
+                )),
+                Err(e) => Err(e.to_string()),
+            })
+        });
+    }
+
     fn change_sort(&mut self, key: SortKey) {
         // Sizes and dates start with the largest / newest on top.
         let natural_reverse = matches!(key, SortKey::Size | SortKey::Modified);
@@ -1666,6 +1693,7 @@ impl AnythingApp {
                 RowAction::CopyPaths => self.copy_paths(&ctx),
                 RowAction::CopyNames => self.copy_names(&ctx),
                 RowAction::Trash => self.ask_about_trash(),
+                RowAction::Exclude(folder) => self.ask_about_excluding(folder),
                 // (Begun at the end of the frame, where the window is at
                 // hand: see `drag_out`.)
                 RowAction::DragOut => self.drag_wanted = true,
@@ -1694,8 +1722,17 @@ impl AnythingApp {
                 },
                 platform::MOVE_TO_TRASH.to_string(),
             ),
+            Confirm::Exclude(items) => (
+                items,
+                match items.as_slice() {
+                    [one] => format!("Exclude \u{201C}{}\u{201D} from the index?", one.name),
+                    _ => "Exclude from the index?".to_string(),
+                },
+                "Exclude".to_string(),
+            ),
         };
         let is_trash = matches!(confirm, Confirm::Trash(_));
+        let is_exclude = matches!(confirm, Confirm::Exclude(_));
         let mut answer: Option<bool> = None;
         let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(18));
         let modal = egui::Modal::new(egui::Id::unique("confirm")).frame(frame);
@@ -1740,6 +1777,13 @@ impl AnythingApp {
                     &format!("You can put them back from {}.", platform::TRASH),
                     palette.faint,
                 ));
+            } else if is_exclude {
+                ui.label("Nothing in this folder is indexed or found from then on.");
+                ui.label(small(
+                    "The files stay where they are. Settings \u{2192} Folders has the \
+                     list of excluded folders, to index one again.",
+                    palette.faint,
+                ));
             } else {
                 ui.label(small(
                     "Each opens in the program for its kind of file.",
@@ -1765,6 +1809,11 @@ impl AnythingApp {
         match (answer, self.confirm.take()) {
             (Some(true), Some(Confirm::Open(items))) => self.open_items(items),
             (Some(true), Some(Confirm::Trash(items))) => self.trash_items(items),
+            (Some(true), Some(Confirm::Exclude(items))) => {
+                if let Some(folder) = items.into_iter().next() {
+                    self.exclude_folder(folder.path);
+                }
+            }
             (Some(_), _) => {}
             // Not answered yet.
             (None, confirm) => self.confirm = confirm,

@@ -522,6 +522,65 @@ fn incremental_reindex_and_roots() {
 }
 
 #[test]
+fn folders_are_left_out_and_indexed_again() {
+    let sandbox = Sandbox::new();
+    sandbox.index();
+    assert_eq!(sandbox.names(&["walrus"]), ["Meeting Notes 2024.txt"]);
+    assert_eq!(sandbox.ok(&["exclude"]).trim(), "");
+
+    // One folder is left out, with what is in it.
+    let nested = sandbox.docs.join("nested");
+    let nested = nested.to_str().unwrap();
+    let output = sandbox.run(&["exclude", "add", nested]);
+    assert!(output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains(&format!("leaving out {nested}")), "{said}");
+    assert_eq!(sandbox.ok(&["exclude"]).trim(), nested);
+    assert_eq!(sandbox.names(&["walrus"]), Vec::<String>::new());
+    assert_eq!(sandbox.names(&["-n", "deeper"]), Vec::<String>::new());
+    assert!(!sandbox.names(&["marmalade"]).is_empty());
+    let status = sandbox.ok(&["status"]);
+    assert!(
+        status.contains(&format!("Left out:       {nested}")),
+        "{status}"
+    );
+    // It stays out when the index is brought up to date.
+    sandbox.index();
+    assert_eq!(sandbox.names(&["walrus"]), Vec::<String>::new());
+
+    // What cannot be left out, and what is not left out, is said.
+    let docs = sandbox.docs.to_str().unwrap();
+    let indexed = sandbox.run(&["exclude", "add", docs]);
+    assert_eq!(indexed.status.code(), Some(2));
+    let said = String::from_utf8_lossy(&indexed.stderr);
+    assert!(said.contains("is an indexed folder"), "{said}");
+    let not_there = sandbox.run(&["exclude", "remove", docs]);
+    assert_eq!(not_there.status.code(), Some(2));
+    let said = String::from_utf8_lossy(&not_there.stderr);
+    assert!(said.contains("is not left out"), "{said}");
+    assert_eq!(sandbox.ok(&["exclude"]).trim(), nested);
+
+    // Taken off the list, it is indexed again.
+    sandbox.ok(&["exclude", "remove", nested]);
+    assert_eq!(sandbox.ok(&["exclude"]).trim(), "");
+    assert_eq!(sandbox.names(&["walrus"]), ["Meeting Notes 2024.txt"]);
+}
+
+#[test]
+fn a_folder_is_left_out_from_the_start() {
+    let sandbox = Sandbox::new();
+    let nested = sandbox.docs.join("nested");
+    let nested = nested.to_str().unwrap();
+    let output = sandbox.run(&["index", sandbox.docs.to_str().unwrap(), "--exclude", nested]);
+    assert!(output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains(&format!("leaving out {nested}")), "{said}");
+    assert_eq!(sandbox.ok(&["exclude"]).trim(), nested);
+    assert_eq!(sandbox.names(&["walrus"]), Vec::<String>::new());
+    assert!(!sandbox.names(&["marmalade"]).is_empty());
+}
+
+#[test]
 fn names_only_index_skips_contents() {
     let sandbox = Sandbox::new();
     sandbox.ok(&["index", "--names-only", sandbox.docs.to_str().unwrap()]);

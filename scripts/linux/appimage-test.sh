@@ -8,9 +8,17 @@
 # with a home, files, an index and a folder for temporary files of its own.
 # The image is started both ways that an AppImage starts: mounted, which
 # takes FUSE and is left out, and said to be, where this computer has none;
-# and unpacking itself, as it does for its user in such a place. No window
-# is looked at (scripts/drag does that): the program is started the way it
-# is when its user signs in, in the background, which takes no screen.
+# and unpacking itself, as it does for its user in such a place. For that
+# the program is started the way it is when its user signs in, in the
+# background, which takes no screen.
+#
+# Then, where there are Xvfb and xdotool, the image is started on a screen
+# of its own, and has to show its window there: as this computer is, and
+# once more as a computer that is without the X11 half of the keyboard
+# library, which is what the libraries in the image are for. The second
+# time takes the rights to put something in the place of a file of the
+# system for one program (root, or sudo without a password), and is left
+# out, and said to be, without them.
 set -u
 
 image=$(readlink -f "${1:?the AppImage}")
@@ -35,6 +43,15 @@ check() {
     if "$@"; then ok "$what"; else bad "not so: $what"; fi
 }
 # within <seconds> <command>...: try until it succeeds.
+have() {
+    local tool
+    for tool in "$@"; do
+        command -v "$tool" > /dev/null || {
+            echo "   (there is no $tool here)"
+            return 1
+        }
+    done
+}
 within() {
     local seconds=$1 n=0
     shift
@@ -88,7 +105,36 @@ check "the menu entry names the version" grep -qx "X-AppImage-Version=$version" 
 if command -v desktop-file-validate > /dev/null; then
     check "the menu entry is one" desktop-file-validate "$inside/anything.desktop"
 fi
-check "no libraries came along" test -z "$(find "$inside" -name '*.so*' | head -n 1)"
+# What describes the application to the catalogues.
+metainfo="$inside/usr/share/metainfo/io.github.prash_p.anything.appdata.xml"
+check "the description for catalogues is there" test -f "$metainfo"
+check "and names the version" grep -q "<release version=\"$version\" date=\"[0-9-]*\">" "$metainfo"
+if command -v appstreamcli > /dev/null; then
+    check "and is one" appstreamcli validate-tree --no-net "$inside"
+fi
+
+say "The libraries that came along"
+libraries="$inside/usr/lib/anything"
+check "there is a list of them" test -f "$libraries/families"
+listed=$(sed 's/#.*//' "$libraries/families" 2> /dev/null | tr -s ' \t\n' '\n\n\n' | sed '/^$/d')
+check "which names the X11 half of the keyboard library last in its family" \
+    grep -q "libxkbcommon\.so\.0 libxkbcommon-x11\.so\.0\$" "$libraries/families"
+check "every library on the list is in the image, and no other" test \
+    "$(echo "$listed" | sort)" = "$(find "$inside" -name '*.so*' -printf '%P\n' | sed -n 's|^usr/lib/anything/||p' | sort)"
+check "none is a library that every desktop has, and that is tied to it" test -z \
+    "$(find "$inside" -name '*.so*' -printf '%f\n' | grep -E '^(libc|libm|libstdc\+\+|libgcc_s|libX11|libX11-xcb|libxcb|libGL|libEGL|libGLX|libwayland-client|libdrm|libfontconfig|libfreetype)\.so')"
+if command -v dpkg-query > /dev/null; then
+    check "their licences came along" test -n "$(ls "$inside/usr/share/doc/anything/licences" 2> /dev/null)"
+fi
+# The way the program loads them where the system has none: by their
+# files, in their order. Each has to find what it needs.
+if command -v python3 > /dev/null; then
+    check "they can be loaded, in the order of the list" python3 -I -c '
+import ctypes, sys
+for name in sys.argv[2:]:
+    ctypes.CDLL(sys.argv[1] + "/" + name, mode=ctypes.RTLD_GLOBAL)
+' "$libraries" $listed
+fi
 rm -rf "$inside"
 
 # way <mounted|unpacked>: start the image that way and look.
@@ -178,4 +224,71 @@ else
     echo "   (an image cannot be mounted on this computer)"
 fi
 way unpacked
+
+# on_screen <name of the run> <command>...: the image started on the screen,
+# as its user starts it, until its window is there; then asked to quit.
+on_screen() {
+    local how=$1
+    shift
+    data="$work/data-$how"
+    (cd "$work" && "$@" env -u WAYLAND_DISPLAY DISPLAY="$DISPLAY" HOME="$work/home" \
+        XDG_DATA_HOME="$work/xdg-data" XDG_CONFIG_HOME="$work/xdg-config" TMPDIR="$work/tmp" \
+        LC_ALL=C LIBGL_ALWAYS_SOFTWARE=1 APPIMAGE_EXTRACT_AND_RUN=1 \
+        "$copy" --data-dir "$data" --verbose > "$out/$how-program.txt" 2>&1) &
+    window() { xdotool search --onlyvisible --name '^Anything' > /dev/null 2>&1; }
+    if within 60 window; then
+        ok "the window is there"
+    else
+        sed 's/^/   /' "$out/$how-program.txt"
+        bad "no window came up"
+    fi
+    grep "libxkbcommon-x11" "$out/$how-program.txt" | sed 's/^/   /'
+    check "asked to quit" ours env APPIMAGE_EXTRACT_AND_RUN=1 "$copy" --data-dir "$data" --quit
+    check "the application ends" within 30 stopped
+}
+# without_the_x11_half <command>...: run where the file of the library is
+# an empty one, as for a system that has none.
+without_the_x11_half() {
+    if [ "$(id -u)" = 0 ]; then
+        unshare -m sh -c 'mount --bind /dev/null "$0" && exec "$@"' "$system_half" "$@"
+    else
+        sudo -n unshare -m bash -c \
+            'mount --bind /dev/null "$0" && exec setpriv --reuid "$1" --regid "$2" --init-groups "${@:3}"' \
+            "$system_half" "$(id -u)" "$(id -g)" "$@"
+    fi
+}
+
+say "On a screen"
+if have Xvfb xdotool; then
+    export DISPLAY=:85
+    Xvfb "$DISPLAY" -screen 0 1024x768x24 -nolisten tcp > /dev/null 2>&1 &
+    screen=$!
+    within 10 xdotool getdisplaygeometry > /dev/null 2>&1 || bad "Xvfb did not start"
+    # The file of the library that the system has, if it has one.
+    system_half=$(ldconfig -p 2> /dev/null | sed -n 's|^[[:space:]]*libxkbcommon-x11\.so\.0 .*=> ||p' | head -n 1)
+    [ -z "$system_half" ] || system_half=$(readlink -f "$system_half")
+    if [ -n "$system_half" ]; then
+        say "on a screen: with the keyboard library of the system"
+        on_screen screen
+        check "the library of the system was used" \
+            grep -q "libxkbcommon-x11.so.0: the one of the system" "$out/screen-program.txt"
+        say "on a screen: on a system without the X11 half of the keyboard library"
+        if without_the_x11_half true 2> /dev/null; then
+            on_screen screen-without without_the_x11_half
+        else
+            echo "   left out (it takes root, or sudo without a password, to be without it here)"
+        fi
+    else
+        say "on a screen: on a system without the X11 half of the keyboard library, as this one is"
+        on_screen screen-without
+    fi
+    if [ -f "$out/screen-without-program.txt" ]; then
+        check "the library that came along was used" grep -q \
+            "libxkbcommon-x11.so.0: the system has none; using the one that came along" \
+            "$out/screen-without-program.txt"
+    fi
+    kill "$screen" 2> /dev/null
+else
+    echo "   left out"
+fi
 finish
