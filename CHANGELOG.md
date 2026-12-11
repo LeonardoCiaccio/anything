@@ -1,6 +1,6 @@
 # What changed
 
-## Unreleased
+## 0.5.1
 
 - **Reading contents no longer stops for good when Windows refuses a file
   of the index.** Windows does not let a file be replaced while another
