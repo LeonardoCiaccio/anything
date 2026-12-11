@@ -4,8 +4,8 @@
 #
 #   scripts\windows\standard-user-test.ps1 <folder of the built programs> <folder for what was said>
 #
-# Run by an administrator: it makes a user for the occasion (a member of
-# Users and of nothing else) and removes that user again. The files are
+# Run by an administrator: it makes a user for the occasion (not an
+# administrator) and removes that user again. The files are
 # indexed in several rounds, so that the index is committed to, and its
 # files are replaced, more than once.
 param(
@@ -19,6 +19,7 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 
 # Where every user may read: the folders of the build are the builder's.
+# (Without spaces in its path, which is handed to the task scheduler.)
 $work = Join-Path $env:PUBLIC ("anything-standard-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
 $bin = Join-Path $work "bin"
 $docs = Join-Path $work "docs"
@@ -33,7 +34,9 @@ $plain = "Aa1!" + -join (1..20 | ForEach-Object { $chars | Get-Random })
 $password = ConvertTo-SecureString $plain -AsPlainText -Force
 New-LocalUser -Name $name -Password $password -AccountNeverExpires | Out-Null
 Add-LocalGroupMember -Group "Users" -Member $name
-$credential = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$name", $password)
+# May run scheduled tasks, which is how this script has the user run
+# things. It gives no rights over files or over the system.
+Add-LocalGroupMember -Group "Performance Log Users" -Member $name
 # What the user says is written where this script can read it.
 icacls $said /grant "${name}:(OI)(CI)M" | Out-Null
 
@@ -45,7 +48,7 @@ function Fail([string]$message) {
 
 # Run a command line as the user and wait for it. Returns its exit code;
 # what it said is in <step>.txt.
-function As-User([string]$step, [string]$command, [int]$seconds = 600) {
+function As-User([string]$step, [string]$command, [int]$seconds = 300) {
     $script = Join-Path $said "$step.cmd"
     $text = Join-Path $said "$step.txt"
     $code = Join-Path $said "$step.code"
@@ -54,13 +57,22 @@ function As-User([string]$step, [string]$command, [int]$seconds = 600) {
         "$command > `"$text`" 2>&1",
         "echo %errorlevel% > `"$code`""
     )
-    Start-Process -FilePath "cmd.exe" -ArgumentList "/d", "/c", "`"$script`"" `
-        -Credential $credential -LoadUserProfile -WorkingDirectory $said -WindowStyle Hidden | Out-Null
+    # As a scheduled task: a process started straight from here with the
+    # user's name and password has no desktop to start on, and never runs.
+    $task = "anything-$name-$step"
+    schtasks /create /f /tn $task /sc once /st 00:00 /ru "$env:COMPUTERNAME\$name" /rp $plain `
+        /tr "cmd.exe /d /c $script" 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "cannot make the task for $step" }
+    schtasks /run /tn $task | Out-Null
     $deadline = (Get-Date).AddSeconds($seconds)
     while (-not (Test-Path $code)) {
-        if ((Get-Date) -gt $deadline) { throw "$step did not end within $seconds seconds" }
+        if ((Get-Date) -gt $deadline) {
+            schtasks /query /tn $task /v /fo list | ForEach-Object { Write-Host "    $_" }
+            throw "$step did not end within $seconds seconds"
+        }
         Start-Sleep -Milliseconds 200
     }
+    schtasks /delete /f /tn $task | Out-Null
     Start-Sleep -Milliseconds 200
     Write-Host "--- $step"
     if (Test-Path $text) { Get-Content $text | Select-Object -Last 25 | ForEach-Object { Write-Host "    $_" } }
