@@ -407,9 +407,15 @@ fn print_online_summary(status: &Status, config: &Config) {
     let online = &status.online;
     if online.files_read > 0 {
         println!(
-            "{} files that are kept online were fetched ({}), read, and given back",
+            "{} files that are kept online were fetched ({}){}",
             format_count(online.files_read),
-            format_size(online.bytes_read)
+            format_size(online.bytes_read),
+            // A mount has nothing to be given back to.
+            if cfg!(target_os = "linux") {
+                " and read"
+            } else {
+                ", read, and given back"
+            }
         );
     }
     if let Some(problem) = &online.problem {

@@ -43,6 +43,11 @@ PowerPoint, OpenDocument, RTF, e-books, web pages, plain text and source code
 - **Reads scans, too.** Scanned PDFs, faxes, photographed letters and
   screenshots are read by text recognition (OCR) in the background, with
   what Windows and macOS have built in or with Tesseract on Linux.
+- **Cloud folders without the download.** Files that OneDrive, Google
+  Drive, iCloud Drive or Dropbox keep online are found by name without
+  being fetched — and, if you say so, by what is in them: each is fetched
+  once, read, and handed straight back to the cloud, so a cloud folder
+  larger than your disk can be searched through all the same.
 - **Fast indexing.** About 80 MB of text per second on a 4-core laptop-class
   machine; a re-scan of an unchanged tree of 40,000 files takes 0.1 s.
 - **Always current.** The index follows changes on disk while the program
@@ -472,6 +477,9 @@ The settings have three pages: **Folders**, **Indexing** and **General**.
 - **Update the index as files change** — on by default.
 - **List drives from their file table (NTFS)** — Windows only, off by
   default; see [Whole drives on Windows](#whole-drives-on-windows).
+- **Read the contents of files that cloud storage keeps online** and
+  **Leave files online that are larger than …** — off by default; see
+  [Cloud folders](#cloud-folders).
 - **Read the text in scanned documents**, **Read pictures as well**,
   **Languages** and **Read at most … scanned pages of a document** — see
   [Scanned documents and pictures](#scanned-documents-and-pictures).
@@ -636,6 +644,89 @@ What was recognised is kept next to the index, so rebuilding the index, or
 meeting a copy of the same file somewhere else, costs no second reading.
 Like everything else, text recognition happens on your computer only.
 
+### Cloud folders
+
+OneDrive, Google Drive, iCloud Drive, Dropbox and their kind can keep a
+file *online*: on the computer there is a placeholder with the file's name,
+size and date, and the contents arrive when somebody opens it. That is how
+a cloud folder that is larger than the disk fits on it — and why a search
+program that simply read everything would fill the disk.
+
+- **Names: always, and nothing is downloaded.** What a placeholder knows
+  is on the computer, so a file that is kept online is found by its name,
+  size and date like any other. Indexing a cloud folder fetches nothing.
+- **Contents: when you say so.** With **Settings → Indexing → Read the
+  contents of files that cloud storage keeps online** (or `anything-cli
+  cloud on`), Anything fetches such a file, reads it, and hands it
+  straight back to the cloud, so that it takes up no room afterwards. The
+  text it read stays in the index: from then on the file is found by what
+  is in it, online or not, and is only fetched again when it has changed.
+  The setting is off unless you switch it on, because it uses your
+  connection: every file is downloaded once.
+- **One at a time, in the background.** Files kept online are read after
+  everything else, the newest first, one after the other, so that never
+  more than one of them is on the disk because of Anything. The status bar
+  shows which, and how many are left. Quit whenever you like; a file that
+  was being read just then goes back to the cloud at the next start.
+- **With care for the disk and the connection.** Files larger than 64 MB
+  are left online (the size can be changed; they are still found by name),
+  and nothing is fetched onto a disk with less than 1 GB to spare. When
+  the cloud cannot be reached, Anything waits and tries again, after
+  seconds at first and half an hour at most. Should a provider not take a
+  file back, Anything fetches nothing more from that folder and says so,
+  rather than fill the disk one file at a time; **Rescan now** tries again.
+- **What you keep on the device stays there.** A file marked *Always keep
+  on this device*, or one that another program has open, is read and left
+  alone. A file that is on the computer anyway is read like any other,
+  with or without the setting, and what was read of it stays when you
+  *free up space*.
+- **Scans too.** Scanned documents and pictures that are kept online are
+  read by [text recognition](#scanned-documents-and-pictures) in the same
+  visit, when there is a recogniser.
+- **No account, no password.** Anything talks to no cloud service. It
+  reads through the sync program that is installed already, the way
+  opening the file in any program does, and what it read stays in the
+  index on your computer.
+
+The preview shows the text of a file that is kept online; showing a PDF or
+a picture as it looks would mean fetching it, so that waits until the file
+is on the computer.
+
+**Windows.** OneDrive, Dropbox, iCloud Drive, Box and others use the cloud
+files that are part of Windows 10 and 11 (*Files On-Demand*); a file is
+handed back the way *Free up space* does it. Google Drive for desktop,
+when it streams (the `G:` drive), keeps what was read in a cache of its
+own and looks after the size of that cache itself.
+
+**macOS.** iCloud Drive, and the providers that macOS shows under
+*Locations* in the Finder: OneDrive, Google Drive, Dropbox, Box. Their
+folders are in `~/Library/CloudStorage`, and iCloud Drive in
+`~/Library/Mobile Documents` — inside the Library, which is hidden, so
+indexing the home folder does not reach them. Add them as folders of their
+own: **Settings → Folders** offers the ones it finds, and so does the
+welcome screen. A file is handed back the way *Remove Download* does it.
+
+**Linux.** There are no placeholders; a cloud drive is a mount — `rclone
+mount`, onedriver, google-drive-ocamlfuse, gcsfuse, s3fs and the like —
+and every file on it is fetched when it is read. Anything recognises such
+mounts by their type and treats their files as kept online: names always,
+contents with the setting. What the mount keeps of a file that was read
+is the mount's business (its cache settings). A mount does not report
+changes made elsewhere, so those are picked up by the periodic re-scan or
+`F5`. Clients that keep everything on the disk (Dropbox, Insync,
+`onedrive`) are ordinary folders. Network drives (NFS, SMB, SSHFS) are
+read as they always were.
+
+Good to know:
+
+- Google Docs, Sheets and Slides (`.gdoc`, `.gsheet`, `.gslides`) are not
+  files but links to documents that exist on Google's servers only. They
+  are found by name.
+- Reading a cloud folder for the first time takes as long as downloading
+  it once. On a metered connection, leave the setting off, or lower the
+  size limit.
+- A file that changed is fetched again as a whole.
+
 ### Whole drives on Windows
 
 Finding out what is on a drive normally means opening every folder on it,
@@ -686,6 +777,8 @@ anything-cli roots                           # list, add or remove indexed folde
 anything-cli exclude add ~/Documents/Archive # leave a folder out of the index, with everything in it
 anything-cli exclude                         # list the excluded folders; `exclude remove` indexes one again
 anything-cli index ~ --exclude ~/Downloads   # add a folder, leaving one in it out from the start
+anything-cli cloud                           # files that cloud storage keeps online, and the cloud folders on this computer
+anything-cli cloud on --max-size 100         # read their contents too: fetch each once, read it, give it back; `cloud off` stops
 anything-cli watch                           # keep the index current until Ctrl-C
 anything-cli index --no-ocr ~/Scans          # the same, leaving text recognition for a later run
 anything-cli extract report.pdf              # print the text Anything reads from a file, scans included
@@ -793,6 +886,10 @@ is not running, and neither ever leaves the computer. One of the two that
 Anything cannot make sense of is not thrown away: it is put aside under the
 same name with `.bad` at the end, and a new one begun.
 
+In the index folder, `fetched` holds the copy of the one file from [a
+cloud folder](#cloud-folders) that is being read just then, and nothing
+the rest of the time.
+
 The index can always be deleted; it is rebuilt on the next start. Both
 programs accept `--data-dir <folder>` to keep settings and index somewhere
 else — on a USB stick next to the portable program, for example. The
@@ -819,10 +916,11 @@ falls back to OpenGL by itself. To force one, set `ANYTHING_RENDERER` to
   it returns.
 - Symbolic links and junctions are listed but not followed, so nothing is
   indexed twice.
-- On a Mac, a file that is kept in iCloud and not on the computer just now
-  (a cloud with an arrow next to it in the Finder) is found by its name;
-  Anything does not fetch it to read it, and reads it once it is there.
-  The Photos library is skipped — its insides are the Photos app's — and so
+- A file that cloud storage keeps online (a cloud next to it in the
+  Explorer or the Finder) is found by its name. Anything does not fetch it
+  to read it unless you [ask for that](#cloud-folders), and reads it once
+  it is on the computer.
+- On a Mac, the Photos library is skipped — its insides are the Photos app's — and so
   are the parts of the disk where macOS shows the same files a second time
   (`/System/Volumes`).
 

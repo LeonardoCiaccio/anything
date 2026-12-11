@@ -1,5 +1,55 @@
 # What changed
 
+## 0.6.0
+
+- **Cloud folders.** Files that OneDrive, Google Drive, iCloud Drive,
+  Dropbox and their kind keep *online* — a placeholder on the computer,
+  the contents in the cloud — can now be searched by what is in them,
+  without keeping them on the disk.
+  - They are found by name as before, and indexing a cloud folder still
+    downloads nothing.
+  - **Settings → Indexing → Read the contents of files that cloud storage
+    keeps online** makes Anything fetch such files one at a time, read
+    them, and hand each straight back to the cloud, so that it takes up no
+    room afterwards. What was read stays in the index: the file is found
+    by its contents from then on, and is fetched again only when it
+    changes. Off unless switched on, since every file is downloaded once.
+  - It happens in the background, after everything else, the newest files
+    first; the status bar shows which file and how many are left. Files
+    larger than 64 MB stay online (the size can be changed), nothing is
+    fetched onto a disk with less than 1 GB to spare, and a connection
+    that is gone is waited for. A file marked to be kept on the device, or
+    open in another program, is read and left where it is. Should a
+    provider not take a file back, nothing more is fetched from that
+    folder, and the settings say so.
+  - Scanned documents and pictures that are kept online are read by text
+    recognition in the same visit.
+  - What was read of a file stays when its space is freed afterwards
+    (*Free up space*, *Remove Download*). Before, such a file lost its
+    contents in the index.
+  - **Settings → Folders** and the welcome screen offer the cloud folders
+    found on the computer. On a Mac they are inside the hidden Library
+    (`~/Library/CloudStorage`, and iCloud Drive in `~/Library/Mobile
+    Documents`), where indexing the home folder does not reach them.
+  - On Linux, where a cloud drive is a mount (`rclone mount`, onedriver,
+    google-drive-ocamlfuse, gcsfuse, s3fs and others), the files of such a
+    mount count as kept online: found by name, and read only with the
+    setting on. **This is a change**: before, indexing such a mount read
+    every file on it, which downloaded all of it.
+  - On the command line: `anything-cli cloud` shows what is kept online
+    and which cloud folders the computer has, `cloud on [--max-size MB]`
+    and `cloud off` change the setting; `status` has a line for it, and
+    `search --json` says `"online"` for every result.
+  - In `config.json` the settings are `"cloud_read"` and
+    `"cloud_max_file_size_mb"`.
+  - Not read: Google Docs, Sheets and Slides (`.gdoc`, `.gsheet`,
+    `.gslides`), which are links to documents on Google's servers and not
+    files.
+  - Anything talks to no cloud service and needs no account: it reads
+    through the sync program that is installed, as opening a file does.
+- The preview no longer tries to draw the pages of a file that is kept
+  online, which would have fetched it; it shows the text that was read.
+
 ## 0.5.1
 
 - **Reading contents no longer stops for good when Windows refuses a file
