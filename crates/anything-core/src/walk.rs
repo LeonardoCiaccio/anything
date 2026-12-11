@@ -5,11 +5,13 @@ use std::fs::Metadata;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::Sender;
 use parking_lot::{Condvar, Mutex};
 
+use crate::cloud::CloudFiles;
 use crate::config::{Config, Excluder};
 use crate::filetypes::{
     category_for_ext, content_kind_for_name, extension_of, is_ocr_image_name, Category, ContentKind,
@@ -24,7 +26,7 @@ const UNKNOWN_TEXT_MAX_BYTES: u64 = 8 << 20;
 const PICTURE_MIN_BYTES: u64 = 2048;
 
 /// Per-entry indexing policy derived from the configuration.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct WalkOptions {
     pub index_hidden: bool,
     pub index_contents: bool,
@@ -32,11 +34,19 @@ pub struct WalkOptions {
     /// Pictures are read by text recognition.
     pub read_pictures: bool,
     pub max_file_size: u64,
+    /// Says which files are kept online (see [`crate::cloud`]).
+    pub cloud: Arc<dyn CloudFiles>,
 }
 
 impl WalkOptions {
+    /// The policy of a configuration, on this system.
     pub fn from_config(config: &Config) -> WalkOptions {
+        WalkOptions::with_cloud(config, crate::cloud::system())
+    }
+
+    pub fn with_cloud(config: &Config, cloud: Arc<dyn CloudFiles>) -> WalkOptions {
         WalkOptions {
+            cloud,
             index_hidden: config.index_hidden,
             index_contents: config.index_contents,
             index_unknown_as_text: config.index_unknown_as_text,
@@ -75,9 +85,6 @@ mod attrs {
     const HIDDEN: u32 = 0x2;
     const SYSTEM: u32 = 0x4;
     const REPARSE_POINT: u32 = 0x400;
-    const OFFLINE: u32 = 0x1000;
-    const RECALL_ON_OPEN: u32 = 0x0004_0000;
-    const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
 
     pub fn hidden(m: &Metadata) -> bool {
         m.file_attributes() & (HIDDEN | SYSTEM) != 0
@@ -86,12 +93,6 @@ mod attrs {
     /// Junctions and other reparse points: following them risks loops.
     pub fn reparse(m: &Metadata) -> bool {
         m.file_attributes() & REPARSE_POINT != 0
-    }
-
-    /// Cloud placeholders (OneDrive "online-only"): reading them would
-    /// trigger a download.
-    pub fn offline(m: &Metadata) -> bool {
-        m.file_attributes() & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0
     }
 }
 
@@ -102,16 +103,9 @@ mod attrs {
 
     /// `UF_HIDDEN`: what the Finder does not show, such as `~/Library`.
     const HIDDEN: u32 = 0x8000;
-    /// `SF_DATALESS`: the contents are kept elsewhere (iCloud Drive and
-    /// other cloud storage with "optimised" storage).
-    const DATALESS: u32 = 0x4000_0000;
 
     pub fn flags_hidden(flags: u32) -> bool {
         flags & HIDDEN != 0
-    }
-
-    pub fn flags_offline(flags: u32) -> bool {
-        flags & DATALESS != 0
     }
 
     pub fn hidden(m: &Metadata) -> bool {
@@ -120,11 +114,6 @@ mod attrs {
 
     pub fn reparse(_: &Metadata) -> bool {
         false
-    }
-
-    /// Cloud placeholders: reading them would trigger a download.
-    pub fn offline(m: &Metadata) -> bool {
-        flags_offline(m.st_flags())
     }
 }
 
@@ -139,17 +128,6 @@ mod attrs {
     pub fn reparse(_: &Metadata) -> bool {
         false
     }
-
-    pub fn offline(_: &Metadata) -> bool {
-        false
-    }
-}
-
-/// Are the contents of the file at `path` kept somewhere else, so that
-/// reading them would fetch them? Asked once more right before a file is
-/// read: it may have been moved out since it was listed.
-pub fn is_offline(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|metadata| attrs::offline(&metadata))
 }
 
 /// Dot-files are hidden by convention on every platform.
@@ -195,9 +173,9 @@ pub(crate) struct Seen {
     pub hidden: bool,
     /// A junction or another reparse point (Windows).
     pub reparse: bool,
-    /// A placeholder whose contents are not on this computer (Windows,
-    /// macOS).
-    pub offline: bool,
+    /// The contents are not on this computer: cloud storage keeps them
+    /// online.
+    pub online: bool,
 }
 
 /// May something with this name, in this folder, be listed at all?
@@ -223,18 +201,17 @@ pub(crate) fn admit(name: &str, seen: Seen, options: &WalkOptions) -> Option<Met
             size: 0,
             mtime: seen.mtime,
             kind: None,
+            online: false,
         })
     } else {
-        let kind = if seen.offline {
-            None
-        } else {
-            content_kind(name, seen.size, options)
-        };
+        // What a file is read as does not depend on where its contents
+        // are kept; how it gets read does (see `crate::cloud`).
         Some(Meta {
             is_dir: false,
             size: seen.size,
             mtime: seen.mtime,
-            kind,
+            kind: content_kind(name, seen.size, options),
+            online: seen.online,
         })
     }
 }
@@ -262,6 +239,7 @@ fn classify(
             size: target.len(),
             mtime: mtime_of(&target),
             kind: None,
+            online: false,
         });
     }
     if !file_type.is_dir() && !file_type.is_file() {
@@ -275,7 +253,7 @@ fn classify(
         mtime: mtime_of(&metadata),
         hidden: attrs::hidden(&metadata),
         reparse: attrs::reparse(&metadata),
-        offline: attrs::offline(&metadata),
+        online: file_type.is_file() && options.cloud.is_online(path, &metadata),
     };
     admit(name, seen, options)
 }
@@ -433,6 +411,7 @@ mod tests {
 
     fn options() -> WalkOptions {
         WalkOptions {
+            cloud: crate::cloud::system(),
             index_hidden: false,
             index_contents: true,
             index_unknown_as_text: true,
@@ -565,8 +544,6 @@ mod tests {
     fn finder_flags() {
         assert!(attrs::flags_hidden(0x8000));
         assert!(!attrs::flags_hidden(0x4000_0000));
-        assert!(attrs::flags_offline(0x4000_0020));
-        assert!(!attrs::flags_offline(0x8000));
 
         let tmp = tempfile::tempdir().unwrap();
         make_tree(tmp.path());
@@ -594,8 +571,7 @@ mod tests {
         assert!(found.contains_key("Library/prefs.txt"));
         assert!(found.contains_key("unseen.txt"));
         // Nothing here is kept in the cloud.
-        assert!(!is_offline(&tmp.path().join("a.txt")));
-        assert!(!is_offline(&tmp.path().join("gone.txt")));
+        assert!(found.values().all(|meta| !meta.online));
     }
 
     #[test]
