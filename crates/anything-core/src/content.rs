@@ -37,6 +37,7 @@ use tantivy::{
 };
 use tantivy_fst::Automaton;
 
+use crate::indexdir::{Faults, PatientDirectory};
 use crate::matcher::atom_is_content_evaluable;
 use crate::query::{AtomKind, Query, Scope, SearchMode, SearchOptions};
 use crate::textmatch::{PhrasePattern, TextMatcher, TextPattern, TokenGlob};
@@ -425,6 +426,9 @@ pub struct ContentIndex {
     index: Index,
     reader: IndexReader,
     writer: RwLock<Option<IndexWriter>>,
+    /// Threads and memory of the writer, once one was asked for.
+    writing: parking_lot::Mutex<Option<(usize, usize)>>,
+    faults: Faults,
     fields: Fields,
     /// The index was created (or re-created) by this `open` call.
     fresh: bool,
@@ -480,25 +484,38 @@ impl ContentIndex {
         }
         std::fs::create_dir_all(dir)?;
         let (schema, fields) = build_schema();
-        let index = Index::create_in_dir(dir, schema)?;
+        let faults = Faults::default();
+        let index = Index::create(
+            Self::directory(dir, &faults)?,
+            schema,
+            tantivy::IndexSettings::default(),
+        )?;
         std::fs::write(&version_path, FORMAT_VERSION)?;
-        Self::finish_open(dir, index, fields, true)
+        Self::finish_open(dir, index, fields, faults, true)
+    }
+
+    /// The folder as tantivy gets it: one that waits when a file is in
+    /// another program's hands for a moment (see [`crate::indexdir`]).
+    fn directory(dir: &Path, faults: &Faults) -> Result<PatientDirectory> {
+        let files = MmapDirectory::open(dir).map_err(|e| ContentError::Index(e.to_string()))?;
+        Ok(PatientDirectory::new(files, faults.clone()))
     }
 
     fn open_existing(dir: &Path) -> Result<ContentIndex> {
-        let index =
-            Index::open(MmapDirectory::open(dir).map_err(|e| ContentError::Index(e.to_string()))?)?;
+        let faults = Faults::default();
+        let index = Index::open(Self::directory(dir, &faults)?)?;
         let (schema, fields) = build_schema();
         if index.schema() != schema {
             return Err(ContentError::Index("schema mismatch".into()));
         }
-        Self::finish_open(dir, index, fields, false)
+        Self::finish_open(dir, index, fields, faults, false)
     }
 
     fn finish_open(
         dir: &Path,
         mut index: Index,
         fields: Fields,
+        faults: Faults,
         fresh: bool,
     ) -> Result<ContentIndex> {
         index
@@ -515,6 +532,8 @@ impl ContentIndex {
             index,
             reader,
             writer: RwLock::new(None),
+            writing: parking_lot::Mutex::new(None),
+            faults,
             fields,
             fresh,
         })
@@ -558,8 +577,31 @@ impl ContentIndex {
             let threads = threads.clamp(1, 8);
             let memory = memory_bytes.clamp(threads * (16 << 20), threads * (1 << 30));
             *guard = Some(self.index.writer_with_num_threads(threads, memory)?);
+            *self.writing.lock() = Some((threads, memory));
         }
         Ok(())
+    }
+
+    /// Start writing afresh after a write or a commit has failed. tantivy
+    /// gives up a writer for good when one of its threads meets an error;
+    /// what was added since the last commit is lost with it and has to be
+    /// added again.
+    pub fn restart_writer(&self) -> Result<()> {
+        let (threads, memory) = (*self.writing.lock())
+            .ok_or_else(|| ContentError::Index("index opened read-only".into()))?;
+        let mut guard = self.writer.write();
+        // The old one first: it holds the lock on the folder.
+        drop(guard.take());
+        *guard = Some(self.index.writer_with_num_threads(threads, memory)?);
+        drop(guard);
+        self.reader.reload()?;
+        Ok(())
+    }
+
+    /// For tests: makes writing to the folder fail.
+    #[doc(hidden)]
+    pub fn faults(&self) -> &Faults {
+        &self.faults
     }
 
     pub fn is_writable(&self) -> bool {

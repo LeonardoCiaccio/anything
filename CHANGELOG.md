@@ -1,5 +1,19 @@
 # What changed
 
+## 0.5.1
+
+- **Reading contents no longer stops for good when Windows refuses a file
+  of the index.** Windows does not let a file be replaced while another
+  program has it open, and virus scanners open the files of the index
+  right after they are written. One refusal ("Access is denied") ended
+  the writing of the index until the next start, while the window went on
+  showing "Reading contents" at the same file, and the files read just
+  before were counted as searchable without being so. Now a refused file
+  is tried again for two seconds; if writing fails all the same, it is
+  begun again after a pause, the files read in vain are read once more,
+  and meanwhile the status bar says **Cannot write the index** (with the
+  reason when the pointer is on it), as does `anything-cli status`.
+
 ## 0.5.0
 
 - **Excluded folders.** A folder can be left out of the index, with

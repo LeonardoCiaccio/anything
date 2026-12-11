@@ -587,6 +587,9 @@ fn cmd_status(paths: DataPaths) -> CmdResult {
         }
     }
     println!("Index size:     {}", format_size(status.index_bytes));
+    if let Some(error) = &status.index_error {
+        println!("Index problem:  cannot be written at the moment ({error})");
+    }
     Ok(ExitCode::SUCCESS)
 }
 

@@ -843,3 +843,52 @@ fn a_change_the_caller_knows_of_is_applied_without_a_watcher() {
     assert!(engine.wait_idle(WAIT));
     assert_eq!(all(&engine, "capacitor"), ["design.md", "main.rs"]);
 }
+
+/// Windows refuses to replace a file that another program has open, and
+/// virus scanners open the files of the index. Short of that passing, the
+/// index writer is lost; the engine has to say so, start again, and read
+/// once more what the lost writer was given.
+#[test]
+fn recovers_when_the_content_index_cannot_be_written() {
+    let env = env();
+    let engine = open(&env, false);
+    assert!(engine.wait_idle(WAIT));
+
+    engine.content_faults().refuse(u32::MAX);
+    engine.add_root(&root_of(&env)).unwrap();
+    wait_for("the failure to be reported", || {
+        engine.status().index_error.is_some()
+    });
+    // Nothing is called searchable that is not in the index.
+    assert_eq!(engine.status().content_indexed, 0);
+    assert!(names(&engine, "capacitor", SearchMode::Contents).is_empty());
+
+    engine.content_faults().refuse(0);
+    wait_for("the contents to be read again", || {
+        let status = engine.status();
+        status.index_error.is_none() && !status.busy && status.content_pending == 0
+    });
+    assert_eq!(
+        names(&engine, "capacitor", SearchMode::Contents),
+        ["design.md", "main.rs"]
+    );
+    assert_eq!(engine.status().content_indexed, 5);
+}
+
+/// A refusal that passes within moments costs nothing.
+#[test]
+fn a_file_that_is_busy_for_a_moment_does_not_stop_indexing() {
+    let env = env();
+    let engine = open(&env, false);
+    assert!(engine.wait_idle(WAIT));
+    engine.content_faults().refuse(3);
+    engine.add_root(&root_of(&env)).unwrap();
+    assert!(engine.wait_idle(WAIT));
+    let status = engine.status();
+    assert_eq!(status.index_error, None);
+    assert_eq!(status.content_indexed, 5);
+    assert_eq!(
+        names(&engine, "capacitor", SearchMode::Contents),
+        ["design.md", "main.rs"]
+    );
+}
