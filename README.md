@@ -108,8 +108,8 @@ Any distribution, without installing anything — the
 [AppImage](https://appimage.org/) is one file that is the whole program:
 
 ```sh
-chmod +x anything-<version>-linux-x86_64.AppImage
-./anything-<version>-linux-x86_64.AppImage
+chmod +x anything-<version>-x86_64.AppImage
+./anything-<version>-x86_64.AppImage
 ```
 
 Keep the file wherever you like (`~/Applications` is a common place) and
@@ -125,7 +125,7 @@ The command line tool is in the same file. It is what runs when the file is
 started under the name `anything-cli`, as through a link:
 
 ```sh
-ln -s ~/Applications/anything-<version>-linux-x86_64.AppImage ~/.local/bin/anything-cli
+ln -s ~/Applications/anything-<version>-x86_64.AppImage ~/.local/bin/anything-cli
 anything-cli search walrus
 ```
 
@@ -146,9 +146,13 @@ cd anything-<version>-linux-x86_64
 
 However they arrive, the programs need nothing beyond the usual desktop
 libraries (X11 or Wayland, OpenGL or Vulkan), which are those of your
-system: the AppImage brings none of its own. They are built on Ubuntu 22.04
-and so run where the C library is that one's or newer (glibc 2.35, in
-distributions since 2022), and not where it is another, as on Alpine.
+system. Under X11 the window also asks for the X11 half of the keyboard
+library (`libxkbcommon-x11`), which a desktop can be without, and for the
+libraries for the pointer and for input devices. The `.deb` package
+recommends them; the AppImage has them in it, and uses its own only where
+the system has none. The programs are built on Ubuntu 22.04 and so run
+where the C library is that one's or newer (glibc 2.35, in distributions
+since 2022), and not where it is another, as on Alpine.
 
 ### macOS
 
@@ -292,6 +296,10 @@ Right-click for what can be done with the selection, or use the keys:
   has no key of its own. The files can be put back from there. On Linux a
   file on a drive that has no trash of its own cannot be moved to one;
   Anything says so and leaves the file where it is.
+- **Exclude this folder…** (for a file, **Exclude the folder it is in…**)
+  takes the folder out of the index, for results that should not be any;
+  it asks first, and nothing happens to the files. See
+  [Excluded folders](#excluded-folders).
 
 **Drag** a result out of the window and drop it where files are taken: a
 folder, a letter, a chat, an editor. The line under the pointer goes, or
@@ -451,6 +459,8 @@ place of `Ctrl` in this table and `Option` that of `Alt`; `⌘H`, `⌘M` and
 The settings have three pages: **Folders**, **Indexing** and **General**.
 
 - **Indexed folders** — add or remove folders at any time.
+- **Excluded folders** — folders inside those that are left out, with
+  everything in them; see [Excluded folders](#excluded-folders).
 - **Index the text inside files** — switch off to index names only.
 - **Also try files of unknown type as plain text** — on by default; binary
   files are recognised and skipped.
@@ -467,7 +477,8 @@ The settings have three pages: **Folders**, **Indexing** and **General**.
   [Scanned documents and pictures](#scanned-documents-and-pictures).
 - **Skip files and folders matching** — one pattern per line. A plain name
   such as `node_modules` or `*.tmp` matches anywhere; a pattern with a path
-  separator such as `build/output` matches that path.
+  separator such as `build/output` matches that path. For one particular
+  folder, the list of excluded folders is the place.
 - **Try similar words when nothing is found** — on by default; see
   [Misspelt words](#misspelt-words).
 - **Show files I open often first** — on by default; see
@@ -480,6 +491,37 @@ The settings have three pages: **Folders**, **Indexing** and **General**.
 - **Look for new versions** — on by default; see [New versions](#new-versions).
 
 **Cancel** puts everything back the way it was when the settings opened.
+
+### Excluded folders
+
+A folder can be left out of the index, with everything in it: an archive
+that only gets in the way, the copies a backup program keeps, a folder of
+somebody else's. Nothing in an excluded folder is indexed, and so nothing
+in it is found — not by name either. The files themselves are not touched.
+
+- **Settings → Folders → Excluded folders** has the list. **Exclude
+  folder…** opens a dialog to choose one, or type its path and press
+  **Exclude**; **Remove** takes a folder off the list, and it is indexed
+  again.
+- **From a result.** Right-click a result that should not be one and choose
+  **Exclude this folder…**, or for a file **Exclude the folder it is in…**.
+- **At once.** What the index holds of the folder goes when it is excluded,
+  and what is in it comes back when it is taken off the list.
+- **One folder, as it is written.** An entry is the path of a folder, and
+  nothing in it is a wildcard. Names that are to be skipped wherever they
+  turn up — `node_modules`, `*.tmp` — are patterns, under **Settings →
+  Indexing**.
+- **Not an indexed folder.** A folder that was chosen for indexing, or one
+  that holds such a folder, cannot be excluded: remove it from the indexed
+  folders instead. A folder that is in none of the indexed folders can be
+  on the list — it is shown paler — and counts once a folder above it is
+  indexed.
+- **A folder that is not there** — on a drive that is not connected, or
+  deleted since — can be put on the list and taken off it by its path.
+
+On the command line it is `anything-cli exclude`; see
+[Command line](#command-line). The list is `"excluded_folders"` in
+`config.json`.
 
 ### New versions
 
@@ -641,6 +683,9 @@ anything-cli search budget --json            # machine-readable output
 anything-cli search budget -p | xargs -d '\n' ls -l   # paths only, for scripts
 anything-cli status                          # what is indexed
 anything-cli roots                           # list, add or remove indexed folders
+anything-cli exclude add ~/Documents/Archive # leave a folder out of the index, with everything in it
+anything-cli exclude                         # list the excluded folders; `exclude remove` indexes one again
+anything-cli index ~ --exclude ~/Downloads   # add a folder, leaving one in it out from the start
 anything-cli watch                           # keep the index current until Ctrl-C
 anything-cli index --no-ocr ~/Scans          # the same, leaving text recognition for a later run
 anything-cli extract report.pdf              # print the text Anything reads from a file, scans included
@@ -817,7 +862,7 @@ the top of this page is made by what is in `scripts/demo`, which says how.
 # Linux archive, AppImage and Debian package
 cargo build --release -p anything -p anything-cli
 packaging/linux/package.sh
-packaging/linux/appimage.sh             # needs squashfs-tools and curl
+packaging/linux/appimage.sh             # needs squashfs-tools and curl, and the libraries that go into it
 cargo deb -p anything --no-build        # needs cargo-deb
 
 # Windows archive and installer (needs zip and NSIS; also works on Linux
@@ -840,7 +885,8 @@ each takes.
 Every push to `main` that changes code runs the tests on all three systems;
 on the Macs the application is also put together, opened, and looked at
 (`scripts/mac/window-test.sh`), and on Linux the AppImage is put together
-and started (`scripts/linux/appimage-test.sh`).
+and started, also the way a system without the libraries in it would
+start it (`scripts/linux/appimage-test.sh`).
 
 ## Licence
 

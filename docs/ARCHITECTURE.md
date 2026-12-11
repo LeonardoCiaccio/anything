@@ -155,7 +155,18 @@ One coordinator thread owns all index changes and is driven by channels.
 What is left out is decided while listing (`walk.rs`, `config.rs`): the
 folders of the system, what the settings exclude, and what the system marks
 as hidden — a leading dot, the hidden attribute on Windows, the Finder's
-hidden flag on macOS. On macOS a file that iCloud keeps only online
+hidden flag on macOS. The settings exclude in two ways. *Patterns*
+(`exclude`) are compared with every name, or with every path, folded as
+names are for searching. *Excluded folders* (`excluded_folders`) are single
+folders by their paths, compared as the file system compares names (by
+case on Linux, without on Windows and macOS) and with nothing in them
+taken for a wildcard. Like the folders of the system they are not gone
+into from above — the listing meets the folder in the folder that holds it
+and passes it by — so a folder that was chosen for indexing is indexed
+wherever it lies, and the settings refuse to exclude one, or a folder that
+holds one. A change to either list is a change of the rules: the indexed
+folders are listed again, and what the listing no longer shows leaves the
+index with everything below it. On macOS a file that iCloud keeps only online
 (`SF_DATALESS`) is listed by name and never read, so that indexing does not
 download a library.
 
@@ -566,8 +577,22 @@ none, `main` blocks on the queue.
   (`packaging/linux/appimage.sh`) is the runtime of the AppImage project
   with a SquashFS image behind it, which holds the two programs, the menu
   entry, the icons and an `AppRun` that starts the window — or the command
-  line tool, when the image was started under the name `anything-cli`. No
-  libraries are in it: what the programs load is the system's. The runtime
+  line tool, when the image was started under the name `anything-cli`.
+  What the programs are linked with is the system's, and so is what a
+  window is made of. The window toolkit, though, loads a handful of
+  libraries by name when it starts under X11, and one of them — the X11
+  half of the keyboard library, `libxkbcommon-x11` — is on no system whose
+  desktop has no use for it; without it the program ended before it had a
+  window. The image carries these libraries in `usr/lib/anything`, with a
+  list (`families`) that says which belong together and in which order
+  they are loaded. Before the window is made the program asks the system
+  for each family's library, as the toolkit would, and where the system
+  has none it loads the family from the image by the paths of its files:
+  a library that is loaded is the one that anybody asking for its name
+  gets. So the libraries of the system are used wherever there are any,
+  the two halves of the keyboard library are always of one build, and no
+  search path goes into the environment, where the programs that Anything
+  starts would inherit it. The runtime
   mounts the image on a temporary folder and tells the program in its
   environment where the image is (`APPIMAGE`) and where it is mounted
   (`APPDIR`). The program believes that only when it finds itself under
@@ -722,8 +747,16 @@ takes notes.
   through a link by its name, and as the application in the background,
   which has to take itself for that image, keep the image and its mount
   from the processes it starts, and leave nothing mounted when a second
-  start tells it to quit. CI runs it on an image of the debug build, and
-  the release workflow on the image it is about to publish.
+  start tells it to quit. Then it starts the image on a screen of its own
+  (Xvfb) and waits for the window: once as the computer is, and once with
+  an empty file in the place of the system's `libxkbcommon-x11`, in a
+  mount namespace of its own, which is how a system without that library
+  looks to the program; the log has to say that the library of the image
+  was used. It also checks the list of libraries against what is in the
+  image, loads them in the order of the list, and has `appstreamcli`
+  validate the description for software catalogues. CI runs it on an
+  image of the debug build, and the release workflow on the image it is
+  about to publish.
 
 - On a Mac nothing is tried by hand: nobody who works on Anything has one.
   The whole suite runs in CI on both kinds of Mac (Apple's processors and

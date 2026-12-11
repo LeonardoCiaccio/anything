@@ -99,9 +99,14 @@ jobs:
           VERSION: ${{ needs.check.outputs.version }}
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends squashfs-tools
+          # What makes the image and looks into it; the libraries that go
+          # into it; and a screen to show its window on.
+          sudo apt-get install -y -q --no-install-recommends \
+            squashfs-tools desktop-file-utils appstream \
+            libxrender1 libxfixes3 libxcursor1 libxext6 libxi6 libxcb-xkb1 libxkbcommon0 libxkbcommon-x11-0 \
+            xvfb xdotool libgl1 libgl1-mesa-dri libglx-mesa0
           image=$(packaging/linux/appimage.sh dist)
-          test "$image" = "dist/anything-$VERSION-linux-x86_64.AppImage"
+          test "$image" = "dist/anything-$VERSION-x86_64.AppImage"
           ls -l "$image"
           scripts/linux/appimage-test.sh "$image" "$RUNNER_TEMP/appimage"
       - name: Debian package

@@ -93,9 +93,12 @@ x11() {
     setup x11
     (cd "$work" && WINIT_X11_SCALE_FACTOR=1 ours "$bin/anything" --data-dir "$work/data-x11" dragme-one \
         > "$out/x11-program.txt" 2>&1) &
+    # The window as it is shown, not as it is made: on a slow machine there
+    # are seconds between the two, and a window moved before it is shown is
+    # put somewhere else by the window manager afterwards.
     local window= n
     for n in $(seq 60); do
-        window=$(xdotool search --name '^Anything$' 2>/dev/null | head -n 1)
+        window=$(xdotool search --onlyvisible --name '^Anything$' 2>/dev/null | head -n 1)
         [ -n "$window" ] && break
         sleep 0.5
     done

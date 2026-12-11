@@ -275,8 +275,8 @@ pub fn file_uri(path: &str) -> String {
 
 /// Ask the user for a folder with the native dialog. Blocks; call it from a
 /// background thread.
-pub fn pick_folder(start: Option<&str>) -> Option<String> {
-    let mut dialog = rfd::FileDialog::new().set_title("Choose a folder to index");
+pub fn pick_folder(title: &str, start: Option<&str>) -> Option<String> {
+    let mut dialog = rfd::FileDialog::new().set_title(title);
     if let Some(start) = start {
         dialog = dialog.set_directory(start);
     }

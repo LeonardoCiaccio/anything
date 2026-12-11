@@ -20,6 +20,11 @@ pub struct Config {
     /// with a separator is compared with full paths (`/home/me/tmp`,
     /// `C:\Users\me\Videos\*.mkv`). `*` and `?` are wildcards.
     pub exclude: Vec<String>,
+    /// Folders that are left out with everything in them (absolute paths):
+    /// nothing in them is indexed, and so nothing in them is found. Unlike
+    /// the patterns in `exclude`, an entry is one folder, taken as it is
+    /// written: a `*` in it is a character of its name.
+    pub excluded_folders: Vec<String>,
     /// Index hidden files and folders (dot-files; hidden/system on Windows;
     /// hidden from the Finder on macOS).
     pub index_hidden: bool,
@@ -58,6 +63,7 @@ impl Default for Config {
         Config {
             roots: Vec::new(),
             exclude: default_excludes(),
+            excluded_folders: Vec::new(),
             index_hidden: false,
             index_contents: true,
             index_unknown_as_text: true,
@@ -131,13 +137,39 @@ pub fn normalize_root(path: &str) -> io::Result<String> {
     if !absolute.is_dir() {
         return Err(io::Error::new(io::ErrorKind::NotADirectory, "not a folder"));
     }
+    spelled(&absolute)
+}
+
+/// The same for a folder that is to be left out (see
+/// [`Config::excluded_folders`]). Such a folder need not be there: it may
+/// be on a drive that is not connected just now, and one that is gone has
+/// to be nameable still, to take it off the list.
+pub fn normalize_excluded_folder(path: &str) -> io::Result<String> {
+    match normalize_root(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let absolute = std::path::absolute(expand_home(path.trim()))?;
+            // By name only, so what is written has to say where it is.
+            if absolute.components().any(|part| {
+                matches!(
+                    part,
+                    std::path::Component::ParentDir | std::path::Component::CurDir
+                )
+            }) {
+                return Err(e);
+            }
+            spelled(&absolute)
+        }
+        other => other,
+    }
+}
+
+/// An absolute path as text, spelled the same way each time.
+fn spelled(absolute: &Path) -> io::Result<String> {
     let mut text = absolute
         .to_str()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path is not valid Unicode"))?
         .to_string();
-    while text.len() > 1 && text.ends_with(MAIN_SEPARATOR) && !is_drive_root(&text) {
-        text.pop();
-    }
+    drop_trailing_separators(&mut text);
     #[cfg(windows)]
     {
         // Upper-case the drive letter so that the same folder always has the
@@ -148,6 +180,13 @@ pub fn normalize_root(path: &str) -> io::Result<String> {
         }
     }
     Ok(text)
+}
+
+/// `/home/me/` is `/home/me`; `/` and `C:\` stay what they are.
+fn drop_trailing_separators(path: &mut String) {
+    while path.len() > 1 && path.ends_with(MAIN_SEPARATOR) && !is_drive_root(path) {
+        path.pop();
+    }
 }
 
 fn is_drive_root(path: &str) -> bool {
@@ -194,11 +233,57 @@ impl Config {
             *e = e.trim().to_string();
         }
         self.exclude.dedup();
+        // Each folder that is left out once, and none that lies in another.
+        let mut folders: Vec<String> = std::mem::take(&mut self.excluded_folders)
+            .iter()
+            .map(|folder| {
+                let mut folder = folder.trim().to_string();
+                drop_trailing_separators(&mut folder);
+                folder
+            })
+            .filter(|folder| !folder.is_empty())
+            .collect();
+        folders.sort();
+        folders.dedup();
+        let all = folders.clone();
+        folders.retain(|folder| {
+            !all.iter()
+                .any(|other| other != folder && path_is_within(folder, other))
+        });
+        // A folder that was chosen for indexing is indexed.
+        folders.retain(|folder| !self.roots.contains(folder));
+        self.excluded_folders = folders;
         for language in &mut self.ocr_languages {
             *language = language.trim().to_string();
         }
         self.ocr_languages.retain(|l| !l.is_empty());
         self.ocr_languages.dedup();
+    }
+
+    /// Why `folder` (normalised) cannot be left out, if it cannot: an
+    /// indexed folder is indexed, whatever it lies in, so leaving out one
+    /// of them, or a folder that holds one, would do nothing to it.
+    pub fn why_not_excluded(&self, folder: &str) -> Option<String> {
+        let root = self
+            .roots
+            .iter()
+            .find(|root| path_is_within(root, folder))?;
+        Some(if root == folder {
+            format!("{folder} is an indexed folder; remove it from the indexed folders instead")
+        } else {
+            format!(
+                "{folder} holds the indexed folder {root}; remove that from the indexed \
+                 folders instead"
+            )
+        })
+    }
+
+    /// The folder on the list of those left out that `path` is, or lies in.
+    pub fn excluded_folder_of(&self, path: &str) -> Option<&str> {
+        self.excluded_folders
+            .iter()
+            .find(|folder| path_is_within(path, folder))
+            .map(String::as_str)
     }
 
     pub fn load(path: &Path) -> Config {
@@ -344,6 +429,11 @@ pub struct Excluder {
     /// Folded path prefixes.
     paths: Vec<String>,
     path_globs: Vec<regex::Regex>,
+    /// The folders that are left out one by one
+    /// ([`Config::excluded_folders`]): the folder each is in, and its name
+    /// there. Like the folders of the system they are not gone into from
+    /// above, and a folder chosen for indexing is indexed wherever it lies.
+    folders: Vec<(String, String)>,
     /// Folders of the system that are not gone into from above. A folder
     /// chosen for indexing that lies inside one of them is indexed all the
     /// same (a memory stick under `/run/media`, say).
@@ -371,6 +461,7 @@ impl Excluder {
             name_globs: Vec::new(),
             paths: Vec::new(),
             path_globs: Vec::new(),
+            folders: Vec::new(),
             system: SYSTEM_FOLDERS.to_vec(),
         };
         for pattern in patterns {
@@ -407,6 +498,23 @@ impl Excluder {
         ex
     }
 
+    /// The rules of a configuration: its patterns and the folders it
+    /// leaves out, plus the paths that are always skipped.
+    pub fn for_config(config: &Config, always: &[&Path]) -> Excluder {
+        let mut ex = Excluder::new(&config.exclude, always);
+        for folder in &config.excluded_folders {
+            let mut folder = folder.trim().to_string();
+            drop_trailing_separators(&mut folder);
+            if let Some((above, name)) = folder.rsplit_once(MAIN_SEPARATOR) {
+                if !name.is_empty() {
+                    ex.folders
+                        .push((same_folder_key(above), same_folder_key(name)));
+                }
+            }
+        }
+        ex
+    }
+
     /// Should the entry `name` inside `dir` be skipped?
     pub fn is_excluded(&self, dir: &str, name: &str) -> bool {
         let folded_name = fold(name);
@@ -415,7 +523,7 @@ impl Excluder {
         {
             return true;
         }
-        if !self.system.is_empty() {
+        if !self.system.is_empty() || !self.folders.is_empty() {
             let parent = dir.strip_suffix(MAIN_SEPARATOR).unwrap_or(dir);
             let is_system = self.system.iter().any(|folder| {
                 folder
@@ -423,6 +531,15 @@ impl Excluder {
                     .is_some_and(|(above, last)| above == parent && last == name)
             });
             if is_system {
+                return true;
+            }
+            // The name first: it is the shorter of the two, and nearly
+            // always another.
+            let is_left_out = self
+                .folders
+                .iter()
+                .any(|(above, last)| is_same_folder(name, last) && is_same_folder(parent, above));
+            if is_left_out {
                 return true;
             }
         }
@@ -455,6 +572,29 @@ impl Excluder {
             dir.push_str(component);
         }
         false
+    }
+}
+
+/// Do file systems here take names that differ in case for the same? The
+/// ones that Windows and macOS are installed on do.
+const NAMES_IGNORE_CASE: bool = cfg!(any(windows, target_os = "macos"));
+
+/// A path, or a part of one, as [`is_same_folder`] wants what it compares
+/// with.
+fn same_folder_key(text: &str) -> String {
+    if NAMES_IGNORE_CASE {
+        text.to_lowercase()
+    } else {
+        text.to_string()
+    }
+}
+
+/// Is `text` the folder (or the part of its path) that `key` was made of?
+fn is_same_folder(text: &str, key: &str) -> bool {
+    if NAMES_IGNORE_CASE {
+        text.chars().flat_map(char::to_lowercase).eq(key.chars())
+    } else {
+        text == key
     }
 }
 
@@ -524,6 +664,7 @@ mod tests {
             ..Default::default()
         };
         config.normalize();
+        assert!(config.excluded_folders.is_empty());
         assert_eq!(
             config.roots,
             [sep("/data"), sep("/database"), sep("/other")]
@@ -586,6 +727,126 @@ mod tests {
         assert!(ex.is_path_excluded(&sep("/home/me/src/node_modules/x/y.js"), &home));
         assert!(!ex.is_path_excluded(&sep("/home/me/src/x/y.js"), &home));
         assert!(ex.is_path_excluded(&sep("/elsewhere/file"), &home));
+    }
+
+    #[test]
+    fn folders_that_are_left_out() {
+        let config = Config {
+            roots: vec![sep("/home/me"), sep("/mnt/stick/papers")],
+            excluded_folders: vec![
+                sep("/home/me/Archive"),
+                sep("/home/me/pro*"),
+                sep("/mnt/stick"),
+            ],
+            ..Default::default()
+        };
+        let ex = Excluder::for_config(&config, &[]);
+        let home = sep("/home/me");
+        // The folder, where it is, and with it what is in it.
+        assert!(ex.is_excluded(&home, "Archive"));
+        assert!(ex.is_path_excluded(&sep("/home/me/Archive/2019/tax.pdf"), &home));
+        assert!(!ex.is_excluded(&home, "Archive 2"));
+        assert!(!ex.is_excluded(&home, "Arch"));
+        // A folder of that name somewhere else is another folder.
+        assert!(!ex.is_excluded(&sep("/home/me/work"), "Archive"));
+        assert!(!ex.is_path_excluded(&sep("/home/me/work/Archive/a.txt"), &home));
+        // What is written is the name: nothing in it is a wildcard.
+        assert!(ex.is_excluded(&home, "pro*"));
+        assert!(!ex.is_excluded(&home, "projects"));
+        // Where names are told apart by case, so are these.
+        assert_eq!(ex.is_excluded(&home, "archive"), NAMES_IGNORE_CASE);
+        // A folder that was chosen for indexing is indexed, wherever it is.
+        let papers = sep("/mnt/stick/papers");
+        assert!(!ex.is_path_excluded(&sep("/mnt/stick/papers/a.txt"), &papers));
+        assert!(ex.is_path_excluded(&sep("/mnt/stick/papers/a.txt"), &sep("/mnt")));
+        // The patterns still count.
+        assert!(ex.is_excluded(&home, "node_modules"));
+    }
+
+    #[test]
+    fn folders_left_out_are_listed_once() {
+        let mut config = Config {
+            excluded_folders: vec![
+                format!("  {}  ", sep("/data/old/")),
+                sep("/data/old/older"),
+                sep("/data/old"),
+                sep("/data/older"),
+                "".into(),
+                std::path::MAIN_SEPARATOR_STR.into(),
+            ],
+            ..Default::default()
+        };
+        config.normalize();
+        // (Everything lies in the folder that holds everything.)
+        assert_eq!(config.excluded_folders, [std::path::MAIN_SEPARATOR_STR]);
+        config.excluded_folders = vec![
+            format!("  {}  ", sep("/data/old/")),
+            sep("/data/old/older"),
+            sep("/data/old"),
+            sep("/data/older"),
+            "".into(),
+        ];
+        config.normalize();
+        assert_eq!(
+            config.excluded_folders,
+            [sep("/data/old"), sep("/data/older")]
+        );
+        assert_eq!(
+            config.excluded_folder_of(&sep("/data/old/older/x.txt")),
+            Some(sep("/data/old").as_str())
+        );
+        assert_eq!(config.excluded_folder_of(&sep("/data/olde")), None);
+        // Chosen for indexing, a folder is not left out as well.
+        config.roots = vec![sep("/data/older")];
+        config.normalize();
+        assert_eq!(config.excluded_folders, [sep("/data/old")]);
+    }
+
+    #[test]
+    fn an_indexed_folder_is_not_left_out() {
+        let config = Config {
+            roots: vec![sep("/home/me/Documents")],
+            ..Default::default()
+        };
+        assert_eq!(
+            config.why_not_excluded(&sep("/home/me/Documents/old")),
+            None
+        );
+        assert_eq!(config.why_not_excluded(&sep("/home/me/Music")), None);
+        let itself = config.why_not_excluded(&sep("/home/me/Documents")).unwrap();
+        assert!(itself.contains("is an indexed folder"), "{itself}");
+        let above = config.why_not_excluded(&sep("/home/me")).unwrap();
+        assert!(above.contains("holds the indexed folder"), "{above}");
+    }
+
+    #[test]
+    fn a_folder_to_leave_out_need_not_be_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let there = base.join("there");
+        std::fs::create_dir(&there).unwrap();
+        let with_slash = format!("{}{}", there.display(), MAIN_SEPARATOR);
+        assert_eq!(
+            normalize_excluded_folder(&with_slash).unwrap(),
+            there.to_str().unwrap()
+        );
+        // Gone, or not there yet: taken by its name.
+        let gone = base.join("gone").join("deeper");
+        assert_eq!(
+            normalize_excluded_folder(&format!("{}{}", gone.display(), MAIN_SEPARATOR)).unwrap(),
+            gone.to_str().unwrap()
+        );
+        // A file is not a folder, and nothing is not a name.
+        let file = base.join("f.txt");
+        std::fs::write(&file, "x").unwrap();
+        assert!(normalize_excluded_folder(&file.to_string_lossy()).is_err());
+        assert!(normalize_excluded_folder("  ").is_err());
+        // A name that only says where it is from somewhere else, and that
+        // nothing answers to. (Windows takes such a name apart itself.)
+        if cfg!(unix) {
+            let roundabout = base.join("gone").join("..").join("other");
+            assert!(normalize_excluded_folder(&roundabout.to_string_lossy()).is_err());
+        }
     }
 
     #[test]

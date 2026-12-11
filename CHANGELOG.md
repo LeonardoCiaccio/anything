@@ -1,5 +1,44 @@
 # What changed
 
+## 0.5.0
+
+- **Excluded folders.** A folder can be left out of the index, with
+  everything in it: nothing in it is indexed, and so nothing in it is
+  found. **Settings → Folders → Excluded folders** has the list — choose a
+  folder in a dialog, or type its path — and a right click on a result
+  that should not be one offers **Exclude this folder…**, or for a file
+  **Exclude the folder it is in…**. What the index holds of the folder
+  goes at once; taken off the list, the folder is indexed again. The files
+  themselves are not touched.
+  - On the command line: `anything-cli exclude add <folder>…` and
+    `exclude remove <folder>…`; `anything-cli exclude` lists them, `status`
+    shows them, and `index <folder> --exclude <folder>` leaves one out from
+    the start.
+  - An entry is one folder, as its path is written: nothing in it is a
+    wildcard. The patterns under **Settings → Indexing**, which skip a
+    name wherever it turns up, are as they were.
+  - A folder that was chosen for indexing, or one that holds such a
+    folder, cannot be excluded; it is removed from the indexed folders
+    instead.
+  - In `config.json` the list is `"excluded_folders"`.
+- **The AppImage starts on a system without `libxkbcommon-x11`.** Under X11
+  the window needs the X11 half of the keyboard library, which not every
+  system has; where it was missing, the AppImage ended at once
+  with "Library libxkbcommon-x11.so could not be loaded". That is also why
+  the catalogue of AppImages, [appimage.github.io](https://appimage.github.io/),
+  could not list Anything. The AppImage now brings that library, and the
+  few others that the window asks for by name under X11, and uses its own
+  only where the system has none.
+- **The AppImage is called `anything-…-x86_64.AppImage`**, without `linux`
+  in its name, as the catalogue asks. Nothing changes for a copy that is
+  in use: it keeps the name its file has, and finds the new version as
+  before.
+- The AppImage describes itself to software catalogues (AppStream), and
+  the `.deb` package recommends the libraries for the pointer and for
+  input devices under X11 as well.
+- In the settings, a folder that could not be added no longer keeps
+  **Save** from saving after the path was corrected or taken out again.
+
 ## 0.4.3
 
 - **Whole words in names, after any dash or quotation mark.** Searching

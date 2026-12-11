@@ -115,7 +115,9 @@ minisign -G -p update-key.pub -s update-key.key
 ```
 
 It asks for a password to protect the secret half with (add `-W` for a key
-without one). Then:
+without one). With minisign 2 or later, add `-E`: the key has to be an
+Ed25519 key, which is the kind that the programs check, and from version 2
+on minisign makes another kind unless it is asked. Then:
 
 1. Copy the contents of `update-key.pub` (two lines; the second is the key)
    to the end of `packaging/update-key.pub`, and commit that.
@@ -382,10 +384,26 @@ in a fork of the catalogue, and a pull request from there.
 
 `packaging/linux/appimage.sh` makes the AppImage from the same two programs
 as the archive: it lays them out as an application folder (`AppRun`, the
-menu entry, the icons), packs that into a SquashFS image with `mksquashfs`,
-and puts the *runtime* in front of it — the small program that mounts the
-image when the file is started. Nothing has to be set up for it, and no
-other tool of the AppImage project is involved.
+menu entry, the icons, a description for software catalogues), packs that
+into a SquashFS image with `mksquashfs`, and puts the *runtime* in front of
+it — the small program that mounts the image when the file is started.
+Nothing has to be set up for it, and no other tool of the AppImage project
+is involved. The file is called `anything-<version>-x86_64.AppImage`:
+without `linux`, as the catalogue of AppImages asks, since there are
+AppImages for nothing else.
+
+A few libraries go into the image, copied from the machine that builds it
+together with the licences of their packages: the ones that the window
+asks for by name under X11 and that a system can be without
+(`libxkbcommon-x11` and `libxkbcommon`, `libxcb-xkb`, `libXcursor`, `libXi`
+and what those two need). The script names them (`families`) and the
+packages they are in (`packages`); the workflow installs those. Nothing
+that every desktop has and that is tied to it goes in — no C library, no
+X11 or Wayland, no OpenGL — which is also what the
+[list](https://github.com/AppImageCommunity/pkg2appimage/blob/master/excludelist)
+of the AppImage project says. The program uses the libraries of the image
+only where the system has none of its own; `docs/ARCHITECTURE.md` says
+how.
 
 The runtime is not built here. It is the one that the AppImage project
 releases, [type2-runtime](https://github.com/AppImage/type2-runtime), and
@@ -408,11 +426,44 @@ one:
    `packaging/linux/appimage.sh`, and rehearse a release without
    publishing.
 
+### The catalogue of AppImages
+
+[appimage.github.io](https://appimage.github.io/) lists AppImages, and
+finds new ones in the releases of projects by itself. Before it lists one
+it starts it: on Ubuntu 22.04 as GitHub's machines have it, on a screen of
+800×600 that nobody sees (Xvfb), without a network, and with nothing
+installed for the application's sake. The application has to show a window
+within 30 seconds; a screenshot of it is read for error messages; the
+image's folder is looked through (`AppRun`, one menu entry that
+`desktop-file-validate` accepts, an icon); and the name of the file must
+not say `linux`. The scripts are in that repository under `code/`
+(`worker.sh`, `appdir-lint.sh`, `check-screenshot.sh`).
+
+Version 0.4.2 failed there because that machine has no
+`libxkbcommon-x11`, and the program ended before it had a window. What it
+takes to pass is now tested with every push
+(`scripts/linux/appimage-test.sh`, see `docs/ARCHITECTURE.md`), and has
+been tried the way the catalogue does it — see below. After a release,
+`/retest` as a comment on the catalogue's pull request for Anything has it
+tested again.
+
+Two things the test only remarks on are left as they are:
+
+- **No update information.** The image names no place to update from for
+  the general tools that update AppImages; Anything looks for its new
+  versions itself (below).
+- **A dark window.** The catalogue would like applications to start in a
+  light theme unless the desktop asks for a dark one. Anything follows the
+  system where the window toolkit can tell what the system wants, which
+  under X11 it cannot, and is dark then.
+
 An AppImage carries no signature of its own that anything here checks:
 what an installed copy believes is, as for every other download, the
 SHA-256 in the signed `latest.json`. The image also names no place to
 update from for the general tools that update AppImages; Anything looks
-for its new versions itself.
+for its new versions itself. Installed copies find the AppImage by what
+`latest.json` says it is, not by its name, so the name of the file can
+change between versions, as it did with 0.5.0.
 
 ## What has been tried, and what has not
 
@@ -437,6 +488,21 @@ for its new versions itself.
   Release workflow. **Nobody has used it at a desktop yet**, on Wayland, or
   on another distribution; what it needs there is what the archive needs,
   since the programs in it are the same.
+- What the catalogue of AppImages does with an image has been done with
+  one of version 0.5.0 on Ubuntu 24.04 without `libxkbcommon-x11` and
+  `libxcb-xkb` installed, as on the catalogue's machine: started without a
+  network on an Xvfb screen of 800×600, and once more by
+  `firejail --noprofile --net=none --appimage`. The window was there within
+  the first ten seconds both times, with the two libraries of the image in
+  use; the catalogue's `appdir-lint.sh` found nothing that fails an image,
+  its check of the file's name nothing at all, and its
+  `check-screenshot.sh` only the dark window named under
+  [The catalogue of AppImages](#the-catalogue-of-appimages). The program of
+  version 0.4.2, with `libxkbcommon-x11` hidden from it, ends there with
+  "Library libxkbcommon-x11.so could not be loaded", as it did for the
+  catalogue. It has **not** been run on the catalogue's own machine, which
+  only its pull request can do, and nothing was tried with the libraries of
+  the image under Wayland, where the X11 ones are not asked for.
 - Signing with a certificate from a file has been run with a self-made
   certificate: both programs, the uninstaller inside the installer, and the
   installer, with a timestamp, all verified afterwards.

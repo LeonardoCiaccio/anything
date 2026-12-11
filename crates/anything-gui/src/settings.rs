@@ -3,7 +3,7 @@
 use std::sync::mpsc;
 use std::sync::Arc;
 
-use anything_core::config::{normalize_root, Config};
+use anything_core::config::{normalize_excluded_folder, normalize_root, path_is_within, Config};
 use anything_core::engine::{Engine, Status};
 use anything_core::ntfs::FileTableUse;
 use anything_core::ocr::{self, Recognizer};
@@ -28,7 +28,9 @@ impl FolderPicker {
         self.pending.is_some()
     }
 
-    pub fn open(&mut self, ctx: &egui::Context) {
+    /// Ask for a folder in a dialog called `title`, which opens on the
+    /// folder `start` if one is given.
+    pub fn open(&mut self, ctx: &egui::Context, title: &'static str, start: Option<String>) {
         if self.pending.is_some() {
             return;
         }
@@ -37,7 +39,7 @@ impl FolderPicker {
         let spawned = std::thread::Builder::new()
             .name("folder-dialog".into())
             .spawn(move || {
-                let _ = tx.send(platform::pick_folder(None));
+                let _ = tx.send(platform::pick_folder(title, start.as_deref()));
                 ctx.request_repaint();
             });
         if spawned.is_ok() {
@@ -61,6 +63,11 @@ impl FolderPicker {
         }
     }
 }
+
+/// What the dialog for a folder to index is called, and the one for a
+/// folder to leave out.
+const CHOOSE_TO_INDEX: &str = "Choose a folder to index";
+const CHOOSE_TO_EXCLUDE: &str = "Choose a folder to exclude";
 
 /// The pages of the settings dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,8 +116,12 @@ pub struct SettingsDialog {
     draft: Config,
     excludes: String,
     new_root: String,
+    /// A folder to leave out, as far as it is typed.
+    new_excluded: String,
     error: Option<String>,
     picker: FolderPicker,
+    /// The dialog for a folder to leave out.
+    exclude_picker: FolderPicker,
     /// Start at the top again each time a page opens.
     scroll_to_top: bool,
     before: Option<Before>,
@@ -139,8 +150,10 @@ impl SettingsDialog {
             draft: Config::default(),
             excludes: String::new(),
             new_root: String::new(),
+            new_excluded: String::new(),
             error: None,
             picker: FolderPicker::default(),
+            exclude_picker: FolderPicker::default(),
             scroll_to_top: false,
             before: None,
             starts_at_login: false,
@@ -184,6 +197,7 @@ impl SettingsDialog {
         self.draft = engine.config();
         self.excludes = self.draft.exclude.join("\n");
         self.new_root.clear();
+        self.new_excluded.clear();
         self.error = None;
         self.open = true;
         self.page = Page::Folders;
@@ -241,12 +255,32 @@ impl SettingsDialog {
                 self.error = Some(format!("{root} is not a folder"));
             }
             Ok(root) => {
+                // Asked for by name, it is indexed: it cannot be left out
+                // as well.
+                self.draft.excluded_folders.retain(|folder| *folder != root);
                 if !self.draft.roots.contains(&root) {
                     self.draft.roots.push(root);
                 }
                 self.new_root.clear();
                 self.error = None;
             }
+            Err(e) => self.error = Some(format!("{path}: {e}")),
+        }
+    }
+
+    /// Put a folder on the list of those that are left out.
+    fn exclude_folder(&mut self, path: &str) {
+        match normalize_excluded_folder(path) {
+            Ok(folder) => match self.draft.why_not_excluded(&folder) {
+                Some(why) => self.error = Some(why),
+                None => {
+                    if !self.draft.excluded_folders.contains(&folder) {
+                        self.draft.excluded_folders.push(folder);
+                    }
+                    self.new_excluded.clear();
+                    self.error = None;
+                }
+            },
             Err(e) => self.error = Some(format!("{path}: {e}")),
         }
     }
@@ -277,6 +311,9 @@ impl SettingsDialog {
         }
         if let Some(path) = self.picker.poll() {
             self.add_root(&path);
+        }
+        if let Some(path) = self.exclude_picker.poll() {
+            self.exclude_folder(&path);
         }
         // Before the dialog sees the keys: the shortcut being recorded may
         // well be Escape-like to it.
@@ -335,6 +372,8 @@ impl SettingsDialog {
                         Page::Folders => {
                             ui.add_enabled_ui(!read_only, |ui| {
                                 self.folders_section(ui, ctx, status, palette);
+                                ui.add_space(12.0);
+                                self.excluded_section(ui, ctx, palette);
                             });
                             ui.add_space(12.0);
                             index_section(ui, engine, status, palette);
@@ -380,9 +419,18 @@ impl SettingsDialog {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Save").clicked() {
-                            if !self.new_root.trim().is_empty() {
+                            // What was typed and not added yet is meant.
+                            self.error = None;
+                            if !read_only && !self.new_root.trim().is_empty() {
                                 let pending = self.new_root.clone();
                                 self.add_root(&pending);
+                            }
+                            if !read_only
+                                && self.error.is_none()
+                                && !self.new_excluded.trim().is_empty()
+                            {
+                                let pending = self.new_excluded.clone();
+                                self.exclude_folder(&pending);
                             }
                             if read_only {
                                 // Only what is not about the index changed.
@@ -419,7 +467,8 @@ impl SettingsDialog {
         }
         // A key that was recorded as the shortcut, or that ended the
         // recording, is not also a key for the dialog.
-        let dismissed = response.should_close() && !self.picker.is_open() && !was_recording;
+        let choosing = self.picker.is_open() || self.exclude_picker.is_open();
+        let dismissed = response.should_close() && !choosing && !was_recording;
         if close || dismissed {
             self.restore(ctx, desktop, updater, state);
             self.open = false;
@@ -627,7 +676,7 @@ impl SettingsDialog {
                 .add_enabled(!self.picker.is_open(), egui::Button::new("Add folder…"))
                 .clicked();
             if browse {
-                self.picker.open(ctx);
+                self.picker.open(ctx, CHOOSE_TO_INDEX, None);
             }
             let add_typed = ui.button("Add").clicked();
             let edit = ui.add(
@@ -639,6 +688,70 @@ impl SettingsDialog {
             if (add_typed || entered) && !self.new_root.trim().is_empty() {
                 let path = self.new_root.clone();
                 self.add_root(&path);
+            }
+        });
+    }
+
+    /// The folders that are left out of the index, one by one.
+    fn excluded_section(&mut self, ui: &mut Ui, ctx: &egui::Context, palette: &Palette) {
+        section_title(ui, "Excluded folders");
+        ui.label(small_note(
+            "Nothing in these folders is indexed, so nothing in them is found.",
+            palette.dim,
+        ));
+        let mut remove = None;
+        for (i, folder) in self.draft.excluded_folders.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if ui
+                    .small_button("Remove")
+                    .on_hover_text("Index this folder again")
+                    .clicked()
+                {
+                    remove = Some(i);
+                }
+                // A folder that no indexed folder holds is on the list for
+                // nothing, as things are.
+                let indexed = self
+                    .draft
+                    .roots
+                    .iter()
+                    .any(|root| path_is_within(folder, root));
+                let text = RichText::new(folder).color(if indexed {
+                    ui.visuals().text_color()
+                } else {
+                    palette.faint
+                });
+                let label = ui.add(egui::Label::new(text).truncate());
+                if !indexed {
+                    label.on_hover_text("This folder is in none of the indexed folders.");
+                }
+            });
+        }
+        if let Some(i) = remove {
+            self.draft.excluded_folders.remove(i);
+        }
+        ui.horizontal(|ui| {
+            let browse = ui
+                .add_enabled(
+                    !self.exclude_picker.is_open(),
+                    egui::Button::new("Exclude folder…"),
+                )
+                .clicked();
+            if browse {
+                // Where there is something to leave out.
+                let start = self.draft.roots.first().cloned();
+                self.exclude_picker.open(ctx, CHOOSE_TO_EXCLUDE, start);
+            }
+            let exclude_typed = ui.button("Exclude").clicked();
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut self.new_excluded)
+                    .hint_text("or type a folder path")
+                    .desired_width(f32::INFINITY),
+            );
+            let entered = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (exclude_typed || entered) && !self.new_excluded.trim().is_empty() {
+                let path = self.new_excluded.clone();
+                self.exclude_folder(&path);
             }
         });
     }
@@ -726,7 +839,8 @@ impl SettingsDialog {
         ui.label(
             RichText::new(
                 "A name such as node_modules or *.tmp matches anywhere; \
-                 a pattern with a slash such as build/output matches that path.",
+                 a pattern with a slash such as build/output matches that path. \
+                 Single folders are left out under Folders.",
             )
             .color(palette.faint)
             .size(12.0),
@@ -1104,7 +1218,7 @@ impl Welcome {
                 )
                 .clicked()
             {
-                self.picker.open(&ctx);
+                self.picker.open(&ctx, CHOOSE_TO_INDEX, None);
             }
             ui.add_space(8.0);
             ui.allocate_ui(egui::vec2(380.0, 28.0), |ui| {

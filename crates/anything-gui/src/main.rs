@@ -247,6 +247,8 @@ fn main() -> ExitCode {
         default_hook(info);
     }));
     log::info!("Anything {} starting", env!("CARGO_PKG_VERSION"));
+    // Before the window is made, which asks for them.
+    appimage::bring_libraries();
 
     // An index in a place of its own is found again by naming that place.
     let program_args = match &args.data_dir {

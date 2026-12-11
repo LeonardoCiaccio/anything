@@ -119,10 +119,22 @@ server=$!
 within 60 test -s "$work/port" || give_up "the server did not start"
 base="https://localhost:$(cat "$work/port")"
 python3 "$root/packaging/release-manifest.py" "$work/release" "$version" "$base" || give_up "no description"
-minisign -G -W -p "$work/key.pub" -s "$work/key.sec" >/dev/null || give_up "no key could be made"
+# An Ed25519 key, which is the kind that the program checks. minisign 2
+# makes another kind unless it is asked with -E; minisign before that knows
+# no other kind, and no -E. Signing needs no such word: the key is named,
+# and the signature is of its kind.
+minisign -G -E -W -p "$work/key.pub" -s "$work/key.sec" >/dev/null 2>&1 || {
+    rm -f "$work/key.pub" "$work/key.sec"
+    minisign -G -W -p "$work/key.pub" -s "$work/key.sec" >/dev/null || give_up "no key could be made"
+}
+# Such a key starts with the two letters of its kind, "Ed", which reads RW.
+tail -n 1 "$work/key.pub" | grep -q '^RW' ||
+    give_up "$(minisign -v 2>&1 | head -n 1) made a key that is not an Ed25519 key"
 minisign -S -W -s "$work/key.sec" -m "$work/release/latest.json" \
     -x "$work/release/latest.json.minisig" -t "anything $version" >/dev/null </dev/null ||
     give_up "the description could not be signed"
+sed -n 2p "$work/release/latest.json.minisig" | grep -q '^R[WU]' ||
+    give_up "$(minisign -v 2>&1 | head -n 1) made a signature that is not an Ed25519 signature"
 cat "$work/release/latest.json"
 check "the server answers" curl -fsS --cacert "$work/server.crt" -o /dev/null "$base/latest.json"
 

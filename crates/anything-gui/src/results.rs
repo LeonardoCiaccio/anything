@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use anything_core::content::ContentPlan;
 use anything_core::engine::Engine;
 use anything_core::search::{highlight_name, Hit, SearchRequest, SearchResults, SortKey};
-use anything_core::table::EntryInfo;
+use anything_core::table::{split_path, EntryInfo};
 use anything_core::text::format_size;
 use anything_core::textmatch::Snippet;
 use eframe::egui::{
@@ -127,6 +127,8 @@ pub enum RowAction {
     CopyPaths,
     CopyNames,
     Trash,
+    /// Leave this folder out of the index.
+    Exclude(String),
     /// The selected files are being dragged out of the window.
     DragOut,
     Sort(SortKey),
@@ -806,6 +808,32 @@ impl ResultsView {
             platform::MOVE_TO_TRASH.to_string()
         };
         item(ui, actions, &trash, None, RowAction::Trash);
+        // For a result that should not be one: its folder, out of the
+        // index. Offered where it can be done.
+        if let (false, Some(info)) = (many, info) {
+            let (folder, label) = if info.info.is_dir {
+                (Some(info.path.as_str()), "Exclude this folder\u{2026}")
+            } else {
+                (
+                    split_path(&info.path).map(|(folder, _)| folder),
+                    "Exclude the folder it is in\u{2026}",
+                )
+            };
+            let can = folder.filter(|folder| {
+                !self.engine.is_read_only()
+                    && self.engine.config().why_not_excluded(folder).is_none()
+            });
+            if let Some(folder) = can {
+                ui.separator();
+                item(
+                    ui,
+                    actions,
+                    label,
+                    None,
+                    RowAction::Exclude(folder.to_string()),
+                );
+            }
+        }
     }
 }
 
