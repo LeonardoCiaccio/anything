@@ -244,6 +244,10 @@ pub struct Status {
     pub recent_errors: Vec<(String, String)>,
     /// Size of the content index on disk.
     pub index_bytes: u64,
+    /// The content index cannot be written to at the moment, and why.
+    /// Reading contents is tried again by itself, and the files read in
+    /// vain are read again.
+    pub index_error: Option<String>,
     /// Text recognition.
     pub ocr: OcrStatus,
     /// Whether the most recent scan of a folder could take its list from
@@ -612,6 +616,12 @@ impl Engine {
                 rescan: false,
             }));
         }
+    }
+
+    /// For tests: makes writing to the content index fail.
+    #[doc(hidden)]
+    pub fn content_faults(&self) -> &crate::indexdir::Faults {
+        self.shared.content.faults()
     }
 
     pub fn status(&self) -> Status {
@@ -985,7 +995,14 @@ struct Coordinator {
     in_flight: HashSet<u64>,
     need_refill: bool,
     refill_at: Option<Instant>,
+    /// Writing to the content index failed; nothing is read until writing
+    /// has been started again (`mend_index`).
     content_broken: bool,
+    /// Why, for people.
+    index_error: Option<String>,
+    /// Failures in a row, without a commit in between.
+    index_failures: u32,
+    index_retry_at: Option<Instant>,
 
     /// The second lane: text recognition.
     recognition: Recognition,
@@ -1252,6 +1269,9 @@ impl Coordinator {
             need_refill: true,
             refill_at: None,
             content_broken: false,
+            index_error: None,
+            index_failures: 0,
+            index_retry_at: None,
             recognition: options.recognition.clone(),
             recognizer: None,
             recognizer_checked: now,
@@ -2257,16 +2277,68 @@ impl Coordinator {
 
     /// Put a document into the content index. `false`: the index is broken.
     fn add_document(&mut self, job: &Job, text: &str) -> bool {
+        if self.content_broken {
+            return false;
+        }
         match self.shared.content.add(job.id, &job.name, &job.dir, text) {
             Ok(()) => {
                 self.uncommitted_bytes += text.len();
                 true
             }
             Err(e) => {
-                log::error!("cannot write to the content index: {e}");
-                self.content_broken = true;
+                self.index_failed("cannot write to the content index", &e.to_string());
                 false
             }
+        }
+    }
+
+    /// Writing to the content index failed. The index writer is of no use
+    /// after that, and what it was given since the last commit is lost: the
+    /// files read since then keep their place in the line, reading stops,
+    /// and `mend_index` starts over after a pause.
+    fn index_failed(&mut self, what: &str, why: &str) {
+        log::error!("{what}: {why}");
+        self.content_broken = true;
+        self.index_error = Some(why.to_string());
+        self.index_failures += 1;
+        let pause = match self.index_failures {
+            1 => 1,
+            2 => 5,
+            3 => 30,
+            _ => 60,
+        };
+        self.index_retry_at = Some(Instant::now() + Duration::from_secs(pause));
+        // Nothing of this has reached the index: the entries stay as they
+        // are in the table, waiting.
+        self.marks.clear();
+        self.awaiting_commit.clear();
+        self.read_marks = 0;
+        self.uncommitted_bytes = 0;
+        self.deletes_pending = false;
+        self.queue.clear();
+        self.reading_queue.clear();
+        self.status_dirty = true;
+        self.publish_now = true;
+    }
+
+    /// After a failure, begin writing to the content index again and line
+    /// up what was lost.
+    fn mend_index(&mut self) {
+        if !self.content_broken || self.index_retry_at.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
+        match self.shared.content.restart_writer() {
+            Ok(()) => {
+                log::info!("writing to the content index again");
+                self.content_broken = false;
+                self.index_retry_at = None;
+                // Removals were lost as well, and so was the text of files
+                // that an earlier commit only seemed to contain.
+                self.reconcile_content();
+                self.work_arrived();
+                self.status_dirty = true;
+            }
+            Err(e) => self.index_failed("cannot write to the content index", &e.to_string()),
         }
     }
 
@@ -2290,6 +2362,10 @@ impl Coordinator {
             return;
         }
         self.files_read += 1;
+        if self.content_broken {
+            // Read in vain; it is read again when the index can be written.
+            return;
+        }
         if !self.is_current(&job, ContentState::Pending) {
             // The file changed or vanished while it was being read.
             self.need_refill = true;
@@ -2338,6 +2414,9 @@ impl Coordinator {
             // Belongs to a pool that was stopped.
             return;
         }
+        if self.content_broken {
+            return;
+        }
         let from = awaiting_state(job.kind);
         if !self.is_current(&job, from) {
             // Changed or gone in the meantime. A changed document goes
@@ -2370,7 +2449,7 @@ impl Coordinator {
     }
 
     fn maybe_commit(&mut self) {
-        if self.marks.is_empty() && !self.deletes_pending {
+        if self.content_broken || (self.marks.is_empty() && !self.deletes_pending) {
             return;
         }
         let drained = self.queue.is_empty()
@@ -2401,13 +2480,18 @@ impl Coordinator {
         // saved table.
         let next_id = self.shared.table.read().next_id();
         if self.saved_next_id != Some(next_id) && !self.save_table() {
-            return;
-        }
-        if let Err(e) = self.shared.content.commit() {
-            log::error!("content index commit failed: {e}");
+            // Not again at once: saving the table is not free.
             self.last_commit = Instant::now();
             return;
         }
+        if let Err(e) = self.shared.content.commit() {
+            // A second commit would succeed, with nothing in it.
+            self.last_commit = Instant::now();
+            self.index_failed("content index commit failed", &e.to_string());
+            return;
+        }
+        self.index_failures = 0;
+        self.index_error = None;
         let committed_docs = self.marks.len();
         // Rule 2: only now are the documents safe.
         self.awaiting_commit.clear();
@@ -2491,6 +2575,7 @@ impl Coordinator {
     }
 
     fn housekeeping(&mut self) {
+        self.mend_index();
         self.start_next_scan();
         self.process_dirty();
         self.refill_queue();
@@ -2622,6 +2707,7 @@ impl Coordinator {
             } else {
                 self.shared.content.disk_usage()
             },
+            index_error: self.index_error.clone(),
             ocr: OcrStatus {
                 enabled: self.config.index_contents && self.config.ocr,
                 reader: self.reader_name.clone(),
@@ -2651,7 +2737,7 @@ impl Coordinator {
         self.watcher = None;
         self.pool = None;
         self.stop_readers();
-        if !self.marks.is_empty() || self.deletes_pending {
+        if !self.content_broken && (!self.marks.is_empty() || self.deletes_pending) {
             self.commit();
         }
         if self.table_dirty || self.saved_next_id.is_none() {

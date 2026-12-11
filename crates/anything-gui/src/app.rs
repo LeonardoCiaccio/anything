@@ -1600,6 +1600,15 @@ impl AnythingApp {
                     }
                     ui.label(small(&text, palette.dim));
                 }
+                if let Some(error) = &status.index_error {
+                    ui.label(small("Cannot write the index", palette.warning))
+                        .on_hover_text(format!(
+                            "The contents of files cannot be saved to the index at the \
+                             moment:\n\n{error}\n\nAnything tries again by itself. If this \
+                             stays, another program may be keeping the files of the index \
+                             busy; the log file in the index folder says more."
+                        ));
+                }
                 if status.content_failed > 0 {
                     let label = ui
                         .add(

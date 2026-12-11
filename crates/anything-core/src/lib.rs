@@ -9,6 +9,7 @@ pub mod engine;
 pub mod extract;
 pub mod filetypes;
 pub mod fuzzy;
+pub mod indexdir;
 pub mod logging;
 pub mod matcher;
 pub mod ntfs;
