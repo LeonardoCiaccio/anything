@@ -3020,7 +3020,8 @@ impl Coordinator {
             .cloned()
             .unwrap_or_else(|| job.dir.clone());
         log::warn!(
-            "{}: read, but it could not be given back to the cloud ({why}) and is on              this computer now; nothing more is fetched from {root}",
+            "{}: read, but it could not be given back to the cloud ({why}) and is on \
+             this computer now; nothing more is fetched from {root}",
             job.path.display()
         );
         self.note_problem(
@@ -3584,7 +3585,8 @@ impl Coordinator {
         self.fetchers.as_ref()?;
         if let Some((root, why)) = self.fetch_refused.first() {
             return Some(format!(
-                "A file from {root} could not be given back to the cloud after it was                  read ({why}), so nothing more is fetched from there."
+                "A file from {root} could not be given back to the cloud after it was \
+                 read ({why}), so nothing more is fetched from there."
             ));
         }
         if self.fetch_retry_at.is_some() {

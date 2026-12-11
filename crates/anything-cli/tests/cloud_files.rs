@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -29,6 +29,9 @@ use windows_sys::Win32::Storage::CloudFilters::*;
 use windows_sys::Win32::Storage::FileSystem::SetFileAttributesW;
 
 const BIN: &str = env!("CARGO_BIN_EXE_anything-cli");
+/// How long one run of the program may take: far longer than any of them
+/// needs.
+const PATIENCE: Duration = Duration::from_secs(180);
 
 const ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const ATTRIBUTE_NORMAL: u32 = 0x80;
@@ -40,6 +43,38 @@ const STATUS_UNSUCCESSFUL: i32 = 0xC000_0001_u32 as i32;
 /// `CF_HYDRATION_POLICY_MODIFIER_AUTO_DEHYDRATION_ALLOWED`: programs
 /// other than the provider may turn files back into placeholders.
 const AUTO_DEHYDRATION_ALLOWED: u16 = 0x4;
+
+/// Said at once, past what the test harness keeps back until a test has
+/// ended: where a test stands is of most use when it does not end.
+fn step(what: &str) {
+    use std::io::Write;
+    static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let since = STARTED.get_or_init(Instant::now).elapsed();
+    let _ = writeln!(
+        std::io::stderr(),
+        "[cloud files {:>7.2} s] {what}",
+        since.as_secs_f64()
+    );
+}
+
+/// A test that stands still is ended, with the rest of the tests: the
+/// filter makes a reader wait for its provider, and a provider that is
+/// stuck would hold everything up.
+fn watchdog() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let over = done.clone();
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        while !over.load(std::sync::atomic::Ordering::Relaxed) {
+            if started.elapsed() > 3 * PATIENCE {
+                step("this test has been standing still for too long; giving up");
+                std::process::exit(3);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    });
+    done
+}
 
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
@@ -83,6 +118,9 @@ unsafe extern "system" fn fetch_data(
         String::from_utf8_lossy(bytes).into_owned()
     };
     let (offset, length) = (wanted.RequiredFileOffset, wanted.RequiredLength);
+    step(&format!(
+        "asked for {identity}: {length} bytes from {offset}"
+    ));
     let data = {
         let mut store = STORE.lock().unwrap();
         let store = store.as_mut().expect("a provider is running");
@@ -125,7 +163,7 @@ unsafe extern "system" fn fetch_data(
     // and the buffer lives until the call returns.
     let result = unsafe { CfExecute(&operation, &mut transfer) };
     if result < 0 {
-        eprintln!("provider: handing over {identity} failed: 0x{result:08X}");
+        step(&format!("handing over {identity} failed: 0x{result:08X}"));
     }
 }
 
@@ -136,11 +174,13 @@ struct Provider {
     root: PathBuf,
     data: PathBuf,
     connection: CF_CONNECTION_KEY,
+    watched: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Provider {
     /// `None`: the folder cannot be registered on this system.
     fn start(others_may_dehydrate: bool) -> Option<Provider> {
+        step("a provider starts");
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         // Without the `\\?\` that Windows puts in front: the filter and
@@ -237,11 +277,13 @@ impl Provider {
             unsafe { CfUnregisterSyncRoot(path.as_ptr()) };
             panic!("cannot connect to the registered folder: 0x{connected:08X}");
         }
+        step("the provider is connected");
         Some(Provider {
             _tmp: tmp,
             root,
             data,
             connection,
+            watched: watchdog(),
         })
     }
 
@@ -293,6 +335,7 @@ impl Provider {
                 &mut made,
             )
         };
+        step(&format!("a placeholder for {relative}: 0x{result:08X}"));
         assert!(
             result >= 0 && made == 1 && info.Result >= 0,
             "no placeholder for {relative}: 0x{result:08X} / 0x{:08X}",
@@ -329,13 +372,58 @@ impl Provider {
         STORE.lock().unwrap().as_ref().unwrap().requests.clone()
     }
 
+    /// Run the program to its end. A run that does not end is stopped and
+    /// told about, with what it said: a file that is never handed over
+    /// must not hold the tests up for as long as they are allowed to take.
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(BIN)
+        use std::io::Read;
+        step(&format!("anything-cli {}", args.join(" ")));
+        let mut child = Command::new(BIN)
             .arg("--data-dir")
             .arg(&self.data)
+            .arg("-vv")
             .args(args)
-            .output()
-            .expect("failed to run anything-cli")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("failed to run anything-cli");
+        let mut stdout = child.stdout.take().unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+        let out = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stdout.read_to_end(&mut bytes);
+            bytes
+        });
+        let err = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stderr.read_to_end(&mut bytes);
+            bytes
+        });
+        let started = Instant::now();
+        let (status, stopped) = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break (status, false);
+            }
+            if started.elapsed() > PATIENCE {
+                let _ = child.kill();
+                break (child.wait().unwrap(), true);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let (stdout, stderr) = (out.join().unwrap(), err.join().unwrap());
+        assert!(
+            !stopped,
+            "anything-cli {args:?} did not end in {PATIENCE:?}:\n{}\n{}\nrequests: {:?}",
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&stderr),
+            self.requests()
+        );
+        Output {
+            status,
+            stdout,
+            stderr,
+        }
     }
 
     fn ok(&self, args: &[&str]) -> (String, String) {
@@ -376,13 +464,21 @@ impl Provider {
 
 impl Drop for Provider {
     fn drop(&mut self) {
+        step("the provider leaves");
         let path = wide(&self.root);
         // SAFETY: the connection and the path of this provider.
-        unsafe {
-            CfDisconnectSyncRoot(self.connection);
-            CfUnregisterSyncRoot(path.as_ptr());
-        }
+        let (disconnected, unregistered) = unsafe {
+            (
+                CfDisconnectSyncRoot(self.connection),
+                CfUnregisterSyncRoot(path.as_ptr()),
+            )
+        };
         *STORE.lock().unwrap() = None;
+        self.watched
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        step(&format!(
+            "the provider has left (0x{disconnected:08X}, 0x{unregistered:08X})"
+        ));
     }
 }
 
@@ -472,7 +568,7 @@ fn placeholders_are_found_by_name_then_read_and_given_back() {
     assert_eq!(provider.requests(), [], "looking fetched something");
 
     // Read, one at a time.
-    let (summary, log) = provider.ok(&["-vv", "cloud", "on"]);
+    let (summary, log) = provider.ok(&["cloud", "on"]);
     let said = format!("{summary}\n{log}\nrequests: {:?}", provider.requests());
     assert_eq!(provider.names("wombat"), ["report.txt"], "{said}");
     assert_eq!(provider.names("marmalade"), ["sample.docx"], "{said}");
@@ -549,7 +645,7 @@ fn a_file_that_is_to_stay_on_the_device_stays() {
     assert!(set != 0, "{}", std::io::Error::last_os_error());
     assert!(attributes(&pinned) & ATTRIBUTE_PINNED != 0);
 
-    let (summary, log) = provider.ok(&["-vv", "cloud", "on"]);
+    let (summary, log) = provider.ok(&["cloud", "on"]);
     let said = format!("{summary}\n{log}\nrequests: {:?}", provider.requests());
     assert_eq!(provider.names("wombat"), ["pinned.txt"], "{said}");
     assert_eq!(provider.names("numbat"), ["other.txt"], "{said}");
@@ -588,9 +684,12 @@ fn a_provider_that_frees_the_space_itself_is_asked_to() {
                     && attributes & ATTRIBUTE_RECALL_ON_DATA_ACCESS == 0
                 {
                     match dehydrate(file) {
-                        Ok(()) => sent_away.push(file.clone()),
+                        Ok(()) => {
+                            step(&format!("{} sent away", file.display()));
+                            sent_away.push(file.clone());
+                        }
                         Err(code) => {
-                            eprintln!("provider: {} not sent away: 0x{code:08X}", file.display())
+                            step(&format!("{} not sent away: 0x{code:08X}", file.display()))
                         }
                     }
                 }
@@ -601,7 +700,7 @@ fn a_provider_that_frees_the_space_itself_is_asked_to() {
     });
 
     let started = Instant::now();
-    let (summary, log) = provider.ok(&["-vv", "cloud", "on"]);
+    let (summary, log) = provider.ok(&["cloud", "on"]);
     done.store(true, std::sync::atomic::Ordering::Relaxed);
     let sent_away = worker.join().unwrap();
     let said = format!(
