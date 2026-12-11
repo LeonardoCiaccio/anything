@@ -135,7 +135,7 @@ struct Stored {
 impl Default for Stored {
     fn default() -> Self {
         Stored {
-            automatic: true,
+            automatic: false,
             looked_at: 0,
             found: None,
             skipped: None,
