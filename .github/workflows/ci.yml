@@ -276,6 +276,16 @@ jobs:
           cargo build --locked --config .github/cargo-ci.toml -p anything -p anything-cli
           if ($LASTEXITCODE -ne 0) { exit 1 }
           scripts/windows/window-test.ps1 target/debug "$env:RUNNER_TEMP/drag/window"
+      # The machines here run as administrator; people mostly do not. A
+      # user made for the occasion, with no more rights than Users have,
+      # indexes a folder into the index of their own account and searches it.
+      - name: Indexing on Windows as a user who is not an administrator
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          cargo build --locked --config .github/cargo-ci.toml -p anything-cli
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          scripts/windows/standard-user-test.ps1 target/debug "$env:RUNNER_TEMP/drag/standard-user"
       - name: Keep the pictures of the drags
         if: ${{ !cancelled() && runner.os != 'macOS' }}
         uses: actions/upload-artifact@v7
