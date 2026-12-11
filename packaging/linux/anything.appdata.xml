@@ -1,7 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- What the catalogues of applications show about Anything. It goes into
      the AppImage (packaging/linux/appimage.sh), which puts the version and
-     the day of the build where they are marked. -->
+     the day of the build where they are marked.
+
+     Only what AppStream 0.15 knows, or passes over with a remark: that is
+     the one of Ubuntu 22.04, where releases are built and where the
+     catalogue of AppImages looks at them, and what it does not know of a
+     link (vcs-browser, for one) it refuses. -->
 <component type="desktop-application">
   <id>io.github.prash_p.anything</id>
   <metadata_license>MIT</metadata_license>
@@ -28,7 +33,6 @@
   <icon type="stock">anything</icon>
   <url type="homepage">https://github.com/prash-p/anything</url>
   <url type="bugtracker">https://github.com/prash-p/anything/issues</url>
-  <url type="vcs-browser">https://github.com/prash-p/anything</url>
   <developer id="io.github.prash_p">
     <name>prash-p</name>
   </developer>
