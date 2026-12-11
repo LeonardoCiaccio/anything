@@ -600,7 +600,8 @@ fn placeholders_are_found_by_name_then_read_and_given_back() {
     // Turned back into placeholders by the program itself, the moment
     // they were read: not left to the provider to do some time.
     assert!(
-        !log.contains("marking it as not needed here"),
+        log.contains("turned back into a placeholder")
+            && !log.contains("marking it as not needed here"),
         "not given back directly:\n{said}"
     );
     assert!(!said.contains("warning"), "{said}");
@@ -719,6 +720,13 @@ fn a_provider_that_frees_the_space_itself_is_asked_to() {
     }
     assert_eq!(provider.fetched(), ["long.txt", "report.txt"], "{said}");
     assert!(!said.contains("warning"), "{said}");
+    // The provider was asked what it allows, and was left to do it.
+    assert!(
+        log.contains("its provider frees the space itself")
+            && !log.contains("turned back into a placeholder"),
+        "{said}"
+    );
+    assert_eq!(sent_away.len(), 2, "{said}");
 }
 
 /// What a provider does to free the space of a file.

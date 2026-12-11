@@ -408,14 +408,21 @@ searching, nothing sent anywhere.
   (`cloud::recover`). Size and date are compared before and after, and a
   file that changed meanwhile is neither indexed nor sent away — somebody
   is working on it.
-- **Giving back.** Windows: `CfDehydratePlaceholder` on a handle from
-  `CfOpenFileWithOplock`, which lets go the moment another program opens
-  the file; `cldapi.dll` is loaded when first needed, so the program starts
-  on a Windows without it. Where the filter refuses a program that is not
-  the provider, the file is marked `UNPINNED` instead, which is how any
-  program says "not needed here", and the provider frees the space itself;
-  `fetch` waits to see it done. A file that is pinned, in use or not in
-  sync stays, and that is no failure. macOS:
+- **Giving back.** Windows: a provider says, when it registers its folder,
+  whether other programs may turn its files back into placeholders
+  (`CF_HYDRATION_POLICY_MODIFIER_AUTO_DEHYDRATION_ALLOWED`), and
+  `CfGetSyncRootInfoByPath` tells. Where they may, it is done at once:
+  `CfDehydratePlaceholder` on a handle from `CfOpenFileWithOplock`, which
+  lets go the moment another program opens the file. Where they may not,
+  the file is marked `UNPINNED`, which is how any program says "not needed
+  here", and the provider frees the space itself; `fetch` waits to see it
+  done. The question is asked first because `CfDehydratePlaceholder` does
+  not refuse where it is not allowed: it waits for the provider, holding
+  the very lock that keeps the provider from acting, for as long as the
+  caller lives — the provider test found that out. `cldapi.dll` is loaded
+  when first needed, so the program starts on a Windows without it. A file
+  that is pinned, in use or not in sync stays, and that is no failure.
+  macOS:
   `NSFileManager.evictUbiquitousItem(at:)`, which is *Remove Download*;
   the thread first allows itself to materialise dataless files
   (`setiopolicy_np`), since a process started by `launchd` is otherwise

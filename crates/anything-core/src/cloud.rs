@@ -541,6 +541,11 @@ mod sys {
     const LOCK_VIOLATION: u32 = 33;
     const USER_MAPPED_FILE: u32 = 1224;
     const OPLOCK_NOT_GRANTED: u32 = 300;
+    const NOT_A_SYNC_ROOT: u32 = 405;
+    /// `CF_SYNC_ROOT_INFO_STANDARD`: what a folder was registered with.
+    const INFO_STANDARD: i32 = 1;
+    /// `CF_HYDRATION_POLICY_MODIFIER_AUTO_DEHYDRATION_ALLOWED`.
+    const AUTO_DEHYDRATION_ALLOWED: u16 = 0x4;
 
     /// The Win32 error in an HRESULT, if it is made of one.
     fn win32_of(hresult: i32) -> Option<u32> {
@@ -585,11 +590,18 @@ mod sys {
 
     pub fn prepare_thread() {}
 
-    /// The three functions of `cldapi.dll` that turn a file back into a
-    /// placeholder. Looked up when they are first needed: a Windows
-    /// without cloud files has no such library, and the program has to
-    /// start there too.
+    /// The functions of `cldapi.dll` that turn a file back into a
+    /// placeholder, and the one that says whether they may. Looked up
+    /// when they are first needed: a Windows without cloud files has no
+    /// such library, and the program has to start there too.
     struct CloudApi {
+        sync_root_info: unsafe extern "system" fn(
+            path: *const u16,
+            class: i32,
+            buffer: *mut core::ffi::c_void,
+            length: u32,
+            returned: *mut u32,
+        ) -> i32,
         open_with_oplock:
             unsafe extern "system" fn(path: *const u16, flags: u32, handle: *mut HANDLE) -> i32,
         dehydrate: unsafe extern "system" fn(
@@ -624,6 +636,7 @@ mod sys {
                     // NUL-terminated.
                     unsafe { GetProcAddress(library, name.as_ptr().cast()) }
                 };
+                let info = find(c"CfGetSyncRootInfoByPath")?;
                 let open = find(c"CfOpenFileWithOplock")?;
                 let dehydrate = find(c"CfDehydratePlaceholder")?;
                 let close = find(c"CfCloseHandle")?;
@@ -631,6 +644,16 @@ mod sys {
                 // documented with (cfapi.h).
                 unsafe {
                     Some(CloudApi {
+                        sync_root_info: std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            unsafe extern "system" fn(
+                                *const u16,
+                                i32,
+                                *mut core::ffi::c_void,
+                                u32,
+                                *mut u32,
+                            ) -> i32,
+                        >(info),
                         open_with_oplock: std::mem::transmute::<
                             unsafe extern "system" fn() -> isize,
                             unsafe extern "system" fn(*const u16, u32, *mut HANDLE) -> i32,
@@ -678,10 +701,7 @@ mod sys {
                 IN_USE | SHARING_VIOLATION | LOCK_VIOLATION | USER_MAPPED_FILE | OPLOCK_NOT_GRANTED,
             ) => Direct::Wanted("another program is using it"),
             Some(NOT_IN_SYNC) => Direct::Wanted("it has changes that are not in the cloud yet"),
-            // Not a placeholder of the cloud files filter: whoever keeps
-            // this file elsewhere keeps what was read of it in a store of
-            // their own, and looks after that store themselves.
-            Some(NOT_A_CLOUD_FILE | NOT_UNDER_SYNC_ROOT) => {
+            Some(NOT_A_CLOUD_FILE | NOT_UNDER_SYNC_ROOT | NOT_A_SYNC_ROOT) => {
                 Direct::Wanted("its provider keeps its own store")
             }
             Some(code) => Direct::Not(io::Error::from_raw_os_error(code as i32)),
@@ -692,14 +712,48 @@ mod sys {
         }
     }
 
+    /// May programs other than the provider turn the files of the folder
+    /// that holds this one into placeholders? Every provider says so
+    /// when it registers its folder, and Windows tells whoever asks.
+    ///
+    /// Where they may not, `CfDehydratePlaceholder` must not be called:
+    /// it does not refuse, it waits for the provider, with a lock on the
+    /// file that keeps the provider from doing what is waited for.
+    fn others_may_dehydrate(api: &CloudApi, path: &[u16]) -> Result<bool, i32> {
+        // `CF_SYNC_ROOT_STANDARD_INFO`: the id of the folder (8 bytes),
+        // then how its files are fetched, in two halves of 16 bits, the
+        // second of which is the one that is asked about. The names and
+        // the identity that follow take up to some five thousand bytes.
+        let mut info = [0u64; 1024];
+        let mut returned = 0u32;
+        // SAFETY: a NUL-terminated path, and a buffer of the length that
+        // is told.
+        let result = unsafe {
+            (api.sync_root_info)(
+                path.as_ptr(),
+                INFO_STANDARD,
+                info.as_mut_ptr().cast(),
+                std::mem::size_of_val(&info) as u32,
+                &mut returned,
+            )
+        };
+        if result < 0 {
+            return Err(result);
+        }
+        Ok(modifier_allows(info[1]))
+    }
+
+    /// The second eight bytes of what is known of a folder: do they say
+    /// that others may turn its files into placeholders?
+    fn modifier_allows(policy: u64) -> bool {
+        let modifier = (policy >> 16) as u16;
+        modifier & AUTO_DEHYDRATION_ALLOWED != 0
+    }
+
     /// `CfDehydratePlaceholder`, under an exclusive lock that is given up
     /// the moment another program opens the file: nobody is kept from
     /// their file, and nothing is taken from under a reader.
-    fn dehydrate(path: &Path) -> Direct {
-        let Some(api) = cloud_api() else {
-            return Direct::Not(io::Error::other("this Windows has no cloud files"));
-        };
-        let path = wide(path);
+    fn dehydrate(api: &CloudApi, path: &[u16]) -> Direct {
         let mut handle: HANDLE = std::ptr::null_mut();
         // SAFETY: a NUL-terminated path and a place for the handle.
         let opened = unsafe {
@@ -724,18 +778,43 @@ mod sys {
         if attributes & ATTRIBUTE_PINNED != 0 {
             return Ok(Released::Wanted("it is to be kept on this device"));
         }
-        let why = match dehydrate(path) {
-            Direct::Done => return Ok(Released::Yes),
-            Direct::Wanted(why) => return Ok(Released::Wanted(why)),
-            Direct::Not(why) => why,
+        // Not a placeholder of the cloud files filter: whoever keeps this
+        // file elsewhere keeps what was read of it in a store of their
+        // own, and looks after that store themselves.
+        const OWN_STORE: &str = "its provider keeps its own store";
+        let Some(api) = cloud_api() else {
+            return Ok(Released::Wanted(OWN_STORE));
         };
+        let shown = path.display();
+        let path = wide(path);
+        match others_may_dehydrate(api, &path) {
+            Ok(true) => match dehydrate(api, &path) {
+                Direct::Done => {
+                    log::debug!("{shown}: turned back into a placeholder");
+                    return Ok(Released::Yes);
+                }
+                Direct::Wanted(why) => return Ok(Released::Wanted(why)),
+                Direct::Not(why) => log::debug!(
+                    "{shown}: not turned into a placeholder directly ({why}); marking it as \
+                     not needed here"
+                ),
+            },
+            Ok(false) => log::debug!(
+                "{shown}: its provider frees the space itself; marking it as not needed here"
+            ),
+            Err(hresult) => match win32_of(hresult) {
+                Some(NOT_A_CLOUD_FILE | NOT_UNDER_SYNC_ROOT | NOT_A_SYNC_ROOT) => {
+                    return Ok(Released::Wanted(OWN_STORE))
+                }
+                _ => log::debug!(
+                    "{shown}: what its provider allows is not known (error 0x{:08X}); marking \
+                     it as not needed here",
+                    hresult as u32
+                ),
+            },
+        }
         // The way that is open to every program: say that the file is
         // not needed here, and the provider frees the space by itself.
-        log::debug!(
-            "{}: not turned into a placeholder directly ({why}); marking it as not needed here",
-            path.display()
-        );
-        let path = wide(path);
         // SAFETY: a NUL-terminated path.
         let set = unsafe {
             SetFileAttributesW(path.as_ptr(), (attributes & SETTABLE) | ATTRIBUTE_UNPINNED)
@@ -786,6 +865,24 @@ mod sys {
         }
 
         #[test]
+        fn what_a_provider_allows_is_read_from_its_registration() {
+            // "Full" (2) with nothing more, with validation and streaming
+            // (1 | 2), and with leave to others (4), as the bytes lie.
+            assert!(!modifier_allows(u64::from_le_bytes([
+                2, 0, 0, 0, 1, 0, 0, 0
+            ])));
+            assert!(!modifier_allows(u64::from_le_bytes([
+                2, 0, 3, 0, 1, 0, 0, 0
+            ])));
+            assert!(modifier_allows(u64::from_le_bytes([
+                2, 0, 4, 0, 1, 0, 0, 0
+            ])));
+            assert!(modifier_allows(u64::from_le_bytes([
+                1, 0, 7, 0, 2, 0, 1, 0
+            ])));
+        }
+
+        #[test]
         fn an_ordinary_file_is_not_the_clouds_to_take() {
             let tmp = tempfile::tempdir().unwrap();
             let file = tmp.path().join("a.txt");
@@ -801,9 +898,27 @@ mod sys {
             assert_eq!(text, "stays");
             // Whatever this Windows answers when it is asked to take the
             // file, the file is as it was.
+            if let Some(api) = cloud_api() {
+                let asked = others_may_dehydrate(api, &wide(&file));
+                println!(
+                    "an ordinary file, asked about: {}",
+                    match asked {
+                        Ok(allowed) => format!("others may free its space: {allowed}"),
+                        Err(code) => format!("error 0x{:08X}", code as u32),
+                    }
+                );
+            }
             let answer = release(&file);
             println!("an ordinary file, given back: {answer:?}");
+            assert!(
+                matches!(answer, Ok(Released::Wanted(_))),
+                "an ordinary file was taken for one of the cloud's: {answer:?}"
+            );
             assert_eq!(std::fs::read_to_string(&file).unwrap(), "stays");
+            // And it is not marked as anything.
+            use std::os::windows::fs::MetadataExt;
+            let attributes = std::fs::metadata(&file).unwrap().file_attributes();
+            assert_eq!(attributes & (ATTRIBUTE_PINNED | ATTRIBUTE_UNPINNED), 0);
         }
     }
 }
